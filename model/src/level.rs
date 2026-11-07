@@ -4,9 +4,13 @@ use std::cmp::Ordering;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
 pub enum FrictionKind {
     /// Wait before continuing.
-    Delay(Duration),
+    Delay {
+        #[serde(with = "crate::serde_ms", rename = "ms")]
+        delay: Duration,
+    },
     /// Type a phrase before continuing.
     TypePhrase,
     /// Confirm a dialog.
@@ -14,6 +18,7 @@ pub enum FrictionKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Level {
     Allow,
     Warn,
@@ -53,7 +58,7 @@ fn friction_key(f: &FrictionKind) -> (u8, Duration) {
     match f {
         FrictionKind::Confirm => (0, Duration::ZERO),
         FrictionKind::TypePhrase => (1, Duration::ZERO),
-        FrictionKind::Delay(d) => (2, *d),
+        FrictionKind::Delay { delay } => (2, *delay),
     }
 }
 
@@ -72,7 +77,11 @@ mod tests {
 
     #[test]
     fn order() {
-        let d = |s| Level::Friction(FrictionKind::Delay(Duration::from_secs(s)));
+        let d = |s| {
+            Level::Friction(FrictionKind::Delay {
+                delay: Duration::from_secs(s),
+            })
+        };
         assert!(Level::Block.is_stricter_than(&d(600)));
         assert!(d(60).is_stricter_than(&Level::Friction(FrictionKind::TypePhrase)));
         assert!(d(120).is_stricter_than(&d(60)));

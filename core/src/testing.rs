@@ -1,4 +1,5 @@
-//! In-memory fakes for core tests (AGENTS.md §5).
+//! In-memory fakes for core tests (AGENTS.md §5). Only compiled for tests or
+//! with the `testing` feature.
 
 use std::sync::Mutex;
 
@@ -7,12 +8,12 @@ use clockblock_model::level::Level;
 
 use crate::ports::*;
 
-/// Fake enforcer that records the applied state and implements the
-/// [`Enforcer`] contract: idempotent, ignores stale versions, reports what it
-/// cannot enforce.
+/// Fake enforcer implementing the [`Enforcer`] contract: idempotent, ignores
+/// stale `(epoch, version)`, reports what it cannot enforce (also when the same
+/// state is applied again).
 pub struct FakeEnforcer {
     caps: EnforcerCapabilities,
-    applied: Mutex<Option<DesiredState>>,
+    applied: Mutex<Option<(DesiredState, ReconcileReport)>>,
 }
 
 impl FakeEnforcer {
@@ -23,10 +24,10 @@ impl FakeEnforcer {
         }
     }
 
-    /// Effective level the fake currently applies to a target.
+    /// Level the fake currently applies to a target.
     pub fn level_of(&self, target: &Target) -> Level {
         let guard = self.applied.lock().expect("poisoned");
-        let Some(state) = guard.as_ref() else {
+        let Some((state, _)) = guard.as_ref() else {
             return Level::Allow;
         };
         if let Some(b) = &state.bypass {
@@ -71,12 +72,9 @@ impl Enforcer for FakeEnforcer {
 
     async fn reconcile(&self, state: &DesiredState) -> crate::ports::Result<ReconcileReport> {
         let mut applied = self.applied.lock().expect("poisoned");
-        if let Some(cur) = applied.as_ref() {
-            if state.version <= cur.version {
-                return Ok(ReconcileReport {
-                    applied_version: cur.version,
-                    unenforced: Vec::new(),
-                });
+        if let Some((cur, report)) = applied.as_ref() {
+            if state.epoch == cur.epoch && state.version <= cur.version {
+                return Ok(report.clone());
             }
         }
         let mut kept = Vec::new();
@@ -87,15 +85,18 @@ impl Enforcer for FakeEnforcer {
                 Err(reason) => unenforced.push((t.clone(), l.clone(), reason)),
             }
         }
-        *applied = Some(DesiredState {
+        let report = ReconcileReport {
+            applied_version: state.version,
+            unenforced,
+        };
+        let new_state = DesiredState {
+            epoch: state.epoch,
             version: state.version,
             entries: kept,
             bypass: state.bypass.clone(),
-        });
-        Ok(ReconcileReport {
-            applied_version: state.version,
-            unenforced,
-        })
+        };
+        *applied = Some((new_state, report.clone()));
+        Ok(report)
     }
 
     async fn health(&self) -> Health {
@@ -124,12 +125,22 @@ mod tests {
         }
     }
 
+    fn state(epoch: u64, version: u64, entries: Vec<(Target, Level)>) -> DesiredState {
+        DesiredState {
+            epoch,
+            version,
+            entries,
+            bypass: None,
+        }
+    }
+
     #[tokio::test]
     async fn contract() {
         let e = FakeEnforcer::new(caps());
-        let s1 = DesiredState {
-            version: 2,
-            entries: vec![
+        let s1 = state(
+            1,
+            2,
+            vec![
                 (app("steam"), Level::Block),
                 (
                     Target::Domain {
@@ -138,27 +149,47 @@ mod tests {
                     Level::Block,
                 ),
             ],
-            bypass: None,
-        };
+        );
         let r = e.reconcile(&s1).await.unwrap();
         assert_eq!(r.applied_version, 2);
         assert_eq!(
             r.unenforced.len(),
             1,
-            "domain must be reported, not silently dropped"
+            "domain must be reported, not dropped"
         );
         assert_eq!(e.level_of(&app("steam")), Level::Block);
 
-        // Idempotent.
-        assert_eq!(e.reconcile(&s1).await.unwrap().applied_version, 2);
+        // Idempotent, and the report is not lost on reapply.
+        assert_eq!(e.reconcile(&s1).await.unwrap(), r);
 
-        // Stale state ignored.
-        let stale = DesiredState {
-            version: 1,
-            entries: vec![],
-            bypass: None,
-        };
-        assert_eq!(e.reconcile(&stale).await.unwrap().applied_version, 2);
+        // Stale version ignored.
+        e.reconcile(&state(1, 1, vec![])).await.unwrap();
         assert_eq!(e.level_of(&app("steam")), Level::Block);
+
+        // A new epoch (core reinstalled, counter restarted) is applied.
+        e.reconcile(&state(2, 1, vec![])).await.unwrap();
+        assert_eq!(e.level_of(&app("steam")), Level::Allow);
+    }
+
+    #[test]
+    fn wire_names() {
+        let json = |v: &dyn erased::Ser| v.to_json();
+        assert_eq!(json(&PushKind::UnifiedPush), "\"unifiedpush\"");
+        assert_eq!(json(&Level::Block), "\"block\"");
+        assert_eq!(
+            json(&Health::Degraded("x".into())),
+            r#"{"status":"degraded","reason":"x"}"#
+        );
+    }
+
+    mod erased {
+        pub trait Ser {
+            fn to_json(&self) -> String;
+        }
+        impl<T: serde::Serialize> Ser for T {
+            fn to_json(&self) -> String {
+                serde_json::to_string(self).unwrap()
+            }
+        }
     }
 }

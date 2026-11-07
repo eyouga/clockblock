@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-07
 - Supersedes: [0006](0006-households-in-app.md)
+- Amended by: [0026](0026-guardian-permission-and-minor-accounts.md) (guardianship is an explicit permission; self-grant reductions limited)
 - Related: [permissions.md](../permissions.md)
 
 ## Context

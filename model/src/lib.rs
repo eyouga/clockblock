@@ -8,4 +8,5 @@ pub mod ids;
 pub mod level;
 pub mod permissions;
 pub mod precedence;
+pub mod serde_ms;
 pub mod time;

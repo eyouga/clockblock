@@ -19,7 +19,7 @@ Not configurable away:
   the instance `revoke_cooldown_max` (default 7 days). No approval or veto can
   block it.
 - Other members are notified of departures.
-- Only an admin can make an adult a managed account (default).
+- Only an admin can make an adult a managed account.
 
 ## Consequences
 - Commitment strength is bounded by the cooldown, by design.

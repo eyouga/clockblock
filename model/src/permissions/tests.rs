@@ -12,6 +12,7 @@ fn member(d: &mut Directory, c: CircleId, u: UserId, lock: Lock) {
     );
 }
 
+/// Adds an active grant, accepted by every current member of the circle.
 fn grant(
     d: &mut Directory,
     c: CircleId,
@@ -19,25 +20,65 @@ fn grant(
     subject: Subject,
     perms: &[Permission],
 ) -> GrantId {
-    let id = GrantId::new();
+    raw_grant(d, c, grantee, subject, perms, false, true)
+}
+
+fn guardianship(d: &mut Directory, c: CircleId, guardian: UserId, child: UserId) -> GrantId {
+    raw_grant(
+        d,
+        c,
+        guardian,
+        Subject::User(child),
+        &[Guardian],
+        true,
+        true,
+    )
+}
+
+fn raw_grant(
+    d: &mut Directory,
+    c: CircleId,
+    grantee: UserId,
+    subject: Subject,
+    perms: &[Permission],
+    guardianship: bool,
+    accept: bool,
+) -> GrantId {
+    let id = GrantId::random();
     d.grants.push(Grant {
         id,
         circle: c,
         grantee,
         subject,
         permissions: PermissionSet::of(perms),
+        guardianship,
         status: GrantStatus::Active,
     });
+    if accept {
+        let members: Vec<UserId> = d
+            .memberships
+            .keys()
+            .filter(|(mc, _)| *mc == c)
+            .map(|&(_, u)| u)
+            .collect();
+        for u in members {
+            d.acceptances.insert((id, u));
+        }
+    }
     id
 }
 
-fn reduce(d: &mut Directory, u: UserId, c: Option<CircleId>, perms: &[Permission]) {
+fn reduce(d: &mut Directory, u: UserId, c: CircleId, perms: &[Permission]) {
     d.reductions.push(SelfGrantReduction {
         user: u,
         circle: c,
         permissions: PermissionSet::of(perms),
         accepted: true,
     });
+}
+
+fn list(p: PermissionSet) -> Vec<Permission> {
+    p.iter().collect()
 }
 
 const EVERYTHING_USER: [Permission; 9] = [
@@ -65,29 +106,25 @@ struct Family {
 }
 
 fn family() -> Family {
-    let (bob, carla, leo, maya) = (UserId::new(), UserId::new(), UserId::new(), UserId::new());
-    let (family, study) = (CircleId::new(), CircleId::new());
+    let (bob, carla, leo, maya) = (
+        UserId::random(),
+        UserId::random(),
+        UserId::random(),
+        UserId::random(),
+    );
+    let (family, study) = (CircleId::random(), CircleId::random());
     let mut d = Directory::default();
     d.accounts.insert(leo, Account::MANAGED);
+    member(&mut d, family, leo, Lock::Locked);
     for p in [bob, carla] {
         member(&mut d, family, p, Lock::Open);
+    }
+    for p in [bob, carla] {
         grant(&mut d, family, p, Subject::User(leo), &EVERYTHING_USER);
-        grant(&mut d, family, p, Subject::User(leo), &[Guardian]);
+        guardianship(&mut d, family, p, leo);
         grant(&mut d, family, p, Subject::Circle(family), &CIRCLE_ADMIN);
     }
-    member(&mut d, family, leo, Lock::Locked);
-    reduce(
-        &mut d,
-        leo,
-        Some(family),
-        &[
-            LoosenRules,
-            ApproveRequests,
-            ForgiveDebt,
-            ManageDevices,
-            DecideDataOnRemoval,
-        ],
-    );
+    reduce(&mut d, leo, family, &[ManageDevices, DecideDataOnRemoval]);
 
     member(&mut d, study, leo, Lock::Open);
     member(&mut d, study, maya, Lock::Open);
@@ -118,16 +155,23 @@ fn family() -> Family {
     }
 }
 
+fn sorted(mut v: Vec<UserId>) -> Vec<UserId> {
+    v.sort();
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Basics
+// ---------------------------------------------------------------------------
+
 #[test]
 fn both_parents_manage_the_child() {
     let f = family();
     for p in [f.bob, f.carla] {
         let e = f.d.through(p, f.leo, Owner::Circle(f.family));
-        assert!(e.has(LoosenRules) && e.has(ViewDetails));
+        assert!(e.has(LoosenRules) && e.has(ViewDetails) && e.has(Guardian));
     }
-    let mut expected = vec![f.bob, f.carla];
-    expected.sort();
-    assert_eq!(f.d.guardians_of(f.leo), expected);
+    assert_eq!(f.d.guardians_of(f.leo), sorted(vec![f.bob, f.carla]));
 }
 
 #[test]
@@ -140,7 +184,6 @@ fn friends_are_capped_by_incoming_cap() {
         "open circle must not loosen a child's rules"
     );
     assert!(!e.has(ViewDetails), "default cap excludes details");
-    // Léo has full circle permissions over Maya (adult, consented).
     assert!(
         f.d.through(f.leo, f.maya, Owner::Circle(f.study))
             .has(LoosenRules)
@@ -149,152 +192,16 @@ fn friends_are_capped_by_incoming_cap() {
 
 #[test]
 fn checks_through_owner_do_not_leak_between_circles() {
-    // Maya may loosen Léo's rules nowhere; Bob may loosen family rules but
-    // holds nothing through the study circle.
     let f = family();
     assert!(
         !f.d.through(f.bob, f.leo, Owner::Circle(f.study))
             .has(TightenRules)
     );
     assert!(f.d.merged(f.bob, f.leo).has(LoosenRules));
-    assert_eq!(f.d.merged(f.bob, f.leo).sources[&LoosenRules].len(), 1);
-}
-
-#[test]
-fn child_self_grant_cannot_loosen_but_can_tighten() {
-    let f = family();
-    let own = f.d.through(f.leo, f.leo, Owner::Personal(f.leo));
-    assert!(!own.has(LoosenRules));
-    assert!(own.has(TightenRules));
-}
-
-#[test]
-fn leaving_a_circle_lifts_its_self_grant_reduction() {
-    // Review finding 5: a reduced self-grant must not trap an adult.
-    let (alice, sam) = (UserId::new(), UserId::new());
-    let c = CircleId::new();
-    let mut d = Directory::default();
-    for u in [alice, sam] {
-        member(&mut d, c, u, Lock::Open);
-        grant(
-            &mut d,
-            c,
-            u,
-            Subject::Circle(c),
-            &[TightenRules, LoosenRules],
-        );
-        reduce(
-            &mut d,
-            u,
-            Some(c),
-            &[LoosenRules, ApproveRequests, ForgiveDebt],
-        );
-    }
-    assert!(!d.self_grant(alice).contains(LoosenRules));
-    d.memberships.get_mut(&(c, alice)).unwrap().status = MembershipStatus::Leaving;
     assert!(
-        !d.self_grant(alice).contains(LoosenRules),
-        "cooldown still running"
-    );
-    d.memberships.remove(&(c, alice));
-    assert!(d.self_grant(alice).contains(LoosenRules));
-    assert!(d.merged(sam, alice).permissions.is_empty());
-}
-
-#[test]
-fn circle_grant_never_covers_the_grantee() {
-    let (a, b) = (UserId::new(), UserId::new());
-    let c = CircleId::new();
-    let mut d = Directory::default();
-    for u in [a, b] {
-        member(&mut d, c, u, Lock::Open);
-        grant(
-            &mut d,
-            c,
-            u,
-            Subject::Circle(c),
-            &[TightenRules, LoosenRules],
-        );
-        // Control group: members keep only view_usage over themselves.
-        reduce(&mut d, u, Some(c), &EVERYTHING_USER[1..]);
-    }
-    assert!(d.through(a, b, Owner::Circle(c)).has(LoosenRules));
-    assert!(!d.merged(a, a).has(LoosenRules));
-    assert_eq!(d.merged(a, a).permissions, PermissionSet::of(&[ViewUsage]));
-}
-
-#[test]
-fn proposed_grants_do_nothing() {
-    let (a, b) = (UserId::new(), UserId::new());
-    let c = CircleId::new();
-    let mut d = Directory::default();
-    member(&mut d, c, a, Lock::Open);
-    member(&mut d, c, b, Lock::Open);
-    let id = grant(&mut d, c, a, Subject::User(b), &[LoosenRules]);
-    d.grants.iter_mut().find(|g| g.id == id).unwrap().status = GrantStatus::Proposed;
-    assert!(d.merged(a, b).permissions.is_empty());
-}
-
-#[test]
-fn circle_member_cannot_become_guardian_by_locking() {
-    // Review finding 3: Maya holds manage_members + manage_grants in the
-    // open circle but is not Léo's guardian.
-    let f = family();
-    assert!(!f.d.can_lock(f.maya, f.leo, f.study));
-    assert!(
-        !f.d.can_lock(f.bob, f.leo, f.study),
-        "no manage_members there"
-    );
-    assert!(f.d.can_lock(f.bob, f.leo, f.family));
-    assert!(
-        !f.d.can_lock(f.bob, f.carla, f.family),
-        "adults are never locked"
-    );
-}
-
-#[test]
-fn granting_over_child_is_bounded_by_what_you_hold() {
-    let f = family();
-    // Maya can only propose what she holds over Léo through the study circle.
-    assert!(f.d.can_grant(f.maya, f.leo, f.study, PermissionSet::of(&[TightenRules])));
-    assert!(!f.d.can_grant(f.maya, f.leo, f.study, PermissionSet::of(&[LoosenRules])));
-    // Over an adult she may propose anything; consent decides.
-    assert!(f.d.can_grant(
-        f.leo,
-        f.maya,
-        f.study,
-        PermissionSet::of(&[LoosenRules, ViewDetails])
-    ));
-    // Without manage_grants, nothing.
-    assert!(!f.d.can_grant(f.leo, f.maya, f.family, PermissionSet::of(&[ViewUsage])));
-}
-
-#[test]
-fn device_grants_apply_to_that_device_only() {
-    let mut f = family();
-    let (tablet, phone) = (DeviceId::new(), DeviceId::new());
-    f.d.device_owner.insert(tablet, f.leo);
-    f.d.device_owner.insert(phone, f.leo);
-    assert!(f.d.merged_device(f.bob, tablet).has(ManageDevices));
-    grant(
-        &mut f.d,
-        f.study,
-        f.maya,
-        Subject::Device(tablet),
-        &[ManageDevices, TightenRules],
-    );
-    let e = f.d.merged_device(f.maya, tablet);
-    assert!(e.has(TightenRules) && !e.has(ManageDevices), "capped");
-    assert!(
-        f.d.through_device(f.maya, tablet, Owner::Circle(f.study))
-            .has(TightenRules)
-    );
-    assert_eq!(
-        f.d.through_device(f.maya, phone, Owner::Circle(f.study))
-            .permissions,
-        f.d.through(f.maya, f.leo, Owner::Circle(f.study))
-            .permissions,
-        "the device grant does not reach the phone"
+        f.d.through(f.bob, f.leo, Owner::Instance)
+            .permissions
+            .is_empty()
     );
 }
 
@@ -310,121 +217,191 @@ fn circle_level_permissions_do_not_leak_to_users() {
 }
 
 #[test]
-fn serde_uses_names() {
-    #[derive(serde::Serialize)]
-    struct W {
-        p: PermissionSet,
-    }
-    let _ = W {
-        p: PermissionSet::of(&[ViewUsage, ManageGrants]),
-    };
+fn proposed_grants_do_nothing() {
+    let (a, b) = (UserId::random(), UserId::random());
+    let c = CircleId::random();
+    let mut d = Directory::default();
+    member(&mut d, c, a, Lock::Open);
+    member(&mut d, c, b, Lock::Open);
+    let id = grant(&mut d, c, a, Subject::User(b), &[LoosenRules]);
+    d.grants.iter_mut().find(|g| g.id == id).unwrap().status = GrantStatus::Proposed;
+    assert!(d.merged(a, b).permissions.is_empty());
+}
+
+#[test]
+fn device_grants_apply_to_that_device_only() {
+    let mut f = family();
+    let (tablet, phone) = (DeviceId::random(), DeviceId::random());
+    f.d.device_owner.insert(tablet, f.leo);
+    f.d.device_owner.insert(phone, f.leo);
+    assert!(f.d.merged_device(f.bob, tablet).has(ManageDevices));
+    grant(
+        &mut f.d,
+        f.study,
+        f.maya,
+        Subject::Device(tablet),
+        &[ManageDevices, TightenRules],
+    );
+    let e = f.d.merged_device(f.maya, tablet);
+    assert!(e.has(TightenRules) && !e.has(ManageDevices), "capped");
     assert_eq!(
-        PermissionSet::of(&[ViewUsage, ManageGrants])
-            .iter()
-            .collect::<Vec<_>>(),
-        vec![ViewUsage, ManageGrants]
+        f.d.through_device(f.maya, phone, Owner::Circle(f.study))
+            .permissions,
+        f.d.through(f.maya, f.leo, Owner::Circle(f.study))
+            .permissions,
+        "the device grant does not reach the phone"
     );
 }
 
 // ---------------------------------------------------------------------------
-// Properties
-// ---------------------------------------------------------------------------
-
-fn arb_perms() -> impl Strategy<Value = PermissionSet> {
-    any::<u16>().prop_map(|b| PermissionSet(b & PermissionSet::all().0))
-}
-
-proptest! {
-    /// Result is independent of grant order.
-    #[test]
-    fn order_independent(perms in prop::collection::vec(arb_perms(), 1..8), seed in any::<u64>()) {
-        let f = family();
-        let mut d = f.d.clone();
-        for p in &perms {
-            d.grants.push(Grant { id: GrantId::new(), circle: f.study, grantee: f.maya,
-                subject: Subject::User(f.leo), permissions: *p, status: GrantStatus::Active });
-        }
-        let before = d.merged(f.maya, f.leo);
-        let n = d.grants.len();
-        let mut s = seed;
-        for i in (1..n).rev() {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            d.grants.swap(i, (s >> 33) as usize % (i + 1));
-        }
-        prop_assert_eq!(before, d.merged(f.maya, f.leo));
-    }
-
-    /// Whatever an open circle grants, others never exceed the child's cap.
-    #[test]
-    fn open_circles_never_exceed_cap(perms in arb_perms(), cap in arb_perms()) {
-        let f = family();
-        let mut d = f.d.clone();
-        d.incoming_caps.insert(f.leo, cap);
-        d.grants.push(Grant { id: GrantId::new(), circle: f.study, grantee: f.maya,
-            subject: Subject::User(f.leo), permissions: perms, status: GrantStatus::Active });
-        prop_assert!(d.merged(f.maya, f.leo).permissions.is_subset_of(cap));
-    }
-
-    /// No grant applies to someone who is only invited.
-    #[test]
-    fn invited_users_are_not_bound(perms in arb_perms()) {
-        let (a, b) = (UserId::new(), UserId::new());
-        let c = CircleId::new();
-        let mut d = Directory::default();
-        member(&mut d, c, a, Lock::Open);
-        d.memberships.insert((c, b), Membership { lock: Lock::Open, status: MembershipStatus::Invited });
-        d.grants.push(Grant { id: GrantId::new(), circle: c, grantee: a,
-            subject: Subject::User(b), permissions: perms, status: GrantStatus::Active });
-        prop_assert!(d.merged(a, b).permissions.is_empty());
-    }
-
-    /// Nobody but the user ever holds permissions over themselves, and
-    /// those never exceed the self-grant.
-    #[test]
-    fn self_permissions_only_from_self_grant(perms in arb_perms(), red in arb_perms()) {
-        let f = family();
-        let mut d = f.d.clone();
-        d.grants.push(Grant { id: GrantId::new(), circle: f.study, grantee: f.maya,
-            subject: Subject::User(f.maya), permissions: perms, status: GrantStatus::Active });
-        d.reductions.push(SelfGrantReduction { user: f.maya, circle: Some(f.study), permissions: red, accepted: true });
-        prop_assert_eq!(d.merged(f.maya, f.maya).permissions, d.self_grant(f.maya));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Guardian permission and minor accounts (ADR 0026)
+// Consent
 // ---------------------------------------------------------------------------
 
 #[test]
-fn guardian_only_counts_where_child_is_locked() {
-    let mut f = family();
-    // Maya gets a `guardian` grant in the open study circle: it does nothing.
-    grant(&mut f.d, f.study, f.maya, Subject::User(f.leo), &[Guardian]);
-    assert!(!f.d.guardians_of(f.leo).contains(&f.maya));
-    assert!(!f.d.merged(f.maya, f.leo).has(Guardian));
-    assert!(!f.d.can_lock(f.maya, f.leo, f.study));
+fn circle_wide_grant_needs_each_adults_acceptance() {
+    let (a, b, c_) = (UserId::random(), UserId::random(), UserId::random());
+    let c = CircleId::random();
+    let mut d = Directory::default();
+    for u in [a, b, c_] {
+        member(&mut d, c, u, Lock::Open);
+    }
+    let g = raw_grant(
+        &mut d,
+        c,
+        a,
+        Subject::Circle(c),
+        &[TightenRules],
+        false,
+        false,
+    );
+    d.acceptances.insert((g, b));
+    assert!(d.merged(a, b).has(TightenRules));
+    assert!(d.merged(a, c_).permissions.is_empty(), "c hasn't accepted");
 }
 
+// ---------------------------------------------------------------------------
+// Self-grant
+// ---------------------------------------------------------------------------
+
 #[test]
-fn co_guardian_is_added_by_an_existing_guardian_only() {
+fn personal_scope_is_always_yours() {
     let f = family();
-    let g = PermissionSet::of(&[Guardian]);
-    assert!(f.d.can_grant(f.bob, f.leo, f.family, g));
-    // Maya has manage_grants in the study circle but holds no guardian there.
-    assert!(!f.d.can_grant(f.maya, f.leo, f.study, g));
+    for u in [f.leo, f.maya, f.bob] {
+        let own = f.d.through(u, u, Owner::Personal(u));
+        for p in [
+            ViewUsage,
+            ViewDetails,
+            TightenRules,
+            LoosenRules,
+            ForgiveDebt,
+        ] {
+            assert!(own.has(p), "{p:?}");
+        }
+    }
+}
+
+#[test]
+fn only_reducible_permissions_can_be_reduced() {
+    let mut f = family();
+    reduce(&mut f.d, f.maya, f.study, &[LoosenRules, ManageDevices]);
+    let s = f.d.self_grant(f.maya);
+    assert!(s.contains(LoosenRules));
+    assert!(!s.contains(ManageDevices));
+    assert!(
+        !f.d.self_grant(f.leo).contains(ManageDevices),
+        "family reduction"
+    );
+}
+
+#[test]
+fn leaving_a_circle_lifts_its_reduction() {
+    let mut f = family();
+    reduce(&mut f.d, f.maya, f.study, &[ManageDevices]);
+    f.d.memberships.get_mut(&(f.study, f.maya)).unwrap().status = MembershipStatus::Leaving;
+    assert!(
+        !f.d.self_grant(f.maya).contains(ManageDevices),
+        "cooldown running"
+    );
+    f.d.memberships.remove(&(f.study, f.maya));
+    assert!(f.d.self_grant(f.maya).contains(ManageDevices));
+    assert!(f.d.merged(f.leo, f.maya).permissions.is_empty());
+}
+
+#[test]
+fn reductions_from_open_circles_dont_bind_managed_children() {
+    let mut f = family();
+    reduce(&mut f.d, f.leo, f.study, &[ReceiveAlerts]);
+    assert!(f.d.self_grant(f.leo).contains(ReceiveAlerts));
+}
+
+#[test]
+fn circle_grant_never_covers_the_grantee() {
+    let (a, b) = (UserId::random(), UserId::random());
+    let c = CircleId::random();
+    let mut d = Directory::default();
+    for u in [a, b] {
+        member(&mut d, c, u, Lock::Open);
+    }
+    for u in [a, b] {
+        grant(
+            &mut d,
+            c,
+            u,
+            Subject::Circle(c),
+            &[TightenRules, LoosenRules],
+        );
+    }
+    assert!(d.through(a, b, Owner::Circle(c)).has(LoosenRules));
+    assert!(d.through(a, a, Owner::Circle(c)).permissions.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Guardianship (ADR 0026) and the final review's attack scenarios
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dormant_guardian_grant_does_not_activate_when_locked() {
+    let mut f = family();
+    grant(&mut f.d, f.study, f.maya, Subject::User(f.leo), &[Guardian]);
+    member(&mut f.d, f.study, f.bob, Lock::Open);
+    f.d.memberships.get_mut(&(f.study, f.leo)).unwrap().lock = Lock::Locked;
+    assert!(f.d.is_locked(f.study, f.leo));
+    assert!(!f.d.guardians_of(f.leo).contains(&f.maya));
+}
+
+#[test]
+fn circle_wide_guardian_grant_never_counts() {
+    let mut f = family();
+    let tom = UserId::random();
+    member(&mut f.d, f.family, tom, Lock::Open);
+    raw_grant(
+        &mut f.d,
+        f.family,
+        tom,
+        Subject::Circle(f.family),
+        &[Guardian],
+        true,
+        true,
+    );
+    assert!(!f.d.guardians_of(f.leo).contains(&tom));
+}
+
+#[test]
+fn minors_cannot_be_guardians() {
+    let mut f = family();
+    let teen = UserId::random();
+    f.d.accounts.insert(teen, Account::MINOR);
+    member(&mut f.d, f.family, teen, Lock::Open);
+    guardianship(&mut f.d, f.family, teen, f.leo);
+    assert!(!f.d.guardians_of(f.leo).contains(&teen));
+    assert!(!f.d.can_propose_guardian(f.bob, teen, f.leo, f.family));
 }
 
 #[test]
 fn guardian_is_never_held_over_yourself_or_an_adult() {
     let mut f = family();
     assert!(!f.d.self_grant(f.bob).contains(Guardian));
-    grant(
-        &mut f.d,
-        f.family,
-        f.bob,
-        Subject::User(f.carla),
-        &[Guardian],
-    );
+    guardianship(&mut f.d, f.family, f.bob, f.carla);
     assert!(
         !f.d.merged(f.bob, f.carla).has(Guardian),
         "adults are never locked"
@@ -432,9 +409,121 @@ fn guardian_is_never_held_over_yourself_or_an_adult() {
 }
 
 #[test]
+fn stale_lock_on_adult_is_ignored() {
+    let mut f = family();
+    f.d.memberships.get_mut(&(f.study, f.maya)).unwrap().lock = Lock::Locked;
+    assert!(!f.d.is_locked(f.study, f.maya));
+    assert!(!f.d.can_lock(f.leo, f.maya, f.study));
+}
+
+#[test]
+fn only_guardians_lock() {
+    let f = family();
+    assert!(!f.d.can_lock(f.maya, f.leo, f.study), "not a guardian");
+    assert!(
+        !f.d.can_lock(f.bob, f.leo, f.study),
+        "Bob isn't a member of the study circle"
+    );
+    assert!(f.d.can_lock(f.bob, f.leo, f.family));
+    assert!(
+        !f.d.can_lock(f.bob, f.carla, f.family),
+        "adults are never locked"
+    );
+}
+
+#[test]
+fn removing_locked_children_and_guardians_is_restricted() {
+    let mut f = family();
+    let tom = UserId::random();
+    member(&mut f.d, f.family, tom, Lock::Open);
+    grant(
+        &mut f.d,
+        f.family,
+        tom,
+        Subject::Circle(f.family),
+        &[ManageMembers],
+    );
+    assert!(
+        !f.d.can_remove_member(tom, f.leo, f.family),
+        "Tom isn't Léo's guardian"
+    );
+    assert!(f.d.can_remove_member(f.bob, f.leo, f.family));
+    assert!(
+        !f.d.can_remove_member(f.bob, f.carla, f.family),
+        "co-guardians: admin only"
+    );
+    assert!(!f.d.can_remove_member(tom, f.bob, f.family));
+    assert!(
+        f.d.can_remove_member(f.bob, tom, f.family),
+        "an ordinary member"
+    );
+}
+
+#[test]
+fn co_guardian_is_proposed_by_an_existing_guardian() {
+    let mut f = family();
+    let uncle = UserId::random();
+    member(&mut f.d, f.family, uncle, Lock::Open);
+    assert!(f.d.can_propose_guardian(f.bob, uncle, f.leo, f.family));
+    assert!(!f.d.can_propose_guardian(f.maya, uncle, f.leo, f.study));
+    assert!(!f.d.can_propose_guardian(uncle, f.maya, f.leo, f.family));
+}
+
+#[test]
+fn can_grant_rules() {
+    let f = family();
+    let tight = PermissionSet::of(&[TightenRules]);
+    let loose = PermissionSet::of(&[LoosenRules]);
+    assert!(f.d.can_grant(f.maya, f.maya, Subject::User(f.leo), f.study, tight));
+    assert!(
+        !f.d.can_grant(f.maya, f.maya, Subject::User(f.leo), f.study, loose),
+        "bounded over a child"
+    );
+    assert!(
+        !f.d.can_grant(f.maya, f.maya, Subject::Circle(f.study), f.study, loose),
+        "circle-wide too"
+    );
+    assert!(
+        f.d.can_grant(f.leo, f.leo, Subject::User(f.maya), f.study, loose),
+        "adult consents"
+    );
+    assert!(
+        !f.d.can_grant(f.leo, f.leo, Subject::User(f.leo), f.study, tight),
+        "no self grants"
+    );
+    assert!(
+        !f.d.can_grant(
+            f.bob,
+            f.carla,
+            Subject::User(f.leo),
+            f.family,
+            PermissionSet::of(&[Guardian])
+        ),
+        "guardian only via guardianship flows"
+    );
+    assert!(
+        !f.d.can_grant(f.leo, f.maya, Subject::User(f.leo), f.family, tight),
+        "no manage_grants there"
+    );
+}
+
+#[test]
+fn leaving_members_get_no_new_tightenings() {
+    let mut f = family();
+    assert!(f.d.can_tighten_new(f.leo, f.maya, f.study));
+    f.d.memberships.get_mut(&(f.study, f.maya)).unwrap().status = MembershipStatus::Leaving;
+    assert!(!f.d.can_tighten_new(f.leo, f.maya, f.study));
+    assert!(
+        f.d.through(f.leo, f.maya, Owner::Circle(f.study))
+            .has(TightenRules),
+        "existing rules still apply"
+    );
+}
+
+#[test]
 fn minor_without_guardian_is_capped_everywhere() {
-    let (kid, adult) = (UserId::new(), UserId::new());
-    let c = CircleId::new();
+    let (kid, adult) = (UserId::random(), UserId::random());
+    let c = CircleId::random();
     let mut d = Directory::default();
     d.accounts.insert(kid, Account::MINOR);
     member(&mut d, c, kid, Lock::Open);
@@ -451,8 +540,85 @@ fn minor_without_guardian_is_capped_everywhere() {
         PermissionSet::of(&[TightenRules])
     );
     assert!(d.guardians_of(kid).is_empty());
-    // Nobody can lock a minor without guardians.
     assert!(!d.can_lock(adult, kid, c));
-    // The minor keeps full personal control.
     assert!(d.self_grant(kid).contains(LoosenRules));
+}
+
+#[test]
+fn unknown_permission_names_are_ignored() {
+    use serde::Deserialize;
+    use serde::de::IntoDeserializer;
+    use serde::de::value::{Error, SeqDeserializer};
+    let names = vec!["view_usage".to_string(), "teleport".to_string()];
+    let de: SeqDeserializer<_, Error> =
+        SeqDeserializer::new(names.into_iter().map(|s| s.into_deserializer()));
+    assert_eq!(
+        PermissionSet::deserialize(de).unwrap(),
+        PermissionSet::of(&[ViewUsage])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Properties
+// ---------------------------------------------------------------------------
+
+fn arb_perms() -> impl Strategy<Value = PermissionSet> {
+    any::<u16>().prop_map(|b| PermissionSet(b & PermissionSet::all().0))
+}
+
+proptest! {
+    #[test]
+    fn order_independent(perms in prop::collection::vec(arb_perms(), 1..8), seed in any::<u64>()) {
+        let f = family();
+        let mut d = f.d.clone();
+        for p in &perms {
+            grant(&mut d, f.study, f.maya, Subject::User(f.leo), &list(*p));
+        }
+        let before = d.merged(f.maya, f.leo);
+        let n = d.grants.len();
+        let mut s = seed;
+        for i in (1..n).rev() {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            d.grants.swap(i, (s >> 33) as usize % (i + 1));
+        }
+        prop_assert_eq!(before, d.merged(f.maya, f.leo));
+    }
+
+    /// Whatever an open circle grants (even flagged as guardianship), others
+    /// never exceed the child's cap and never become guardians.
+    #[test]
+    fn open_circles_never_exceed_cap(perms in arb_perms(), cap in arb_perms(), g in any::<bool>()) {
+        let f = family();
+        let mut d = f.d.clone();
+        d.incoming_caps.insert(f.leo, cap);
+        raw_grant(&mut d, f.study, f.maya, Subject::User(f.leo), &list(perms), g, true);
+        let e = d.merged(f.maya, f.leo);
+        prop_assert!(e.permissions.is_subset_of(cap));
+        prop_assert!(!e.has(Guardian));
+    }
+
+    #[test]
+    fn invited_users_are_not_bound(perms in arb_perms()) {
+        let (a, b) = (UserId::random(), UserId::random());
+        let c = CircleId::random();
+        let mut d = Directory::default();
+        member(&mut d, c, a, Lock::Open);
+        d.memberships.insert((c, b), Membership { lock: Lock::Open, status: MembershipStatus::Invited });
+        let id = grant(&mut d, c, a, Subject::User(b), &list(perms));
+        d.acceptances.insert((id, b));
+        prop_assert!(d.merged(a, b).permissions.is_empty());
+    }
+
+    /// Permissions over yourself come only from the self-grant, and the
+    /// personal-rule permissions are never reduced.
+    #[test]
+    fn self_permissions_only_from_self_grant(perms in arb_perms(), red in arb_perms()) {
+        let f = family();
+        let mut d = f.d.clone();
+        grant(&mut d, f.study, f.maya, Subject::User(f.maya), &list(perms));
+        d.reductions.push(SelfGrantReduction { user: f.maya, circle: f.study, permissions: red, accepted: true });
+        let own = d.merged(f.maya, f.maya).permissions;
+        prop_assert_eq!(own, d.self_grant(f.maya));
+        prop_assert!(own.contains(LoosenRules) && own.contains(TightenRules) && own.contains(ViewUsage));
+    }
 }

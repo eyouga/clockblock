@@ -19,7 +19,7 @@ Client → server:
   "type": "hello",
   "protocol": { "min": "1.0", "max": "1.3" },
   "client": { "version": "0.4.2", "platform": "linux", "adapters": ["linux-kde/0.2", "browser-firefox/0.1"] },
-  "features": ["debt", "schedules", "focus", "leases", "title_rules", "cbor"],
+  "features": ["debt", "schedules", "focus", "leases", "title_rules"],
   "schemas": { "rule": [1, 2], "event": [1], "bundle": [1] },
   "capabilities": {
     "source":   { "apps": true, "domains": true, "titles": true, "urls": false, "afk": true, "background_media": true, "precision": "exact" },

@@ -18,7 +18,7 @@ couldn't fix their own mistakes.
   `loosen_rules` over the subject through the owner. All go through the
   owner's change policy.
 - Subject leaves → that circle's rules stop applying. Author leaves →
-  `on_author_leave`: `keep` (default), `retract`, `confirm`.
+  `on_author_leave`: `keep` (default) or `retract`.
 - Settings for a rule resolve rule → owner scope → instance.
 
 ## Consequences

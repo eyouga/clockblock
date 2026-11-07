@@ -1,7 +1,7 @@
 # 0012 — Always-available, logged emergency bypass
 
 - Status: Accepted
-- Amended by: 0022 ("guardians" = holders of `receive_alerts`)
+- Amended by: 0022 (alerts go to holders of `receive_alerts`)
 - Date: 2026-11-06
 - Related: [budgets.md](../budgets.md#7-emergency-bypass)
 

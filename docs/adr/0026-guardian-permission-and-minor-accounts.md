@@ -25,6 +25,16 @@ arrive through the identity provider, and some minors have no guardian.
 - Minors without a guardian stay self-managed with the `minor` flag; optional
   `minor_requires_guardian_below_age` limits them to the personal scope.
 
+- `guardian` only comes from **guardianship grants** (created by the
+  guardianship flows, subject = one child, accepted by the grantee adult).
+- Removing a locked member needs `guardian`; removing a guardian from a
+  managing circle needs an admin. When the last guardian's exit takes effect
+  the child is released to `minor` and admins are notified.
+- OIDC-claim guardian links need admin approval by default.
+- Personal-scope rules are always their owner's (bounded by the personal
+  policy); self-grant reductions only cover `manage_devices`,
+  `decide_data_on_removal` and `receive_alerts`.
+
 ## Alternatives considered
 - Keep implicit guardianship via `manage_grants` — opaque, ties guardianship
   to circle admin.

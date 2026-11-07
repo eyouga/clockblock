@@ -20,14 +20,8 @@ macro_rules! id {
         pub struct $name(pub Uuid);
 
         impl $name {
-            pub fn new() -> Self {
+            pub fn random() -> Self {
                 Self(Uuid::new_v4())
-            }
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self::new()
             }
         }
     };
@@ -37,4 +31,5 @@ id!(UserId);
 id!(CircleId);
 id!(DeviceId);
 id!(GrantId);
-id!(RuleId);
+// LineageId: stable identity of a rule across edits (docs/rules.md §6.5).
+id!(LineageId);

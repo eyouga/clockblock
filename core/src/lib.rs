@@ -6,4 +6,5 @@
 //! library (UniFFI) on mobile. See `docs/client.md`.
 
 pub mod ports;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;

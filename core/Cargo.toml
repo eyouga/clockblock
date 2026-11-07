@@ -13,7 +13,12 @@ thiserror.workspace = true
 tokio.workspace = true
 serde.workspace = true
 
+[features]
+# In-memory fakes for tests of crates built on the core.
+testing = []
+
 [dev-dependencies]
+serde_json = "1"
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

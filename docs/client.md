@@ -54,12 +54,11 @@ Two principles:
 ```rust
 // ---- Shared types ----------------------------------------------
 
-pub struct Timestamp { pub wall: DateTime<Utc>, pub mono: MonotonicNanos }
+pub struct Timestamp { pub wall: UnixMillis, pub mono: MonotonicNanos }   // stamped by the core
 
 pub enum Target {
     App { platform_id: String },          // "org.mozilla.firefox", "firefox.desktop"
     Domain { host: String },              // "youtube.com"
-    Category { id: CategoryId },          // resolved by core, rarely passed down
 }
 
 pub enum Level { Allow, Warn, Friction(FrictionKind), Block }
@@ -89,7 +88,7 @@ pub struct SourceCapabilities {
 #[async_trait]
 pub trait ActivitySource: Send + Sync {
     fn capabilities(&self) -> SourceCapabilities;
-    fn set_privacy_policy(&self, policy: &CollectionPolicy);             // filter at source
+    fn set_collection_policy(&self, policy: &CollectionPolicy);             // filter at source
     async fn run(&self, sink: mpsc::Sender<ActivityEvent>) -> Result<()>; // push-based
     async fn current(&self) -> Result<Option<ActivityEvent>>;             // snapshot
     async fn health(&self) -> Health;
@@ -97,8 +96,10 @@ pub trait ActivitySource: Send + Sync {
 
 // ---- Enforcer: make reality match the desired state ------------
 
+// The code in core/src/ports.rs is the reference for these signatures.
 pub struct DesiredState {
-    pub version: u64,                     // monotonic; adapter ignores older versions
+    pub epoch: u64,                       // core install id; a new epoch resets the comparison
+    pub version: u64,                     // persisted local counter; adapter ignores (epoch, version) ≤ last applied
     pub entries: Vec<(Target, Level)>,    // anything absent = Allow
     pub bypass: Option<ActiveBypass>,     // active emergency bypass overrides blocks
 }
@@ -111,7 +112,7 @@ pub struct EnforcerCapabilities {
 
 pub struct ReconcileReport {
     pub applied_version: u64,
-    pub unenforced: Vec<(Target, Level, Reason)>,
+    pub unenforced: Vec<(Target, Level, String)>,   // reason
 }
 
 #[async_trait]
@@ -134,7 +135,7 @@ pub struct Notification {
 pub trait Notifier: Send + Sync {
     fn capabilities(&self) -> NotifierCapabilities;
     async fn show(&self, n: Notification) -> Result<()>;
-    async fn dismiss(&self, id: NotificationId) -> Result<()>;
+    async fn dismiss(&self, id: &NotificationId) -> Result<()>;
     async fn run(&self, actions: mpsc::Sender<(NotificationId, Action)>) -> Result<()>;
 }
 

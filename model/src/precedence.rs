@@ -13,32 +13,32 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use crate::ids::RuleId;
+use crate::ids::LineageId;
 use crate::level::Level;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseOutcome {
-    pub rule: RuleId,
+    pub rule: LineageId,
     pub level: Level,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExceptionOutcome {
-    pub rule: RuleId,
+    pub rule: LineageId,
     pub priority: i32,
     /// Usually `Allow` or `Warn`.
     pub level: Level,
     /// Base rules this exception may override.
-    pub may_override: BTreeSet<RuleId>,
+    pub may_override: BTreeSet<LineageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
     pub level: Level,
     /// Base rules that set the final level (sorted).
-    pub because: Vec<RuleId>,
+    pub because: Vec<LineageId>,
     /// Exceptions that relaxed one of those rules (sorted).
-    pub exceptions: Vec<RuleId>,
+    pub exceptions: Vec<LineageId>,
 }
 
 /// 1. Per base rule, the exceptions that may override it compete: highest
@@ -47,7 +47,7 @@ pub struct Decision {
 /// 2. The strictest per-rule level wins. An exception never touches a rule
 ///    outside its author's reach.
 pub fn resolve(base: &[BaseOutcome], exceptions: &[ExceptionOutcome]) -> Decision {
-    let per_rule: Vec<(Level, RuleId, Option<RuleId>)> = base
+    let per_rule: Vec<(Level, LineageId, Option<LineageId>)> = base
         .iter()
         .map(|b| {
             let winner = exceptions
@@ -80,8 +80,8 @@ pub fn resolve(base: &[BaseOutcome], exceptions: &[ExceptionOutcome]) -> Decisio
     let at_level = per_rule
         .iter()
         .filter(|(l, _, _)| l.cmp_strictness(&level) == Ordering::Equal);
-    let mut because: Vec<RuleId> = at_level.clone().map(|(_, r, _)| *r).collect();
-    let mut exc: Vec<RuleId> = at_level.filter_map(|(_, _, e)| *e).collect();
+    let mut because: Vec<LineageId> = at_level.clone().map(|(_, r, _)| *r).collect();
+    let mut exc: Vec<LineageId> = at_level.filter_map(|(_, _, e)| *e).collect();
     because.sort();
     because.dedup();
     exc.sort();
@@ -98,17 +98,17 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn ids(n: usize) -> Vec<RuleId> {
-        let mut v: Vec<RuleId> = (0..n).map(|_| RuleId::new()).collect();
+    fn ids(n: usize) -> Vec<LineageId> {
+        let mut v: Vec<LineageId> = (0..n).map(|_| LineageId::random()).collect();
         v.sort();
         v
     }
 
-    fn base(rule: RuleId, level: Level) -> BaseOutcome {
+    fn base(rule: LineageId, level: Level) -> BaseOutcome {
         BaseOutcome { rule, level }
     }
 
-    fn exc(rule: RuleId, priority: i32, level: Level, may: &[RuleId]) -> ExceptionOutcome {
+    fn exc(rule: LineageId, priority: i32, level: Level, may: &[LineageId]) -> ExceptionOutcome {
         ExceptionOutcome {
             rule,
             priority,
@@ -216,7 +216,15 @@ mod tests {
     }
 
     fn arb_level() -> impl Strategy<Value = Level> {
-        prop_oneof![Just(Level::Allow), Just(Level::Warn), Just(Level::Block)]
+        prop_oneof![
+            Just(Level::Allow),
+            Just(Level::Warn),
+            Just(Level::Friction(crate::level::FrictionKind::Confirm)),
+            (1u64..600).prop_map(|s| Level::Friction(crate::level::FrictionKind::Delay {
+                delay: std::time::Duration::from_secs(s)
+            })),
+            Just(Level::Block),
+        ]
     }
 
     fn build(

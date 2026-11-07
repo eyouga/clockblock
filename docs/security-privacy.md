@@ -52,7 +52,7 @@ Every view of someone else's durations/titles/URLs/bypass reasons is
 | Managed user tampering | Service hardening, health reporting, "device stopped reporting" alerts; honest strength labels |
 | Guardian overreach | Fine-grained grants, audit visible to the managed user, incoming caps for non-managing circles |
 | Coercive control between adults | Consent to every grant, grants always visible, exit always possible after a bounded cooldown ([ADR 0025](adr/0025-adult-consent-and-revocation.md)) |
-| Making an adult "managed" | Admin-only by default |
+| Making an adult "managed" | Admin only (not configurable) |
 | Admin overreach | Admin usage visibility off by default, audited |
 | Server compromise | Secrets encrypted at rest (refresh tokens), DB credentials separate, minimal push payloads, optional DB encryption at rest (deployment) |
 | Push relay | Opaque payloads only |

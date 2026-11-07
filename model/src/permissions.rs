@@ -1,10 +1,10 @@
 //! Circles, memberships, grants and effective permissions.
 //!
-//! Implements [docs/permissions.md](../../docs/permissions.md) §6.
+//! Implements [docs/permissions.md](../../docs/permissions.md) §7.
 //! Pure and order-independent: the result never depends on the order of the
 //! grants or memberships in the snapshot.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ids::{CircleId, DeviceId, GrantId, UserId};
 
@@ -132,14 +132,25 @@ impl serde::Serialize for PermissionSet {
 }
 
 impl<'de> serde::Deserialize<'de> for PermissionSet {
+    /// Unknown names are ignored: a newer server may send permissions an
+    /// older client doesn't know, and new permissions default to not granted.
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = Vec::<Permission>::deserialize(d)?;
-        Ok(PermissionSet::of(&v))
+        use serde::de::IntoDeserializer;
+        let names = Vec::<String>::deserialize(d)?;
+        let known: Vec<Permission> = names
+            .into_iter()
+            .filter_map(|n| {
+                let de: serde::de::value::StringDeserializer<serde::de::value::Error> =
+                    n.into_deserializer();
+                Permission::deserialize(de).ok()
+            })
+            .collect();
+        Ok(PermissionSet::of(&known))
     }
 }
 
-/// Default incoming cap for managed users when no guardian set one
-/// ([permissions.md §4](../../docs/permissions.md#incoming-cap)).
+/// Default incoming cap for minors when no guardian set one
+/// ([permissions.md §5](../../docs/permissions.md#incoming-cap)).
 pub fn default_incoming_cap() -> PermissionSet {
     PermissionSet::of(&[
         Permission::ViewUsage,
@@ -243,19 +254,34 @@ pub struct Grant {
     pub grantee: UserId,
     pub subject: Subject,
     pub permissions: PermissionSet,
+    /// Set only by the guardianship flows. `guardian` in any other grant is
+    /// ignored ([ADR 0026](../../docs/adr/0026-guardian-permission-and-minor-accounts.md)).
+    pub guardianship: bool,
+    /// `Proposed` until the grantee accepts. Subject consent is separate
+    /// ([`Directory::acceptances`]).
     pub status: GrantStatus,
 }
 
-/// A reduction of a user's self-grant. While the source membership is
-/// effective, these permissions are removed from what the user holds over
-/// themselves ([permissions.md §3](../../docs/permissions.md#3-the-self-grant)).
+/// Permissions a circle may remove from a member's self-grant
+/// ([permissions.md §3](../../docs/permissions.md#3-the-self-grant)).
+/// Everything else over yourself, in particular control of your personal
+/// rules, can never be reduced.
+pub fn reducible_self_permissions() -> PermissionSet {
+    PermissionSet::of(&[
+        Permission::ManageDevices,
+        Permission::DecideDataOnRemoval,
+        Permission::ReceiveAlerts,
+    ])
+}
+
+/// A circle's reduction of a member's self-grant, effective only while the
+/// member is effectively in that circle.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SelfGrantReduction {
     pub user: UserId,
-    /// `None` = personal reduction (the user reduced it themselves).
-    pub circle: Option<CircleId>,
+    pub circle: CircleId,
     pub permissions: PermissionSet,
-    /// `false` while proposed (adult has not consented yet).
+    /// Adults must accept. Ignored for managed users (guardians set it).
     pub accepted: bool,
 }
 
@@ -267,8 +293,11 @@ pub struct Directory {
     pub memberships: HashMap<(CircleId, UserId), Membership>,
     pub device_owner: HashMap<DeviceId, UserId>,
     pub grants: Vec<Grant>,
+    /// Per-subject consent: (grant, subject user). Needed for every subject
+    /// without guardians, including each member under a circle-wide grant.
+    pub acceptances: HashSet<(GrantId, UserId)>,
     pub reductions: Vec<SelfGrantReduction>,
-    /// One cap per managed user. Missing = [`default_incoming_cap`].
+    /// One cap per minor. Missing = [`default_incoming_cap`].
     pub incoming_caps: HashMap<UserId, PermissionSet>,
 }
 
@@ -277,6 +306,8 @@ pub struct Directory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum Owner {
+    /// Instance rules: admins only, checked by the caller.
+    Instance,
     Personal(UserId),
     Circle(CircleId),
 }
@@ -328,11 +359,6 @@ impl Directory {
         self.accounts.get(&user).copied().unwrap_or_default()
     }
 
-    fn is_locked(&self, circle: CircleId, user: UserId) -> bool {
-        self.membership(circle, user)
-            .is_some_and(|m| m.lock == Lock::Locked)
-    }
-
     fn membership(&self, circle: CircleId, user: UserId) -> Option<Membership> {
         self.memberships
             .get(&(circle, user))
@@ -344,46 +370,59 @@ impl Directory {
         self.membership(circle, user).is_some()
     }
 
+    /// A lock only has effect on a managed account.
+    pub fn is_locked(&self, circle: CircleId, user: UserId) -> bool {
+        self.account(user).managed
+            && self
+                .membership(circle, user)
+                .is_some_and(|m| m.lock == Lock::Locked)
+    }
+
     fn circles_of(&self, user: UserId) -> impl Iterator<Item = CircleId> + '_ {
         self.memberships
             .iter()
             .filter_map(move |(&(c, u), m)| (u == user && m.status.is_effective()).then_some(c))
     }
 
-    /// Circles where `user`'s membership is locked.
+    fn members_of(&self, circle: CircleId) -> impl Iterator<Item = UserId> + '_ {
+        self.memberships
+            .iter()
+            .filter_map(move |(&(c, u), m)| (c == circle && m.status.is_effective()).then_some(u))
+    }
+
+    /// Circles where `user` is locked (empty unless managed).
     pub fn managing_circles(&self, user: UserId) -> impl Iterator<Item = CircleId> + '_ {
-        self.memberships.iter().filter_map(move |(&(c, u), m)| {
-            (u == user && m.lock == Lock::Locked && m.status.is_effective()).then_some(c)
-        })
+        self.circles_of(user)
+            .filter(move |&c| self.is_locked(c, user))
     }
 
     /// Maximum permissions anyone can get over `subject` through `circle`.
-    /// `guardian` is only ever possible where the subject is locked.
     pub fn cap(&self, subject: UserId, circle: CircleId) -> PermissionSet {
-        if self.is_locked(circle, subject) {
+        if self.is_locked(circle, subject) || !self.account(subject).is_minor() {
             return PermissionSet::all();
         }
-        let base = if self.account(subject).is_minor() {
-            self.incoming_caps
-                .get(&subject)
-                .copied()
-                .unwrap_or_else(default_incoming_cap)
-        } else {
-            PermissionSet::all()
-        };
-        base.without(Permission::Guardian)
+        self.incoming_caps
+            .get(&subject)
+            .copied()
+            .unwrap_or_else(default_incoming_cap)
     }
 
-    /// What `user` holds over themselves: everything user-level, minus
-    /// accepted reductions from circles they are effectively in and personal
-    /// reductions. Leaving a circle lifts its reductions automatically.
+    /// What `user` holds over themselves.
     pub fn self_grant(&self, user: UserId) -> PermissionSet {
+        let managed = self.account(user).managed;
         let removed = self
             .reductions
             .iter()
-            .filter(|r| r.user == user && r.accepted)
-            .filter(|r| r.circle.is_none_or(|c| self.is_member(c, user)))
-            .fold(PermissionSet::EMPTY, |acc, r| acc.union(r.permissions));
+            .filter(|r| r.user == user && self.is_member(r.circle, user))
+            .filter(|r| {
+                if managed {
+                    self.is_locked(r.circle, user)
+                } else {
+                    r.accepted
+                }
+            })
+            .fold(PermissionSet::EMPTY, |acc, r| acc.union(r.permissions))
+            .intersection(reducible_self_permissions());
         PermissionSet(user_level(PermissionSet::all()).0 & !removed.0).without(Permission::Guardian)
     }
 
@@ -422,6 +461,10 @@ impl Directory {
         out
     }
 
+    fn consented(&self, g: &Grant, subject: UserId) -> bool {
+        self.account(subject).managed || self.acceptances.contains(&(g.id, subject))
+    }
+
     fn through_inner(
         &self,
         grantee: UserId,
@@ -431,6 +474,7 @@ impl Directory {
     ) -> Effective {
         let mut out = Effective::default();
         match owner {
+            Owner::Instance => {}
             Owner::Personal(u) => {
                 if u == subject && grantee == subject {
                     out.add(self.self_grant(subject), Source::SelfGrant);
@@ -452,15 +496,24 @@ impl Directory {
                         Subject::Circle(sc) => sc == c,
                         Subject::Device(d) => Some(d) == device,
                     };
-                    if covers {
-                        out.add(
-                            user_level(g.permissions).intersection(cap),
-                            Source::Grant {
-                                circle: c,
-                                grant: g.id,
-                            },
-                        );
+                    if !covers || !self.consented(g, subject) {
+                        continue;
                     }
+                    let mut perms = user_level(g.permissions).intersection(cap);
+                    let guardianship = g.guardianship
+                        && g.subject == Subject::User(subject)
+                        && self.is_locked(c, subject)
+                        && !self.account(grantee).is_minor();
+                    if !guardianship {
+                        perms = perms.without(Permission::Guardian);
+                    }
+                    out.add(
+                        perms,
+                        Source::Grant {
+                            circle: c,
+                            grant: g.id,
+                        },
+                    );
                 }
             }
         }
@@ -490,17 +543,12 @@ impl Directory {
         out
     }
 
-    /// Guardians of a child: holders of an effective `guardian` grant over
+    /// Guardians of a child: grantees of an effective guardianship grant over
     /// them in a circle where they are locked. Sorted, deduplicated.
     pub fn guardians_of(&self, user: UserId) -> Vec<UserId> {
         let mut out: Vec<UserId> = self
             .managing_circles(user)
-            .flat_map(|c| {
-                self.memberships
-                    .keys()
-                    .filter(move |(mc, _)| *mc == c)
-                    .map(move |&(_, u)| (c, u))
-            })
+            .flat_map(|c| self.members_of(c).map(move |u| (c, u)))
             .filter(|&(c, u)| {
                 self.through(u, user, Owner::Circle(c))
                     .has(Permission::Guardian)
@@ -512,10 +560,14 @@ impl Directory {
         out
     }
 
+    fn is_guardian_in(&self, actor: UserId, child: UserId, circle: CircleId) -> bool {
+        self.through(actor, child, Owner::Circle(circle))
+            .has(Permission::Guardian)
+    }
+
     /// Whether `actor` may lock `subject`'s membership in `circle`: only a
-    /// guardian of a managed subject, both being members of that circle
-    /// (admins are checked by the caller). Nobody becomes a guardian by
-    /// locking, because `guardian` itself is needed.
+    /// guardian of a managed subject, both members of that circle (admins are
+    /// checked by the caller). Locking never creates guardianship.
     pub fn can_lock(&self, actor: UserId, subject: UserId, circle: CircleId) -> bool {
         self.account(subject).managed
             && self.guardians_of(subject).contains(&actor)
@@ -523,29 +575,88 @@ impl Directory {
             && self.is_member(circle, subject)
     }
 
-    /// Whether `actor` may propose a grant (or an increase) giving `perms`
-    /// over `subject` in `circle`. Needs `manage_grants` there. For a
-    /// subject without guardians the grant stays `proposed` until they consent, so
-    /// their consent is the authority. For a managed subject (no consent),
-    /// `actor` can never give more than they hold over them in that circle.
+    /// Whether `actor` may remove `member` from `circle` (not their own exit,
+    /// which is always allowed for adults). Needs `manage_members`; removing a
+    /// locked child needs `guardian`; removing a guardian of a child locked
+    /// here is admin-only.
+    pub fn can_remove_member(&self, actor: UserId, member: UserId, circle: CircleId) -> bool {
+        if actor == member || !self.in_circle(actor, circle).has(Permission::ManageMembers) {
+            return false;
+        }
+        if self.is_locked(circle, member) && !self.guardians_of(member).contains(&actor) {
+            return false;
+        }
+        let removes_a_guardian = self.members_of(circle).any(|child| {
+            self.is_locked(circle, child) && self.is_guardian_in(member, child, circle)
+        });
+        !removes_a_guardian
+    }
+
+    /// Whether `actor` may create a new tightening over `subject` through
+    /// `circle`: `tighten_rules` there, and the subject isn't leaving.
+    pub fn can_tighten_new(&self, actor: UserId, subject: UserId, circle: CircleId) -> bool {
+        self.memberships
+            .get(&(circle, subject))
+            .is_some_and(|m| m.status == MembershipStatus::Active)
+            && self
+                .through(actor, subject, Owner::Circle(circle))
+                .has(Permission::TightenRules)
+    }
+
+    /// Whether `actor` may propose a normal grant of `perms` from `circle`
+    /// to `grantee` over `subject`. Needs `manage_grants`; never `guardian`
+    /// (only the guardianship flows create it). Subjects without guardians
+    /// consent themselves; for managed subjects (including every managed
+    /// member under a circle-wide grant) `actor` can never give more than
+    /// they hold over them in that circle.
     pub fn can_grant(
         &self,
         actor: UserId,
-        subject: UserId,
+        grantee: UserId,
+        subject: Subject,
         circle: CircleId,
         perms: PermissionSet,
     ) -> bool {
-        if !self.in_circle(actor, circle).has(Permission::ManageGrants) {
+        if perms.contains(Permission::Guardian)
+            || !self.in_circle(actor, circle).has(Permission::ManageGrants)
+            || !self.is_member(circle, grantee)
+        {
             return false;
         }
-        if self.account(subject).managed {
-            user_level(perms).is_subset_of(
-                self.through(actor, subject, Owner::Circle(circle))
-                    .permissions,
-            )
-        } else {
-            true
+        let bounded = |u: UserId| -> bool {
+            !self.account(u).managed
+                || user_level(perms)
+                    .is_subset_of(self.through(actor, u, Owner::Circle(circle)).permissions)
+        };
+        match subject {
+            Subject::User(u) => u != grantee && self.is_member(circle, u) && bounded(u),
+            Subject::Device(d) => match self.device_owner.get(&d) {
+                Some(&u) => u != grantee && self.is_member(circle, u) && bounded(u),
+                None => false,
+            },
+            Subject::Circle(c) => {
+                c == circle
+                    && self
+                        .members_of(circle)
+                        .filter(|&u| u != grantee)
+                        .all(bounded)
+            }
         }
+    }
+
+    /// Whether `actor` may propose a guardianship grant over `child` to
+    /// `grantee` in `circle` (adding a co-guardian; the grantee accepts).
+    pub fn can_propose_guardian(
+        &self,
+        actor: UserId,
+        grantee: UserId,
+        child: UserId,
+        circle: CircleId,
+    ) -> bool {
+        self.is_guardian_in(actor, child, circle)
+            && grantee != child
+            && self.is_member(circle, grantee)
+            && !self.account(grantee).is_minor()
     }
 }
 

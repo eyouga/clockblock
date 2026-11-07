@@ -38,11 +38,13 @@ account_links(id, user_id, code_hash, issued_by, kind, expires_at, used_at)  -- 
 circles(id, name, preset, settings jsonb, created_by, created_at)
 circle_members(circle_id, user_id, lock, locked_by, status,
                joined_at, leave_effective_at)               -- lock: open | locked; status: invited | pending_approval | active | leaving
-grants(id, circle_id NULL, grantee_user_id, subject_kind, subject_id,
-       permissions text[], perm_schema_version, status, created_by,
-       accepted_at, revoke_effective_at, created_at)        -- circle_id NULL = self-grant; subject_kind: user | device | circle
-                                                            -- status: proposed | active | revoking | revoked
-self_grant_reductions(user_id, circle_id NULL, permissions text[], status, created_at)  -- circle_id NULL = personal reduction
+grants(id, circle_id, grantee_user_id, subject_kind, subject_id,
+       permissions text[], perm_schema_version, is_guardianship, status,
+       created_by, revoke_effective_at, created_at)         -- subject_kind: user | device | circle
+                                                            -- status: proposed (grantee hasn't accepted) | active | revoking | revoked
+                                                            -- is_guardianship: only set by guardianship flows; subject_kind must be user
+grant_acceptances(grant_id, user_id, accepted_at)          -- per-subject consent (circle-wide grants: one row per member)
+self_grant_reductions(user_id, circle_id, permissions text[], accepted_at NULL, created_at)  -- the self-grant itself is computed, not stored
 incoming_caps(minor_user_id, permissions text[], join_approval, updated_by, version)  -- one row per minor
 devices(id, user_id, name, platform, client_version, protocol_version,
         capabilities jsonb, last_seen_at, status, enrolled_by, created_at)
@@ -56,7 +58,7 @@ rules(id, lineage_id, owner_kind, owner_id, subject_kind, subject_id, type,
       spec jsonb, schema_version, priority, enabled, author_id, created_at,
       effective_at, superseded_by)                          -- one row per revision; owner_kind: instance | circle | personal
 exception_overrides(exception_lineage_id, overridable_lineage_id)   -- may_override, recomputed on directory/rule changes
-ruleset_versions(user_id, version, computed_at)            -- per subject user; feeds DesiredState.version
+ruleset_versions(user_id, version, computed_at)            -- per subject user; clients sync from it (DesiredState.version is client-local)
 
 -- changes
 change_requests(id, kind, action, payload jsonb, schema_version, owner_kind, owner_id,

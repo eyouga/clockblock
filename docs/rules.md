@@ -109,7 +109,8 @@ gets ambiguous settings: each rule reads its own owner's defaults.
 
 ### Evaluation (pseudo-code)
 
-Implemented in `model/src/precedence.rs`.
+Implemented in `model/src/precedence.rs` (bypass is applied by the core
+before calling it).
 ```
 fn evaluate(target, ctx) -> Decision {
   if ctx.bypass_active(target) { return Decision::allow_by_bypass(...) }
@@ -149,7 +150,7 @@ one of two kinds:
 | Kind | When | How it applies |
 |---|---|---|
 | **Change** | The requester holds the needed permission *through the owner* (`tighten_rules` for a tighten, `loosen_rules` for a loosen, `manage_settings` for policies/settings, `forgive_debt`) | The owner's policy for that direction |
-| **Request** | The requester lacks it ("more time", asking to relax a rule set by others, restoring a reduced self-grant) | Always `approval(1)` by holders of `approve_requests` *through the owner*, never the requester. No eligible approver → refused at once, with the reason |
+| **Request** | The requester lacks it ("more time", asking to relax a circle rule, asking a circle to lift a self-grant reduction) | Always `approval(1)` by holders of `approve_requests` *through the owner*, never the requester. No eligible approver → refused at once, with the reason |
 
 ```
 ChangeRequest {
@@ -166,7 +167,7 @@ ChangeRequest {
 ```
 
 **Change requests:** rule create/edit/enable/disable/retract, exceptions,
-policies, circle and personal settings, personal self-grant reductions,
+policies, circle and personal settings, circle self-grant reductions,
 incoming caps and `join_approval`, more-time requests, debt forgiveness.
 
 **Not change requests** (own flows with fixed rules,
@@ -229,6 +230,13 @@ Defaults:
 Editing a policy is a change under the **old** policy; a laxer policy is a
 `loosen`.
 
+### Personal scope
+
+The personal scope has exactly one member, its owner, so it never produces
+requests: every edit by the owner is a change under the personal policy
+(tighten immediate, loosen delayed and bounded). The author path below is the
+same thing there.
+
 ### 6.4 Who can remove a rule
 
 All paths go through the owner's policy.
@@ -271,8 +279,10 @@ enforcer's `ReconcileReport` at runtime.
   change to their rules, exceptions' `may_override`, grants, memberships or
   settings. Clients sync from it.
 - `DesiredState.version` is separate: a **local monotonic counter** in the
-  core, bumped on every new desired state (rule set changes, budget
-  thresholds, schedules, bypass start/end).
+  core, **persisted in SQLite**, bumped on every new desired state (rule set
+  changes, budget thresholds, schedules, bypass start/end). It is paired with
+  an `epoch` (the core's install id) so a reinstalled core isn't ignored by
+  adapters running in other processes.
 
 ## 9. UI, export, import, git mode
 

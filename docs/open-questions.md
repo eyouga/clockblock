@@ -19,6 +19,22 @@ Resolve each with an ADR when decided.
 | Q13 | Push relay ownership | Who runs the APNs relay; funding; self-host option. | iOS |
 | Q14 | Upstreaming | What to propose upstream to ActivityWatch (e.g. watcher improvements). | Ongoing |
 
+## Before and during v0 (from the final design review)
+
+Small items to settle while building M0–M2. None changes the design.
+
+| Item | Where | Notes |
+|---|---|---|
+| Write JSON schemas for `ruleset` (and its delta), `aggregates`, `lease.*`, budget/schedule `spec` | `proto/`, first M0 task | rules.md examples are indicative until then |
+| Category matching algorithm | rules.md §1 | Subdomains, exe vs desktop file vs app id; add `kind` to `Target::App` |
+| `DesiredState.entries` as a map; how domain entries match subdomains | client.md §4 | Avoid duplicate targets |
+| Capabilities as lists of kinds (incl. friction kinds) instead of booleans | core/src/ports.rs, protocol.md | Match the handshake |
+| Monotonic time across restarts and suspend | model/src/time.rs | CLOCK_BOOTTIME + boot id; the core stamps events |
+| Fakes for `ActivitySource`, `Notifier`, `PushTransport` | core/src/testing.rs | Only `FakeEnforcer` exists |
+| Circle created without a preset: who gets `manage_*` | permissions.md §8 | Proposed: the creator gets all circle-level permissions |
+| `decide_data_on_removal` scope | permissions.md §2 vs auth.md | Proposed: managing circles only for managed users, self otherwise |
+| Index directory lookups by (circle, grantee) | model/src/permissions.rs | Before the server evaluates a full directory |
+
 ## Deferred ideas
 
 Designed for, not scheduled. Each needs an ADR before work starts.

@@ -40,6 +40,7 @@ pub enum Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "status", content = "reason")]
 pub enum Health {
     Ok,
     Degraded(String),
@@ -58,7 +59,10 @@ pub enum ActivityState {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActivityEvent {
+    /// Stamped by the core when it receives the event (adapters may run in
+    /// other processes and don't share its monotonic clock).
     pub at: Timestamp,
+    #[serde(with = "clockblock_model::serde_ms", rename = "duration_ms")]
     pub duration: Duration,
     pub target: Target,
     /// Only present if the capability exists **and** the collection policy allows it.
@@ -73,6 +77,7 @@ pub enum Precision {
     Exact,
     /// Usage only known in steps (iOS DeviceActivity thresholds).
     Threshold {
+        #[serde(with = "clockblock_model::serde_ms", rename = "step_ms")]
         step: Duration,
     },
 }
@@ -109,6 +114,7 @@ pub trait ActivitySource: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActiveBypass {
+    /// Informational: the core ends the bypass by sending a new state.
     pub until: Timestamp,
     /// `None` = everything.
     pub targets: Option<Vec<Target>>,
@@ -116,7 +122,10 @@ pub struct ActiveBypass {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DesiredState {
-    /// Monotonic. Adapters ignore states not newer than the last applied one.
+    /// Core install id. A different epoch resets the version comparison.
+    pub epoch: u64,
+    /// Persisted local counter. Adapters ignore `(epoch, version)` not newer
+    /// than the last applied one.
     pub version: u64,
     /// Anything absent is `Allow`.
     pub entries: Vec<(Target, Level)>,
@@ -209,6 +218,7 @@ pub trait Notifier: Send + Sync {
 #[serde(rename_all = "snake_case")]
 pub enum PushKind {
     Native,
+    #[serde(rename = "unifiedpush")]
     UnifiedPush,
     Apns,
 }
