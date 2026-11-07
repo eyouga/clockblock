@@ -1,0 +1,85 @@
+# Authentication and identity
+
+## 1. OIDC
+
+- Any standards-compliant OIDC provider (Authentik, Keycloak, Kanidm,
+  Pocket ID, Authelia, Zitadel…). Nothing provider-specific in code
+  ([ADR 0005](adr/0005-generic-oidc-admin-claim-only.md)).
+- Web UI: authorization code flow + PKCE.
+- Desktop/mobile apps: authorization code + PKCE via system browser
+  (RFC 8252), then exchange for a device token.
+- Users are provisioned just-in-time on first login (`iss` + `sub` is the key;
+  email is display only, never an identifier).
+- Exception: **child profiles** created by a guardian have no IdP account;
+  they exist only in the app and use device tokens. An OIDC identity can be
+  linked later with a link code ([permissions.md §5](permissions.md#5-minors-and-managed-accounts)).
+- Optional minor detection: `oidc.minor_claim` (e.g. `groups` contains
+  `minors`) or `oidc.birthdate_claim` + `minor_below_age`. Off by default.
+
+### Admin claim
+- The identity provider decides one thing: who is an **admin**.
+- Configured as `oidc.admin_claim = "groups"` + `oidc.admin_value = "clockblock-admins"`
+  (any claim path, any value).
+- Re-evaluated at every login and every re-validation.
+
+### Optional group → in-app mapping (deferred, off by default)
+- Map an OIDC group to a circle membership or grant (e.g. a school's
+  teachers group). Not in v1; listed in
+  [open-questions.md](open-questions.md#deferred-ideas).
+
+## 2. Who manages whom
+
+Not in the identity provider. Circles, memberships, grants, managed accounts
+and guardians are all in-app: see [permissions.md](permissions.md)
+([ADR 0022](adr/0022-circles-and-grants.md)).
+
+## 3. Devices
+
+- One device = one enrolled client install, owned by one user.
+- Anyone with `manage_devices` over a user can enroll a device for them
+  without that user logging in (typically a guardian for a child).
+- Device tokens: opaque random, stored hashed server-side, scoped to that
+  device (it can only write its own events/counters and read its user's rules
+  and aggregates).
+- Rotation: server rotates tokens periodically on sync (configurable).
+- Revocation: in UI by the owner, anyone with `manage_devices` over them, or
+  an admin. Revoked device
+  is told on next contact, shows "unenrolled", and stops enforcing only if the
+  policy `devices.on_revoke` (`stop` | `keep_last_state`) for that user allows it (managed users' devices keep the last state
+  and show "contact your guardian").
+
+## 4. Deprovisioning (user removed in the identity provider)
+
+OIDC has no built-in "user deleted" push, and device tokens are independent
+from the OIDC session ([ADR 0007](adr/0007-device-tokens-and-deprovisioning.md)).
+Three mechanisms, all supported:
+
+1. **Back-channel logout** (OIDC Back-Channel Logout 1.0) where the provider
+   supports it (e.g. Authentik). On a logout token for a `sub`, server
+   re-checks the user and acts per policy.
+2. **Re-validation**: server keeps the user's refresh token (encrypted) and
+   refreshes it periodically (default every 24 h). Refresh failure with
+   `invalid_grant` → user marked `suspended` pending admin review or policy
+   action. Providers without refresh tokens for this client → rely on 1 and 3.
+3. **Admin action** in clockblock: disable/delete user, revoke all devices.
+
+### Data on removal
+Policy setting `users.on_removal`:
+- `delete` — delete events, rollups, rules owned by the user.
+- `archive` — keep, mark user removed, hide from non-admins.
+- `ask` — a self-managed user decides for themselves (peers never decide for
+  each other). For a managed user, the holders of `decide_data_on_removal`
+  in a managing circle decide (the guardians). A default applies if nobody
+  answers within N days.
+
+GDPR: an erasure request always wins over `archive` (admin action
+"erase user" exists regardless of policy). See
+[security-privacy.md](security-privacy.md).
+
+## 5. Sessions
+
+- Web sessions: server-side, HttpOnly secure cookies, short idle timeout,
+  CSRF protection.
+- Re-authentication required for sensitive actions (loosening another user's
+  rules, accepting or changing grants, viewing titles/URLs of others, changing privacy settings) if session
+  older than a threshold.

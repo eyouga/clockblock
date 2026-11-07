@@ -1,0 +1,84 @@
+# Security and privacy
+
+## 1. Principles
+
+- Who sees what is decided by **admins and users**, not hard-coded by the
+  project ([ADR 0019](adr/0019-privacy-admin-configurable.md)). The project's
+  job is to make those choices possible, visible and safe by default.
+- Defaults are privacy-preserving.
+- Security is tight: least privilege everywhere, everything audited.
+
+## 2. Collection policy
+
+Two layers:
+- **Maximum allowed**: set by the instance admin (what may ever be
+  collected).
+- **Collected**: set per user within that maximum, by the user, or for a
+  managed user by a guardian. Turning on titles/URLs for a self-managed user
+  needs that user's consent, even if someone holds `view_details` over them.
+
+| Setting | Default (collected) |
+|---|---|
+| `collect.apps` | on |
+| `collect.domains` | on |
+| `collect.titles` | off |
+| `collect.urls` | off |
+| `collect.titles_for_categories` | per-category opt-in (e.g. titles only for "Video") |
+| `upload.raw_events` | on (durations always uploaded as counters) |
+
+Filtering happens at the `ActivitySource` (never collected if disallowed).
+
+## 3. Visibility (permissions)
+
+| Data | Self | Others (via grants, [permissions.md](permissions.md)) | Admin |
+|---|---|---|---|
+| Remaining time / budgets | ✓ | `view_usage` | configurable (default off) |
+| Durations per category/app | ✓ | `view_usage` | configurable (`admin.can_view_usage`, default off) |
+| Titles / URLs | ✓ | `view_details` | configurable (default off) |
+| Rules and grants over you | ✓ | rules they can edit | ✓ (rules are not usage data) |
+| Bypasses + reasons | ✓ | `receive_alerts` | configurable |
+| Audit log | own entries, incl. every access to your data | entries about subjects they hold grants over | all |
+
+Every view of someone else's durations/titles/URLs/bypass reasons is
+**audited** and visible to the viewed user in their own audit view.
+
+## 4. Threat model (summary)
+
+| Threat | Mitigation |
+|---|---|
+| Stolen device token | Hashed storage, rotation, revocation, scoped to one device |
+| Malicious/compromised client | Can only write its own device's data; server validates counters (monotonic, plausible rates) |
+| User loosening own rules impulsively | Change policies (default 24 h delay on own loosening); config not writable by user on desktop |
+| Managed user tampering | Service hardening, health reporting, "device stopped reporting" alerts; honest strength labels |
+| Guardian overreach | Fine-grained grants, audit visible to the managed user, incoming caps for non-managing circles |
+| Coercive control between adults | Consent to every grant, grants always visible, exit always possible after a bounded cooldown ([ADR 0025](adr/0025-adult-consent-and-revocation.md)) |
+| Making an adult "managed" | Admin-only by default |
+| Admin overreach | Admin usage visibility off by default, audited |
+| Server compromise | Secrets encrypted at rest (refresh tokens), DB credentials separate, minimal push payloads, optional DB encryption at rest (deployment) |
+| Push relay | Opaque payloads only |
+| Web attacks | CSRF, strict CSP, SameSite cookies, input validation via OpenAPI types |
+| Local IPC abuse | Socket permissions; UI user can only send intents |
+
+## 5. Secrets
+
+- Device tokens: random 256-bit, stored as hash (argon2id or SHA-256 with
+  server pepper — decide in ADR).
+- OIDC refresh tokens: encrypted with a server key (env/secret, rotatable).
+- Client tokens in OS secure storage.
+
+## 6. GDPR / data rights
+
+- Export: user can download all their data (events, rollups, rules, audit).
+- Erasure: admin "erase user" always available and overrides `archive`.
+- Retention limits configurable; defaults documented.
+- Managed users (minors): guardians (holders of `decide_data_on_removal` in a
+  managing circle) exercise rights on their behalf; erasure
+  request by the managed user themself still possible through the admin.
+- Deployment docs include a data-processing summary admins can reuse.
+
+## 7. Transparency on enforced devices
+
+- clockblock is always visible on the device (tray icon / persistent
+  notification). No covert mode.
+- The user can always see which rules apply to them, who set them, and
+  every grant held over them.

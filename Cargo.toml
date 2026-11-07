@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["model", "core"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+# License not decided yet (docs/open-questions.md Q1).
+publish = false
+
+[workspace.dependencies]
+async-trait = "0.1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+serde = { version = "1", features = ["derive"] }
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

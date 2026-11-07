@@ -1,0 +1,42 @@
+# Packaging and releases
+
+## Server
+
+| Target | Deliverable |
+|---|---|
+| Docker | `ghcr.io/<org>/clockblock-server:<version>` multi-arch (amd64, arm64), distroless |
+| Helm | `charts/clockblock`: Deployment, Service, Ingress, migration Job hook, optional bundled PostgreSQL (off by default; use an external/operator-managed DB), ServiceMonitor |
+| NixOS | `services.clockblock-server` module in a flake: DB setup, secrets via file options, OIDC settings |
+
+Example NixOS:
+```nix
+services.clockblock-server = {
+  enable = true;
+  publicUrl = "https://clockblock.example.org";
+  database.createLocally = true;
+  oidc = {
+    issuer = "https://auth.example.org/application/o/clockblock/";
+    clientId = "clockblock";
+    clientSecretFile = "/run/secrets/clockblock-oidc";
+    adminClaim = "groups";
+    adminValue = "clockblock-admins";
+  };
+};
+```
+
+## Clients
+
+| Platform | Deliverable |
+|---|---|
+| Linux | NixOS module (`services.clockblock-client`), `.deb`/`.rpm` later, AUR community |
+| macOS | Signed + notarised `.pkg` (daemon + agent + app) |
+| Android | F-Droid (primary), APK releases, Play Store later (accessibility policy) |
+| iOS | TestFlight/App Store, later |
+| Browser | AMO, Chrome Web Store; policy templates for force-install |
+
+## Releases
+
+- SemVer per component; server and core share protocol version constants from
+  `proto/`.
+- Changelog per release notes protocol/schema changes and deprecations.
+- Reproducible builds where practical (Nix).

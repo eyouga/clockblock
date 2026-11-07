@@ -1,0 +1,312 @@
+# Rules
+
+## 1. Categories and matchers
+
+A **category** is the cross-platform unit rules apply to ("Social", "Video",
+"Games", "Homework"). Each category has per-platform **matchers**:
+
+| Matcher kind | Example | Platforms |
+|---|---|---|
+| `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically` | Android, iOS (tokens, see platforms.md), macOS bundle id |
+| `exe` / `desktop_file` | `steam`, `org.kde.dolphin.desktop` | Linux, macOS, Windows |
+| `domain` | `youtube.com` (includes subdomains unless `exact`) | Browser, Android, DNS |
+| `title_regex` | `(?i)youtube` | Desktop (if titles collected) |
+| `url_regex` | `^https://www\.reddit\.com/r/.*` | Browser (if URLs collected) |
+
+- Categories reuse ActivityWatch's category model where possible so history
+  and budgets agree.
+- A target can be in several categories.
+- **Presets**: community-maintained category lists (social, video, games,
+  news, shopping, adult…) shipped versioned in-repo, importable and
+  updatable. Users fork a preset into their own category to customise.
+- **Import** from existing domain blocklist formats (hosts files, plain domain
+  lists, AdGuard/uBlock simple domain rules) into a category's domain matchers.
+
+## 2. Rule types
+
+All rules have: `id`, `owner` (§3), `subject` (§3), `type`, `spec`,
+`schema_version`, `enabled`, `author`, `effective_at`.
+
+| Type | Spec (indicative) |
+|---|---|
+| `budget` | `targets: [category|app|domain]`, `limit: duration`, `window: day|week|month|custom(cron/rrule, length)`, `combined: bool` (default true), `levels: escalation profile`, `overuse: report|debt`, `rollover: none|capped(d)` |
+| `schedule` | `targets`, `when: rrule/time ranges`, `level: block|friction|warn` |
+| `focus` | `allow_only: targets`, `when`, `level` (allowlist mode) |
+| `exception` | `targets`, `when?`, `priority: int`, `overrides: [rule types or rule ids]`, `level: allow|warn` |
+| `limit_count` (later) | number of opens per window |
+
+### Escalation profile
+Default for budgets:
+```
+80%  → Warn (notification)
+100% → Friction(Delay 60s) with "1 more minute" grace, once
+100% + grace → Block
+```
+Customisable per rule; presets: `gentle` (warn only), `default`, `strict`
+(block at 100%, no grace).
+
+## 3. Ownership, subjects and scopes
+
+[ADR 0024](adr/0024-rules-owned-by-circles.md).
+
+Every rule has an **owner** and a **subject**:
+
+| Field | Values |
+|---|---|
+| `owner` | `instance`, a `circle`, or a user's `personal` scope |
+| `subject` | a user, a device, or `all_members` of the owning circle |
+| `author` | the user who created it (recorded, not the owner) |
+
+- **Rules belong to their owner, not their author.** The author can leave a
+  circle and the rule stays (§6.4).
+- Creating a rule needs `tighten_rules` over the subject through a grant in the
+  owning circle ([permissions.md](permissions.md)). Personal rules need the
+  self-grant. Instance rules need admin.
+- A user's effective rules = all enabled rules whose subject covers them or
+  their device, from the instance, every circle they actively belong to, and
+  their personal scope.
+
+Scope order used for settings resolution and display:
+```
+instance → circle → personal (user) → device
+```
+In-app "groups" and "households" from earlier drafts are both circles.
+
+### Settings resolution
+
+Rule options (`day_start`, `overuse`, `offline_allowance`, escalation…) are
+resolved: **rule → owner scope default → instance default**. For personal
+rules the owner scope is the user. A user in several circles therefore never
+gets ambiguous settings: each rule reads its own owner's defaults.
+
+## 4. Precedence
+
+[ADR 0010](adr/0010-rule-precedence.md).
+
+1. **Blocks, budgets, schedules, focus: most restrictive wins.** All applicable
+   rules are evaluated; the strictest resulting level for a target is used.
+   Several budgets on the same target all must hold.
+2. **Exceptions** are the only way to relax:
+   - An exception can override a rule only if its author holds
+     `loosen_rules` over the subject **through that rule's owner** (a grant in
+     the rule's circle, or the self-grant for personal rules). So a child's
+     exception never overrides a guardian's rule, a friend's exception can
+     only override rules in circles where the friend may loosen, and admin
+     exceptions can override instance rules.
+   - **Per rule**: for each base rule, the exceptions that may override it are
+     candidates. The highest `priority` wins; equal priority → the more
+     restrictive level; still equal → lowest rule id. If the winning
+     exception's level is laxer than the rule's level, it replaces that
+     rule's level.
+   - Then **most restrictive wins** across rules. An exception never touches
+     a rule outside its author's reach.
+   - The client cannot check grants, so the server ships each exception with
+     `may_override: [rule lineage ids]`, recomputed whenever rules, grants or
+     memberships change (and the rule set version bumps).
+   - Evaluation is independent of storage order (property-tested).
+3. Emergency bypass sits above everything but is time-limited and logged
+   ([budgets.md](budgets.md#7-emergency-bypass)).
+
+### Evaluation (pseudo-code)
+
+Implemented in `model/src/precedence.rs`.
+```
+fn evaluate(target, ctx) -> Decision {
+  if ctx.bypass_active(target) { return Decision::allow_by_bypass(...) }
+  let per_rule = applicable_rules(target, ctx)          // non-exception rules
+      .map(|r| {
+          let lvl = r.level(target, ctx);               // budgets use usage + leases
+          let exc = exceptions(target, ctx)
+              .filter(|e| e.may_override.contains(r.lineage))
+              .max_by(priority, then strictness, then -id);
+          match exc { Some(e) if lvl.stricter_than(e.level) => (e.level, [r, e]),
+                      _ => (lvl, [r]) }
+      });
+  per_rule.max_by(strictness)                           // ties: all kept in `because`
+          .unwrap_or(Allow)
+}
+```
+
+## 5. Explainability
+
+Every decision carries its **because chain**: which rules applied, which won,
+which exception overrode, scope and author. Exposed in:
+- the block page/overlay ("Blocked by *Social 1h/day* (circle *Family*, set
+  by Bob). 0 min left. Resets at 04:00."),
+- `clockblockctl explain <target>`,
+- `/api/v1/devices/{id}/explain`.
+
+## 6. Change requests
+
+[ADR 0023](adr/0023-change-requests-and-policies.md) (supersedes
+[ADR 0011](adr/0011-asymmetric-rule-changes.md)).
+
+### 6.1 Changes and requests
+
+Every mutation of rules, policies and settings goes through one pipeline, as
+one of two kinds:
+
+| Kind | When | How it applies |
+|---|---|---|
+| **Change** | The requester holds the needed permission *through the owner* (`tighten_rules` for a tighten, `loosen_rules` for a loosen, `manage_settings` for policies/settings, `forgive_debt`) | The owner's policy for that direction |
+| **Request** | The requester lacks it ("more time", asking to relax a rule set by others, restoring a reduced self-grant) | Always `approval(1)` by holders of `approve_requests` *through the owner*, never the requester. No eligible approver → refused at once, with the reason |
+
+```
+ChangeRequest {
+  id, kind: change | request, action, payload, schema_version,
+  owner,            // scope whose policy and approvers apply
+  subjects,         // users affected
+  requested_by,     // user, or the `git` system actor (git mode)
+  direction,        // tighten | loosen | neutral
+  policy,           // copied from the owner at creation
+  votes: [ { user, vote: approve | reject, at } ],
+  status,           // pending | applied | rejected | cancelled | expired
+  requested_at, effective_at, decided_at
+}
+```
+
+**Change requests:** rule create/edit/enable/disable/retract, exceptions,
+policies, circle and personal settings, personal self-grant reductions,
+incoming caps and `join_approval`, more-time requests, debt forgiveness.
+
+**Not change requests** (own flows with fixed rules,
+[permissions.md](permissions.md)): grant proposals and acceptance,
+invitations and memberships, locks, conversion and release of managed
+accounts, exits, and the emergency bypass (never waits,
+[budgets.md](budgets.md#7-emergency-bypass)).
+
+On application, permissions are checked again; if the requester (for a
+change) or the approver (for a request) no longer holds them, the CR
+`expires`.
+
+An approved **request** creates its effect on behalf of the owner. For
+"more time", that is a time-limited exception whose `may_override` is the
+owner's rules over the subject (it carries the request's authority, not the
+approver's own `loosen_rules`).
+
+### 6.2 Direction
+
+Computed **structurally** per action, not by simulating all decisions:
+
+| Action | Direction |
+|---|---|
+| Create rule, raise level, lower limit, add targets, widen schedule, enable | `tighten` |
+| Retract, disable, lower level, raise limit, remove targets, narrow schedule, any exception | `loosen` |
+| Rename, description, reorder with no effect | `neutral` |
+| Mixed or unknown | `loosen` (safe default) |
+
+`neutral` changes apply immediately.
+
+### 6.3 Policies
+
+Each owner scope has one policy per direction for **changes**.
+
+| Policy | Behaviour | v1 |
+|---|---|---|
+| `immediate` | Applied at once | ✓ |
+| `delayed(d)` | Applied after `d`; only the requester can cancel | ✓ |
+| `approval(k, timeout, on_timeout)` | Applied after `k` approvals | `k = 1`; `k > 1` (votes) later |
+| `delayed_unless_vetoed(d)` | Applied after `d` unless vetoed | Field reserved, later |
+
+Safety bounds (instance settings, not overridable):
+- `d ≤ policy_delay_max` (default 7 days).
+- `approval` always has a `timeout` (default 72 h, max `policy_delay_max`);
+  `on_timeout` defaults to `reject` for requests and `apply` for changes.
+- Approvers are resolved when the vote is cast, not at creation. A policy
+  whose approver set is empty is rejected when saved.
+- The **personal scope** only allows `immediate` and `delayed` (it cannot be
+  left, so it must never wait on other people).
+
+Defaults:
+
+| Scope | `tighten` | `loosen` |
+|---|---|---|
+| Personal | `immediate` | `delayed(24h)` |
+| Family preset | `immediate` | `immediate` (only guardians hold `loosen_rules` there) |
+| Peer presets | `immediate` | see [permissions.md §8](permissions.md#8-presets) |
+| Requests (any scope) | — | `approval(1, 72h, reject)` |
+
+Editing a policy is a change under the **old** policy; a laxer policy is a
+`loosen`.
+
+### 6.4 Who can remove a rule
+
+All paths go through the owner's policy.
+
+| Who | How |
+|---|---|
+| **Author** | Can always edit or retract their own rule, even with only `tighten_rules` (fixing mistakes must be possible). Counts as a change with the owner's `loosen` policy |
+| **Circle** | Anyone with `manage_rules` in the owning circle (later: a vote) |
+| **Subject** | With `loosen_rules` through the owner; otherwise a request; or leaving the circle |
+| **Anyone with `loosen_rules`** through the owner | Normal change |
+
+Membership changes:
+- **Subject leaves the circle:** the circle's rules stop applying to them when
+  the exit takes effect (immediately for a child leaving an open circle).
+- **Author leaves the circle:** circle setting `on_author_leave`: `keep`
+  (default) or `retract` (as a `loosen` change).
+
+### 6.5 Rule identity and concurrency
+
+- A rule has a stable **`lineage_id`**; each edit creates a new revision row.
+  Counters, debt, leases and `may_override` refer to the lineage, so
+  tightening 60 min → 50 min keeps today's usage.
+- Edits carry the rule set version they were based on; a stale edit is
+  rejected with the current version (optimistic concurrency) and the UI shows
+  the other person's change.
+
+## 7. Enforceability per device
+
+Server matches each rule against each device's declared capabilities and the
+negotiated feature set. Results per (rule, device):
+- `enforced`, `partially_enforced` (e.g. domains only via browser extension),
+  `not_enforceable` (reason), `pending_client_update`.
+Shown in the rule editor and the device page; also reported back by the
+enforcer's `ReconcileReport` at runtime.
+
+## 8. Versioning
+
+- Rule `spec` has `schema_version`; server migrates stored rules on upgrade.
+- The **rule set version** (per subject user) is monotonic and bumps on any
+  change to their rules, exceptions' `may_override`, grants, memberships or
+  settings. Clients sync from it.
+- `DesiredState.version` is separate: a **local monotonic counter** in the
+  core, bumped on every new desired state (rule set changes, budget
+  thresholds, schedules, bypass start/end).
+
+## 9. UI, export, import, git mode
+
+[ADR 0018](adr/0018-ui-first-rules.md).
+
+- **UI first**: everything editable in the web UI with presets and templates
+  ("Limit social media", "Bedtime", "Homework focus").
+- **Export/import**: versioned bundle format (YAML or JSON), containing
+  categories, matchers, rules for a scope. Import shows a diff and goes
+  through the same permission checks and change requests (§6).
+- **Git mode** (deferred past v0; design kept, not built): server reads bundles from a directory
+  (mounted from a git checkout) on startup and reload. Scopes under git mode
+  are read-only in the UI (shown as "managed by config"). Change policies
+  still apply (§6).
+
+Example bundle:
+```yaml
+format: clockblock.bundle/v1
+owner: { kind: personal, user: alice }
+categories:
+  - id: social
+    preset: clockblock/social@3
+    extra_matchers:
+      - { platform: any, kind: domain, pattern: "bsky.app" }
+rules:
+  - id: social-daily
+    type: budget
+    subject: { user: alice }
+    schema_version: 1
+    spec:
+      targets: [{ category: social }]
+      limit: 60m
+      window: day
+      combined: true
+      overuse: debt
+      levels: default
+```

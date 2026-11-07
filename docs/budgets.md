@@ -1,0 +1,142 @@
+# Budgets, accounting, offline, debt and bypass
+
+## 1. What counts as usage
+
+Options are set per rule, with defaults resolved rule → owner scope →
+instance ([rules.md](rules.md#settings-resolution)):
+
+| Option | Values | Default |
+|---|---|---|
+| `count_states` | `active`, `background_media`, `afk` | `active` + `background_media` |
+| `afk_threshold` | duration | 3 min (desktop; ActivityWatch default) |
+| `simultaneous` | `count_once` (wall-clock union across devices), `count_each` | `count_once` |
+| `day_start` | local time; the daily reset point (weekly/monthly windows start at it too) | 04:00 |
+| `timezone` | user tz / device tz | user tz (from profile) |
+| `rollover` | `none`, `capped(d)` | `none` |
+
+`count_once` needs overlapping intervals across devices: the server computes it
+from interval events; clients approximate locally (own usage + server
+aggregate) and the server reconciles. Overshoot bounded by lease size.
+
+## 2. Counters
+
+- Per (user, device, rule, window_start): a monotonically increasing seconds
+  counter, plus a per-device sequence number.
+- Merge = per-device max of `seq`/value, then sum across devices (G-counter
+  CRDT). Order of delivery and duplicates do not matter.
+- For `count_once` the server additionally stores interval data to compute
+  the union; counters are then a cap for client-side estimates.
+
+## 3. Leases
+
+Goal: tight combined budgets without a network round-trip per check.
+
+- Device asks for a lease on a rule window: `request(rule, window, wanted)`.
+- Server grants `min(wanted, remaining_for_user / active_devices, lease_max)`.
+  An **active device** holds a lease or reported usage for that rule within
+  the last lease TTL; all weigh equally in v1.
+  Defaults: `lease_max = 10 min`, `lease_min = 1 min`.
+- Device spends lease locally; renews at 50 % consumption or on expiry
+  (default TTL 15 min).
+- Unused lease returns to the pool on renewal/expiry.
+- When remaining budget < `lease_min`, server grants the remainder to the
+  device that asks first; others get 0 → block when local lease runs out.
+- Maximum overshoot while online ≈ sum of outstanding leases.
+
+## 4. Offline allowance
+
+[ADR 0008](adr/0008-configurable-offline-allowance.md).
+
+When the device cannot reach the server, it continues with:
+
+| `offline_allowance` | Behaviour |
+|---|---|
+| `full` (default) | Device may spend the full remaining budget as of its last sync (its current lease is part of that, not added) |
+| `fraction(p)` | Only p × remaining |
+| `fixed(d)` | Fixed amount per window while offline |
+| `lease_only` | Only the current lease (fail closed afterwards) |
+
+Default is `full` on purpose: a strict default can lock someone out of
+something important in an emergency. Abuse potential is accepted and handled
+by overuse reporting/debt.
+
+On reconnect: device uploads usage; server computes combined total;
+overuse handled per §5.
+
+### Clock integrity
+- Accounting uses monotonic time between syncs.
+- On reconnect the server compares device wall clock vs server time and the
+  device's monotonic deltas; large discrepancies flagged on the device page
+  (`clock_skew_detected`), events re-timed using monotonic deltas from last
+  sync anchor.
+
+## 5. Overuse: report or debt
+
+[ADR 0009](adr/0009-overuse-report-or-debt.md).
+
+| `overuse` | Behaviour |
+|---|---|
+| `report` | Overuse shown in history/UI, holders of `receive_alerts` alerted if configured; next window starts fresh |
+| `debt` (default) | Overuse added to `debt_ledger`, reduces following window(s) budget |
+
+Debt options:
+- `debt_max_per_window` (default 50 % of limit): never take more than this
+  from one window; rest carried forward.
+- `debt_expiry` (default 7 windows): unpaid debt expires.
+- Forgiving debt needs `forgive_debt` over the user and is a `loosen` change
+  request ([rules.md](rules.md#6-change-requests)); audited.
+
+Sources of overuse: online lease overshoot (usually ignored below a threshold,
+default 1 min), offline overuse, bypass time (if `bypass_counts_as_debt`).
+
+## 6. Escalation timing
+
+- Warnings at configured thresholds, using local estimate.
+- Friction/grace as per escalation profile ([rules.md](rules.md#escalation-profile)).
+- Block when local estimate ≥ limit (+grace) or lease exhausted with no
+  renewal possible and allowance spent.
+
+## 7. Emergency bypass
+
+[ADR 0012](adr/0012-emergency-bypass.md).
+
+- Always available from block page/overlay, app, CLI. Never blocked by the
+  enforcer.
+- Requires a typed reason (min length configurable, default 10 chars).
+- Optional friction before activation (delay, phrase) — configurable.
+- Duration: default 15 min, max configurable; can be ended early.
+- Scope: one target, a category, or everything (configurable which are
+  allowed).
+- Limits: `bypass_rate_limit` (default none; e.g. 2/day), when exceeded the
+  bypass still works but triggers an alert ("emergency" must never be
+  impossible).
+- Logged in `bypasses` + audit; visible to the user and to everyone with
+  `receive_alerts` over them; push notification to them (default on for
+  managed users).
+- Never a change request: nobody approves, delays or vetoes a bypass.
+- `bypass_counts_as_debt` (default false). When on, bypass time is charged as
+  debt to every budget rule the bypass suppressed during that time, each by
+  the time it actually suppressed.
+- Works offline: recorded locally and uploaded on reconnect.
+
+## 8. Requests for more time
+
+- Any user can send "request +N min" / "request exception" from the block
+  page. It is a `loosen` change request on the rule's owner
+  ([rules.md](rules.md#6-change-requests)).
+- Holders of `approve_requests` get a push. Default policy for managed users:
+  `approval(1)`. A self-managed user's own request follows their personal
+  `loosen` policy (e.g. 24 h delay, which makes it mostly useless, on purpose).
+- It is a **request** ([rules.md §6.1](rules.md#61-changes-and-requests)):
+  approved by a holder of `approve_requests` through the rule's owner. The
+  approval creates a time-limited exception on behalf of the owner, so it
+  works even if the approver has no `loosen_rules` (audited).
+- Offline: request queued; not granted until approved.
+
+## 9. Testing
+
+- All of this is pure logic in core/server with an injected clock.
+- Property tests: counter merge commutative/associative/idempotent; precedence
+  order-independent; debt never makes budget negative beyond configured max.
+- Scenario tests: the scenarios in [design.md](design.md#8-example-scenarios-acceptance-level)
+  as end-to-end tests with fake devices.

@@ -1,0 +1,17 @@
+[package]
+name = "clockblock-model"
+description = "Shared domain types and pure logic (permissions, precedence, time) for clockblock server and client core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

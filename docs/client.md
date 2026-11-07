@@ -1,0 +1,210 @@
+# Client
+
+Shared Rust core with ports and adapters
+([ADR 0013](adr/0013-shared-rust-core.md)), declarative enforcement
+([ADR 0014](adr/0014-declarative-enforcement-capabilities.md)).
+
+## 1. Layers
+
+```
+┌──────────────── UI (per platform, thin) ────────────────┐
+│  desktop: Tauri/web UI   Android: Kotlin   iOS: Swift   │
+└──────────────────────┬──────────────────────────────────┘
+                       │ local IPC (desktop) / FFI (mobile)
+┌──────────────────────▼──────────────────────────────────┐
+│                 CORE (Rust, shared)                     │
+│  local store (SQLite) · sync + handshake · rule engine  │
+│  budget accounting · leases/offline · debt · bypass     │
+└──┬──────────────┬──────────────┬──────────────┬─────────┘
+   │              │              │              │
+ActivitySource  Enforcer      Notifier     PushTransport
+```
+
+Rule: **the UI never decides**. It shows core state and sends intents.
+
+## 2. Core responsibilities
+
+- Local SQLite store: raw events, local rollups, cached rule set, cached
+  aggregates, leases, debt view, bypass state, pending uploads.
+- Categorisation using synced categories/matchers.
+- Rule evaluation → `DesiredState` ([rules.md](rules.md)).
+- Budget accounting, leases, offline allowance, debt ([budgets.md](budgets.md)).
+- Sync and handshake ([protocol.md](protocol.md)).
+- Threshold detection → notifications.
+- Emergency bypass state machine.
+- Capability aggregation from adapters, sent to server.
+- Health aggregation from adapters, sent to server.
+
+## 3. Local retention
+
+- Default: 30 days of raw events.
+- User/admin configurable.
+- **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
+  trimester). Core enforces this floor automatically.
+- Local rollups kept as long as the longest window plus one.
+
+## 4. Adapter interfaces
+
+Two principles:
+1. Every adapter **declares its capabilities**; core forwards them in the
+   handshake so the server knows what each device can enforce.
+2. Enforcement is **declarative**: core passes the desired state; adapters
+   reconcile.
+
+```rust
+// ---- Shared types ----------------------------------------------
+
+pub struct Timestamp { pub wall: DateTime<Utc>, pub mono: MonotonicNanos }
+
+pub enum Target {
+    App { platform_id: String },          // "org.mozilla.firefox", "firefox.desktop"
+    Domain { host: String },              // "youtube.com"
+    Category { id: CategoryId },          // resolved by core, rarely passed down
+}
+
+pub enum Level { Allow, Warn, Friction(FrictionKind), Block }
+
+pub enum FrictionKind { Delay(Duration), TypePhrase, Confirm }
+
+pub enum Health { Ok, Degraded(String), Broken(String) }
+
+// ---- ActivitySource: what is the user doing? -------------------
+
+pub struct ActivityEvent {
+    pub at: Timestamp,
+    pub duration: Duration,
+    pub target: Target,
+    pub title: Option<String>,            // only if capability + privacy policy allow
+    pub url: Option<String>,
+    pub state: ActivityState,             // Active | Afk | BackgroundMedia
+}
+
+pub struct SourceCapabilities {
+    pub apps: bool, pub domains: bool,
+    pub titles: bool, pub urls: bool,
+    pub afk: bool, pub background_media: bool,
+    pub precision: Precision,             // Exact | Threshold { step: Duration } (iOS)
+}
+
+#[async_trait]
+pub trait ActivitySource: Send + Sync {
+    fn capabilities(&self) -> SourceCapabilities;
+    fn set_privacy_policy(&self, policy: &CollectionPolicy);             // filter at source
+    async fn run(&self, sink: mpsc::Sender<ActivityEvent>) -> Result<()>; // push-based
+    async fn current(&self) -> Result<Option<ActivityEvent>>;             // snapshot
+    async fn health(&self) -> Health;
+}
+
+// ---- Enforcer: make reality match the desired state ------------
+
+pub struct DesiredState {
+    pub version: u64,                     // monotonic; adapter ignores older versions
+    pub entries: Vec<(Target, Level)>,    // anything absent = Allow
+    pub bypass: Option<ActiveBypass>,     // active emergency bypass overrides blocks
+}
+
+pub struct EnforcerCapabilities {
+    pub targets: TargetKinds,             // which Target kinds it can act on
+    pub levels: LevelKinds,               // which Levels it can implement
+    pub strength: Strength,               // Hard | Soft | UserKillable
+}
+
+pub struct ReconcileReport {
+    pub applied_version: u64,
+    pub unenforced: Vec<(Target, Level, Reason)>,
+}
+
+#[async_trait]
+pub trait Enforcer: Send + Sync {
+    fn capabilities(&self) -> EnforcerCapabilities;
+    async fn reconcile(&self, state: &DesiredState) -> Result<ReconcileReport>;
+    async fn health(&self) -> Health;
+}
+
+// ---- Notifier: talk to the local user ---------------------------
+
+pub struct Notification {
+    pub id: NotificationId,               // same id = update in place
+    pub severity: Severity,               // Info | Warning | Blocking
+    pub title: String, pub body: String,
+    pub actions: Vec<Action>,             // RequestBypass, RequestMoreTime, Snooze, OpenApp
+}
+
+#[async_trait]
+pub trait Notifier: Send + Sync {
+    fn capabilities(&self) -> NotifierCapabilities;
+    async fn show(&self, n: Notification) -> Result<()>;
+    async fn dismiss(&self, id: NotificationId) -> Result<()>;
+    async fn run(&self, actions: mpsc::Sender<(NotificationId, Action)>) -> Result<()>;
+}
+
+// ---- PushTransport: server → device when not connected ----------
+
+#[async_trait]
+pub trait PushTransport: Send + Sync {
+    fn kind(&self) -> PushKind;           // Native | UnifiedPush | Apns
+    async fn register(&self) -> Result<PushEndpoint>;
+    async fn run(&self, inbox: mpsc::Sender<PushMessage>) -> Result<()>;
+}
+```
+
+### Guarantees (contract tests check these)
+
+**ActivitySource**
+- Applies `CollectionPolicy` itself: titles/URLs not allowed are never
+  produced.
+- Emits monotonic timestamps; never invents activity.
+- Precision honestly declared (`Threshold` for iOS-style reporting).
+
+**Enforcer**
+- `reconcile` is idempotent; re-applying the same version is a no-op.
+- Ignores states whose `version` ≤ last applied.
+- Never blocks clockblock's own UI, the emergency bypass path, OS settings
+  needed to recover, or emergency calling.
+- Reports every entry it could not apply in `unenforced`.
+- Declares strength honestly (`UserKillable` is allowed; it is shown in UI).
+- On startup, applies the last persisted `DesiredState` before network sync.
+
+**Notifier**
+- Same `id` updates in place; no duplicate spam.
+- Actions are forwarded to core; the notifier decides nothing.
+
+**PushTransport**
+- Treats payloads as "wake up and sync" hints; content minimal.
+- Re-registers on endpoint change and reports new endpoint to server.
+
+Each interface ships a fake implementation in `core/testing` for tests.
+
+## 5. Desktop daemon
+
+- Runs as a system service (systemd unit / launchd daemon), separate system
+  user, config and DB not writable by the logged-in user.
+- Per-session helper (user agent) for things that need the user session
+  (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
+  local socket; if the helper dies, the daemon notices (health) and restarts it.
+- CLI `clockblockctl status | explain <target> | bypass | enroll`.
+
+## 6. Mobile
+
+- Core embedded via UniFFI. Android hosts it in a foreground service;
+  requests battery optimisation exemption to keep the server connection alive.
+- UI talks to core through the generated bindings, same intents as desktop.
+
+## 7. Browser extension
+
+- Activity source: active tab domain (and URL/title if policy allows).
+- Enforcer: redirect blocked domains to an extension block page with
+  explanation + bypass entry point.
+- Talks to the local core via native messaging (desktop) — never directly to
+  the server. On Android, browser coverage comes from the Android adapter.
+- Capabilities declared like any adapter, attached to the device it runs on.
+
+## 8. Enrollment
+
+1. User (or someone with `manage_devices` over them) opens enrollment in app/web UI.
+2. Server issues a one-time enrollment code (QR + short code), bound to the
+   target user, short TTL.
+3. Client sends code + platform + capabilities → receives device id + device
+   token.
+4. Token stored in OS secure storage (Keychain, Android Keystore, Secret
+   Service / file readable only by daemon user).

@@ -1,0 +1,146 @@
+# Server
+
+Single binary, modular monolith ([ADR 0003](adr/0003-modular-monolith.md)),
+PostgreSQL only ([ADR 0004](adr/0004-storage.md)).
+
+## 1. Modules
+
+| Module | Owns | Notes |
+|---|---|---|
+| `auth` | OIDC login, sessions, device tokens, admin claim, back-channel logout, re-validation | [auth.md](auth.md) |
+| `directory` | Users, circles, memberships, grants, incoming caps, devices; effective-permission evaluation | [permissions.md](permissions.md) |
+| `rules` | Categories, matchers, rules, ownership, versions, presets, import/export | [rules.md](rules.md) |
+| `changes` | Change requests, policies, approvals, scheduled application | [rules.md](rules.md#6-change-requests) |
+| `ingest` | Owns `events`. Receives events and counter deltas, dedups, validates, then calls `budgets` within the same DB transaction | |
+| `budgets` | Owns `counters`, `rollups`, leases, debt ledger, bypass records. Exposes `apply_usage(tx, …)` taking the caller's transaction | [budgets.md](budgets.md) |
+| `sync` | Handshake, WebSocket sessions, feature negotiation | [protocol.md](protocol.md) |
+| `push` | Alert generation from domain events (bypass used, device silent, rule not enforceable, pending requests), push endpoints registry, dispatch (native/UnifiedPush/APNs relay) | [push.md](push.md) |
+| `audit` | Append-only audit log of views and changes | |
+| `api` | REST (OpenAPI), WebSocket, serves web UI | |
+| `ops` | Health, readiness, Prometheus metrics, migrations, retention jobs | |
+
+Modules communicate through Rust interfaces inside the process, never by
+reaching into each other's tables. Cross-module effects use in-process
+domain events (e.g. `directory` emits `GrantChanged`; `rules` recomputes
+`may_override` and bumps `ruleset_versions`; `push` raises alerts). Each module owns its tables. This keeps a
+later split into services possible.
+
+## 2. Storage schema (logical)
+
+Names indicative; final schema in migrations.
+
+```
+-- directory
+users(id, oidc_sub NULL, oidc_issuer NULL, display_name, is_admin_cached,
+      is_minor, is_managed, birthdate NULL, timezone, status,
+      created_by, created_at, disabled_at)                  -- oidc_* NULL = child profile without IdP account
+account_links(id, user_id, code_hash, issued_by, kind, expires_at, used_at)  -- kind: link_oidc | link_guardian
+circles(id, name, preset, settings jsonb, created_by, created_at)
+circle_members(circle_id, user_id, lock, locked_by, status,
+               joined_at, leave_effective_at)               -- lock: open | locked; status: invited | pending_approval | active | leaving
+grants(id, circle_id NULL, grantee_user_id, subject_kind, subject_id,
+       permissions text[], perm_schema_version, status, created_by,
+       accepted_at, revoke_effective_at, created_at)        -- circle_id NULL = self-grant; subject_kind: user | device | circle
+                                                            -- status: proposed | active | revoking | revoked
+self_grant_reductions(user_id, circle_id NULL, permissions text[], status, created_at)  -- circle_id NULL = personal reduction
+incoming_caps(minor_user_id, permissions text[], join_approval, updated_by, version)  -- one row per minor
+devices(id, user_id, name, platform, client_version, protocol_version,
+        capabilities jsonb, last_seen_at, status, enrolled_by, created_at)
+device_tokens(id, device_id, token_hash, created_at, revoked_at, last_used_at)
+enrollment_codes(id, code_hash, for_user_id, issued_by, device_id NULL, expires_at, used_at)  -- device_id set = re-enrollment code
+
+-- rules
+categories(id, owner_kind, owner_id, name, version, preset_ref, created_by, ...)
+matchers(id, category_id, platform, kind, pattern, version)   -- kind: app_id | exe | domain | title_regex | url_regex
+rules(id, lineage_id, owner_kind, owner_id, subject_kind, subject_id, type,
+      spec jsonb, schema_version, priority, enabled, author_id, created_at,
+      effective_at, superseded_by)                          -- one row per revision; owner_kind: instance | circle | personal
+exception_overrides(exception_lineage_id, overridable_lineage_id)   -- may_override, recomputed on directory/rule changes
+ruleset_versions(user_id, version, computed_at)            -- per subject user; feeds DesiredState.version
+
+-- changes
+change_requests(id, kind, action, payload jsonb, schema_version, owner_kind, owner_id,
+                subjects uuid[], requested_by, direction, policy jsonb,
+                status, requested_at, effective_at, decided_at)
+change_votes(change_request_id, user_id, vote, at)         -- vote: approve | reject (veto reserved)
+
+-- usage
+events(id, device_id, user_id, ts_wall, ts_mono, duration, target jsonb,
+       title, url, state, category_id, event_schema_version)  -- PARTITION BY RANGE (ts_wall)
+rollups(user_id, device_id, category_id, period_start, period_kind, seconds, updated_at)
+counters(user_id, device_id, rule_lineage_id, window_start, seconds, seq)   -- per-device G-counter
+leases(id, device_id, rule_lineage_id, window_start, granted_seconds, used_seconds, expires_at)
+debt_ledger(id, user_id, rule_lineage_id, window_start, seconds, reason, source)   -- reason: overuse | bypass | offline
+bypasses(id, user_id, device_id, started_at, ended_at, reason_text, scope, counted_as_debt)
+
+-- push & audit
+push_endpoints(id, device_id, kind, endpoint, created_at, revoked_at)
+audit_log(id, at, actor_user_id, actor_device_id, action, object_kind, object_id, details jsonb)
+settings(scope_kind, scope_id, key, value jsonb, version)
+```
+
+### Partitioning and retention
+- `events` partitioned by month on `ts_wall`; retention drops whole partitions.
+- `rollups` kept much longer (default: forever, configurable).
+- `audit_log` retention configurable, default 2 years.
+- Retention per instance, overridable per user (never above instance max).
+- Data of removed users: per admin policy (delete / archive / ask), see
+  [auth.md](auth.md).
+
+### Rollups
+Budget checks never scan `events` ([ADR 0021](adr/0021-precomputed-rollups.md)).
+Ingest updates `counters` and `rollups` transactionally. A rebuild job can
+recompute rollups from events (e.g. after a category change applied
+retroactively).
+
+## 3. Retroactive categorisation
+
+Since raw events are central, a category/matcher change can be applied to
+history. Default: forward-only for budgets (no surprise blocks from a past
+recategorisation); history views recompute. Option per instance:
+`categories.retroactive_budgets = false`.
+
+## 4. API surface (outline)
+
+Spec lives in `proto/openapi.yaml`, written before code.
+
+```
+/api/v1/auth/*            login, callback, logout, backchannel-logout
+/api/v1/me                current user, circles, grants held and granted
+/api/v1/users/*           admin user management
+/api/v1/circles/*         circles, members, locks, invitations, settings
+/api/v1/grants/*          propose, accept, change, revoke; incoming caps
+/api/v1/users/{id}/effective-permissions   with sources
+/api/v1/changes/*         change requests: list pending, approve, reject, veto, cancel
+/api/v1/devices/*         list, enroll (token), rename, revoke, capabilities, health
+/api/v1/categories/*      CRUD, presets, matchers
+/api/v1/rules/*           CRUD (as change requests), explain, enforceability per device
+/api/v1/usage/*           history, rollups, live status
+/api/v1/bypasses/*        list, details
+/api/v1/debt/*            ledger
+/api/v1/audit/*           query
+/api/v1/export, /import   rules/categories bundles (versioned format)
+/api/v1/settings/*        instance/circle/user settings
+/sync/v1                  WebSocket for clients (handshake + streams)
+/healthz /readyz /metrics
+```
+
+`/api/v1/rules/{id}/explain?device=…` and `/api/v1/devices/{id}/explain?target=…`
+answer "why is this blocked / allowed".
+
+## 5. Configuration
+
+- File (`clockblock.toml`) + env vars for deployment settings (DB URL, OIDC
+  issuer/client, admin claim, public URL, retention maxima, push relay URL).
+- Everything user-facing (rules, defaults, circles) in the DB via UI/API.
+- Optional git mode: a directory of rule bundles applied on startup/reload,
+  see [rules.md](rules.md#9-ui-export-import-git-mode).
+
+## 6. Operations
+
+- Migrations: forward-only, versioned, run on startup (`--migrate`) or as a
+  separate job (Helm hook).
+- Metrics: request rates, sync sessions, ingest lag, rollup lag, devices not
+  reporting, push failures.
+- Horizontal scaling: not a goal for v1; single instance + Postgres. Keep
+  WebSocket session state rebuildable to allow it later.

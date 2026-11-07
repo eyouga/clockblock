@@ -1,0 +1,234 @@
+//! Platform boundary: the four adapter interfaces
+//! ([docs/client.md §4](../../docs/client.md)).
+//!
+//! Adapters observe, enforce, notify and receive pushes. They never decide:
+//! all decisions are made by the core and passed down as data.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use clockblock_model::level::Level;
+use clockblock_model::time::Timestamp;
+use tokio::sync::mpsc;
+
+pub type Result<T> = std::result::Result<T, AdapterError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AdapterError {
+    #[error("not supported by this adapter: {0}")]
+    Unsupported(String),
+    #[error("platform error: {0}")]
+    Platform(String),
+    #[error("channel closed")]
+    ChannelClosed,
+}
+
+// ---- Shared types --------------------------------------------------------
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Target {
+    /// Platform identifier: `org.mozilla.firefox`, `firefox.desktop`, a macOS bundle id…
+    App {
+        platform_id: String,
+    },
+    Domain {
+        host: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Health {
+    Ok,
+    Degraded(String),
+    Broken(String),
+}
+
+// ---- ActivitySource ------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityState {
+    Active,
+    Afk,
+    BackgroundMedia,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActivityEvent {
+    pub at: Timestamp,
+    pub duration: Duration,
+    pub target: Target,
+    /// Only present if the capability exists **and** the collection policy allows it.
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub state: ActivityState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Precision {
+    Exact,
+    /// Usage only known in steps (iOS DeviceActivity thresholds).
+    Threshold {
+        step: Duration,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceCapabilities {
+    pub apps: bool,
+    pub domains: bool,
+    pub titles: bool,
+    pub urls: bool,
+    pub afk: bool,
+    pub background_media: bool,
+    pub precision: Precision,
+}
+
+/// What the adapter is allowed to collect. Filtering happens at the source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CollectionPolicy {
+    pub titles: bool,
+    pub urls: bool,
+}
+
+#[async_trait]
+pub trait ActivitySource: Send + Sync {
+    fn capabilities(&self) -> SourceCapabilities;
+    fn set_collection_policy(&self, policy: &CollectionPolicy);
+    /// Push-based: runs until the sink is closed.
+    async fn run(&self, sink: mpsc::Sender<ActivityEvent>) -> Result<()>;
+    async fn current(&self) -> Result<Option<ActivityEvent>>;
+    async fn health(&self) -> Health;
+}
+
+// ---- Enforcer ------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActiveBypass {
+    pub until: Timestamp,
+    /// `None` = everything.
+    pub targets: Option<Vec<Target>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DesiredState {
+    /// Monotonic. Adapters ignore states not newer than the last applied one.
+    pub version: u64,
+    /// Anything absent is `Allow`.
+    pub entries: Vec<(Target, Level)>,
+    pub bypass: Option<ActiveBypass>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Strength {
+    Hard,
+    Soft,
+    UserKillable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EnforcerCapabilities {
+    pub apps: bool,
+    pub domains: bool,
+    pub warn: bool,
+    pub friction: bool,
+    pub block: bool,
+    pub strength: Strength,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReconcileReport {
+    pub applied_version: u64,
+    pub unenforced: Vec<(Target, Level, String)>,
+}
+
+#[async_trait]
+pub trait Enforcer: Send + Sync {
+    fn capabilities(&self) -> EnforcerCapabilities;
+    /// Idempotent. Must never block the core's own UI, the bypass path, or
+    /// OS settings needed to recover.
+    async fn reconcile(&self, state: &DesiredState) -> Result<ReconcileReport>;
+    async fn health(&self) -> Health;
+}
+
+// ---- Notifier ------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct NotificationId(pub String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Warning,
+    Blocking,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    RequestBypass,
+    RequestMoreTime,
+    Snooze,
+    OpenApp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Notification {
+    /// Same id = update in place.
+    pub id: NotificationId,
+    pub severity: Severity,
+    pub title: String,
+    pub body: String,
+    pub actions: Vec<Action>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NotifierCapabilities {
+    pub actions: bool,
+    pub persistent: bool,
+}
+
+#[async_trait]
+pub trait Notifier: Send + Sync {
+    fn capabilities(&self) -> NotifierCapabilities;
+    async fn show(&self, n: Notification) -> Result<()>;
+    async fn dismiss(&self, id: &NotificationId) -> Result<()>;
+    /// Forwards user actions to the core. The notifier decides nothing.
+    async fn run(&self, actions: mpsc::Sender<(NotificationId, Action)>) -> Result<()>;
+}
+
+// ---- PushTransport -------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushKind {
+    Native,
+    UnifiedPush,
+    Apns,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PushEndpoint {
+    pub kind: PushKind,
+    pub endpoint: String,
+}
+
+/// Payloads are minimal hints ("sync now"), never content.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushMessage {
+    SyncNow,
+}
+
+#[async_trait]
+pub trait PushTransport: Send + Sync {
+    fn kind(&self) -> PushKind;
+    async fn register(&self) -> Result<PushEndpoint>;
+    async fn run(&self, inbox: mpsc::Sender<PushMessage>) -> Result<()>;
+}
