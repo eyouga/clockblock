@@ -1,0 +1,84 @@
+# CLAUDE.md
+
+Read [AGENTS.md](AGENTS.md) first: it holds the coding rules and invariants.
+This file is the condensed context of the design session that produced this
+repo (2026-11-06 → 2026-11-07), so a new session can pick up without it.
+
+## The owner
+
+- Computer science student in France; writes in English or French. Answer in
+  whichever fits; keep guidance concise and direct, with explicit commands.
+- Runs a homelab: K3s cluster, Authentik (moving from Authelia) as OIDC
+  provider, NixOS desktop and server, macOS laptop, Android phone.
+- Wants the project public, self-hostable, and **customizable above all**
+  with safe defaults.
+
+## What clockblock is
+
+Open-source, self-hosted screen time tracking **and blocking**, with rules
+synchronized across devices, **combined budgets** across devices, and
+multi-user setups (families, couples, friend groups, control groups).
+Started as "ActivityWatch with blocking and sync"; it is now its own design
+(ActivityWatch code may be reused where it fits, MPL-2.0 per file).
+
+## How the design got here (short)
+
+1. Central server (modular monolith, Rust, PostgreSQL) instead of
+   peer-to-peer sync. Clients enforce **locally** (SQLite), sync rules and
+   aggregates; leases split budgets across devices.
+2. Offline: configurable allowance (full / fraction / fixed); overuse becomes a
+   report or **debt**. Emergency bypass always available, logged, optionally
+   counted as debt.
+3. Rules: categories with per-platform matchers; budgets, schedules, focus;
+   **most-restrictive wins**, exceptions applied **per rule** and only within
+   their author's reach.
+4. Client = shared Rust **core** + thin platform **adapters**
+   (`ActivitySource`, `Enforcer`, `Notifier`, `PushTransport`) + thin UI.
+   Desktop: daemon + IPC; mobile: embedded via UniFFI. Push: native
+   connection, UnifiedPush (ntfy etc.), APNs relay later.
+5. Auth: generic OIDC; the IdP only decides who is an instance admin.
+   Devices get revocable per-device tokens.
+6. Permissions: no fixed roles. **Circles** (many-to-many), **memberships**
+   (open / locked), **grants** (grantee, permissions, subject, circle),
+   a computed **self-grant**. Checks for rule changes go **through the owning
+   circle**. Adults consent to every grant and can always leave (bounded
+   cooldown). Explicit **`guardian`** permission via guardianship grants;
+   `minor` / `managed` account flags; child profiles need no IdP account.
+7. Every rule/policy/setting mutation is a **change request**: a *change*
+   (requester has the permission; owner's policy: immediate / delayed /
+   approval) or a *request* (needs someone else's approval).
+8. Everything is versioned (protocol handshake with feature flags, rule
+   schema, DB, exports, presets).
+9. Two independent reviews were run and their findings fixed (see git log).
+
+Deferred past v0: CBOR encoding, git mode for rules, votes/vetoes (k > 1),
+outgoing caps for children, OIDC group → circle mapping. Windows and iOS
+come after Linux, macOS and Android.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0026) |
+| `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
+| `docs/open-questions.md` | Open decisions + small v0 items |
+| `model/` | Pure shared logic: clock, levels, permission evaluator, precedence (42 tests incl. property tests) |
+| `core/` | Adapter traits + fake enforcer |
+
+Status: design done, first code in `model/` and `core/`. Nothing built yet for
+the server, sync or any platform. Next: the v0 prototype (roadmap M0–M2).
+
+Decisions still open for the owner: license (Q1, needed for M0), option
+defaults (Q4), local IPC protocol (Q7).
+
+## Working rules
+
+- Docs are the source of truth; change behaviour → update docs (and an ADR)
+  in the same commit.
+- `cargo fmt --all`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+  `cargo test --workspace` must pass.
+- Commit only when asked.
+
+## First task for a new session
+
+See [HANDOFF.md](HANDOFF.md).
