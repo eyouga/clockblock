@@ -109,7 +109,10 @@ pub struct DesiredState {
     pub version: u64,                     // persisted local counter; adapter ignores (epoch, version) ≤ last applied
     pub default: Level,                   // level of anything no entry covers (Allow, stricter in focus mode)
     pub entries: Vec<Entry>,              // { target, level }: apps match their id (case-insensitive),
-                                          // domains cover subdomains and the most specific entry wins
+                                          // domains cover subdomains, a site with a path that path and
+                                          // below; the most specific entry wins (host, then path)
+    pub sections: Vec<String>,            // sites with a path the rules name: sources report the host plus
+                                          // the longest one covering the page, never the page (ADR 0035)
     pub bypass: Option<ActiveBypass>,     // active emergency bypass overrides blocks
 }
 

@@ -23,8 +23,10 @@ settings:
   day_start: "04:00"
 
 categories:
-  # Presets are maintained lists of sites and apps (core/presets/).
-  # Add your own matchers next to a preset, or define a category from scratch.
+  # `preset:` copies a premade list of sites and apps (core/presets/
+  # categories.yaml) into the category; `clockblockctl export` shows the
+  # copy, which you can then edit freely. Add your own matchers next to it,
+  # or define a category from scratch.
   - id: social
     preset: clockblock/social@1
   - id: video
@@ -33,6 +35,15 @@ categories:
       - { kind: domain, pattern: nebula.tv }
   - id: games
     preset: clockblock/games@1
+  # A category can include others and leave sections out. A site can name a
+  # path: instagram.com/direct covers the messages, not the feed.
+  - id: instagram
+    preset: clockblock/instagram@1
+  - id: instagram-feed
+    name: Instagram, except messages
+    includes: [ instagram ]
+    excludes:
+      - { kind: domain, pattern: instagram.com/direct }
 
 rules:
   - id: social-daily

@@ -41,6 +41,38 @@ test("bypass allows covered hosts", () => {
   assert.strictEqual(C.decide(one, "bsky.app").kind, "friction");
 });
 
+test("sites keep their path for enforcement only", () => {
+  assert.strictEqual(C.siteOf("https://www.Instagram.com/direct/t/1/?x=1#y"), "www.instagram.com/direct/t/1");
+  assert.strictEqual(C.siteOf("https://bsky.app/"), "bsky.app");
+  assert.strictEqual(C.siteOf("about:blank"), null);
+  assert.ok(C.domainMatches("instagram.com/direct", "www.instagram.com/direct/t/1"));
+  assert.ok(!C.domainMatches("instagram.com/direct", "instagram.com/directory"));
+  assert.ok(!C.domainMatches("instagram.com/direct", "instagram.com"));
+  assert.ok(C.domainMatches("instagram.com", "instagram.com/reels/x"));
+});
+
+test("sections: most specific entry, reported without the page", () => {
+  const s = {
+    ...state,
+    entries: [
+      { target: { kind: "domain", host: "instagram.com" }, level: "block" },
+      { target: { kind: "domain", host: "instagram.com/direct" }, level: "allow" },
+      { target: { kind: "domain", host: "www.instagram.com/direct/requests" }, level: "warn" },
+    ],
+    sections: ["instagram.com/direct", "instagram.com/direct/requests"],
+  };
+  assert.strictEqual(C.levelFor(s, "www.instagram.com/reels/1"), "block");
+  assert.strictEqual(C.levelFor(s, "www.instagram.com/direct/t/1"), "allow");
+  assert.strictEqual(C.levelFor(s, "www.instagram.com/direct/requests/2"), "warn");
+  // The longer host wins over a path on a shorter one (as in the core).
+  const t = { ...s, entries: [...s.entries, { target: { kind: "domain", host: "www.instagram.com" }, level: "warn" }] };
+  assert.strictEqual(C.levelFor(t, "www.instagram.com/direct/t/1"), "warn");
+  assert.strictEqual(C.sectionOf(s, "www.instagram.com/direct/t/123"), "www.instagram.com/direct");
+  assert.strictEqual(C.sectionOf(s, "www.instagram.com/direct/requests/9"), "www.instagram.com/direct/requests");
+  assert.strictEqual(C.sectionOf(s, "www.instagram.com/reels/abc"), "www.instagram.com");
+  assert.strictEqual(C.sectionOf(state, "bsky.app/profile/x"), "bsky.app");
+});
+
 test("versions and durations", () => {
   assert.ok(C.newer({ epoch: 1, version: 4 }, state));
   assert.ok(!C.newer({ epoch: 1, version: 3 }, state));

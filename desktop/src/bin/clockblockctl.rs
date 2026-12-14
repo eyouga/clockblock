@@ -24,7 +24,8 @@ enum Cmd {
     Status,
     /// Why a site or app gets its level now.
     Explain {
-        /// A domain (`youtube.com`, a URL works too) or, with --app, an app id.
+        /// A site (`youtube.com`, `instagram.com/direct`, a URL works too) or,
+        /// with --app, an app id.
         target: String,
         #[arg(long)]
         app: bool,
@@ -301,12 +302,15 @@ fn prompt(q: &str) -> Res<String> {
 }
 
 /// `https://www.youtube.com/watch?v=x` → `www.youtube.com`.
+/// `http://user@M.YouTube.com:8080/Shorts/?x` → `m.youtube.com/shorts`: a
+/// host, with the path when there is one (a site section, ADR 0035).
 fn host_of(s: &str) -> String {
     let s = s.trim();
     let s = s.split_once("://").map_or(s, |(_, rest)| rest);
-    let s = s.split(['/', '?', '#']).next().unwrap_or(s);
-    let s = s.rsplit_once('@').map_or(s, |(_, h)| h);
-    s.split(':').next().unwrap_or(s).to_ascii_lowercase()
+    let (authority, rest) = s.split_at(s.find(['/', '?', '#']).unwrap_or(s.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or(host);
+    clockblock_model::target::normalize_site(&format!("{host}{rest}"))
 }
 
 /// Time left, rounded up to the minute.
@@ -746,12 +750,13 @@ mod tests {
 
     #[test]
     fn hosts_from_urls() {
-        assert_eq!(
-            host_of("https://www.YouTube.com/watch?v=1"),
-            "www.youtube.com"
-        );
+        assert_eq!(host_of("https://www.YouTube.com/?v=1"), "www.youtube.com");
         assert_eq!(host_of("bsky.app"), "bsky.app");
-        assert_eq!(host_of("http://user@example.org:8080/x"), "example.org");
+        assert_eq!(host_of("http://user@example.org:8080/"), "example.org");
+        assert_eq!(
+            host_of("https://www.Instagram.com/direct/t/1?x"),
+            "www.instagram.com/direct/t/1"
+        );
     }
 
     #[test]

@@ -37,7 +37,7 @@ the NDK (27.2.12479018) is in `~/Library/Android/sdk`. Use that SDK's
 ## Next
 
 1. The owner is dogfooding on the Mac and the phone. Fix what comes up.
-   Proposed ADRs 0029–0031, 0033 and 0034 become Accepted once used.
+   Proposed ADRs 0029–0031 and 0033–0035 become Accepted once used.
 2. M4 sync server ([roadmap](docs/roadmap.md)).
 
 Small open items for v0 are in [docs/open-questions.md](docs/open-questions.md)

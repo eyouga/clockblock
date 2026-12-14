@@ -9,18 +9,36 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
 |---|---|---|
 | `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically` | Android, iOS (tokens, see platforms.md), macOS bundle id |
 | `exe` / `desktop_file` | `steam`, `org.kde.dolphin.desktop` | Linux, macOS, Windows |
-| `domain` | `youtube.com` (always includes subdomains; `exact` later) | Browser, Android, DNS |
+| `domain` | `youtube.com` (always includes subdomains; `exact` later), optionally with a path: `instagram.com/direct` | Browser (paths), Android, DNS |
 | `title_regex` | `(?i)youtube` | Desktop (if titles collected) |
 | `url_regex` | `^https://www\.reddit\.com/r/.*` | Browser (if URLs collected) |
 
 - v0 implements `app_id` and `domain`. Enforcers apply the most specific
-  domain entry, so a rule on `music.youtube.com` refines one on `youtube.com`.
+  domain entry (longest host, then longest path), so a rule on
+  `music.youtube.com` refines one on `youtube.com`.
+- **Site sections** ([ADR 0035](adr/0035-category-includes-templates-site-sections.md)):
+  a domain with a path covers that path and below (`instagram.com/direct`
+  covers `/direct/t/1`, not `/directory`), ignoring case, query and
+  fragment. The browser extension enforces with the full URL but reports
+  only the host plus the longest section the rules name, never the page.
+  Android apps count as a whole for now.
+- **Includes and excludes**: a category can include other categories
+  (`includes: [instagram, x]`) and leave matchers out
+  (`excludes: [{kind: domain, pattern: instagram.com/direct}]`). It matches
+  what one of its matchers or includes matches and none of its excludes;
+  an includer's excludes apply to what it includes. Includes must exist and
+  never loop back.
 - Categories reuse ActivityWatch's category model where possible so history
   and budgets agree.
 - A target can be in several categories.
-- **Presets**: community-maintained category lists (social, video, games,
-  news, shopping, adult…) shipped versioned in-repo, importable and
-  updatable. Users fork a preset into their own category to customise.
+- **Templates**: community-maintained category lists, by topic (social,
+  video, games, news, shopping…) and by service (Instagram, X, YouTube…,
+  some with sections: "Instagram, except messages", "Instagram messages"),
+  shipped versioned in-repo (`core/presets/categories.yaml`). Picking one
+  **copies** it into an ordinary, fully editable category, which records
+  `template:` as provenance only. Clients suggest the service templates
+  that contain an app or site the user adds (`presets.suggest`).
+  `preset:` in a bundle reads as such a copy.
 - **Import** from existing domain blocklist formats (hosts files, plain domain
   lists, AdGuard/uBlock simple domain rules) into a category's domain matchers.
 
@@ -208,6 +226,8 @@ Computed **structurally** per action, not by simulating all decisions:
 |---|---|
 | Create rule, raise level, lower limit, add targets, widen schedule, enable | `tighten` |
 | Retract, disable, lower level, raise limit, remove targets, narrow schedule, any exception | `loosen` |
+| Category: add matchers or includes, remove excludes (it matches more) | `tighten` if the category (or one that includes it) restricts; `loosen` if it relaxes (exception, focus allowlist) |
+| Category: remove matchers or includes, add excludes (it matches less) | the reverse |
 | Rename, description, reorder with no effect | `neutral` |
 | Mixed or unknown | `loosen` (safe default) |
 
@@ -319,9 +339,15 @@ format: clockblock.bundle/v1
 owner: { kind: personal, user: alice }
 categories:
   - id: social
-    preset: clockblock/social@1      # pinned preset version (core/presets/)
-    matchers:                        # added to the preset's
+    template: clockblock/social@1    # copied from this template (provenance only)
+    matchers:
+      - { kind: domain, pattern: "reddit.com" }
       - { kind: domain, pattern: "lobste.rs" }
+      # …the rest of the copied list
+  - id: instagram-feed
+    includes: [ instagram ]          # another category (not shown)
+    excludes:
+      - { kind: domain, pattern: "instagram.com/direct" }
 rules:
   - id: social-daily
     type: budget

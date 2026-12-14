@@ -61,3 +61,4 @@ Read in this order:
 | [0032](adr/0032-control-center-and-local-history.md) | Control center window, rule history and screen time on the device |
 | [0033](adr/0033-android-app.md) | Android app: in-process core, accessibility service, Compose UI (proposed) |
 | [0034](adr/0034-test-blocks.md) | Test blocks: try enforcement without writing a rule (proposed) |
+| [0035](adr/0035-category-includes-templates-site-sections.md) | Categories: includes, exclusions, premade templates, site sections (proposed) |

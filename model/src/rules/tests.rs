@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::*;
-use crate::category::Matcher;
+use crate::category::{Category, Matcher};
 use crate::localtime::Weekday;
 
 // 2026-12-14 (Monday).
@@ -37,7 +37,6 @@ fn social() -> Category {
     Category {
         id: CategoryId::new("social"),
         name: "Social".into(),
-        preset: None,
         matchers: vec![
             Matcher::Domain {
                 pattern: "bsky.app".into(),
@@ -46,6 +45,7 @@ fn social() -> Category {
                 pattern: "com.tinyspeck.slackmacgap".into(),
             },
         ],
+        ..Category::default()
     }
 }
 

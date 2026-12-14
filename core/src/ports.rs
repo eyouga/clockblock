@@ -7,7 +7,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use clockblock_model::category::domain_matches;
 use clockblock_model::level::Level;
+use clockblock_model::target::site_specificity;
 use clockblock_model::time::Timestamp;
 use tokio::sync::mpsc;
 
@@ -125,9 +127,31 @@ pub struct DesiredState {
     /// `Allow`).
     pub default: Level,
     /// App entries match the app id (case-insensitive). Domain entries cover
-    /// their subdomains; the most specific entry wins.
+    /// their subdomains, and a site with a path (`instagram.com/direct`)
+    /// that path and below; the most specific entry wins
+    /// ([`most_specific`]).
     pub entries: Vec<Entry>,
+    /// Sites with a path that a category or rule names. Sources report the
+    /// host plus the longest section the page is in, never the page
+    /// ([ADR 0035](../../docs/adr/0035-category-includes-templates-site-sections.md)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<String>,
     pub bypass: Option<ActiveBypass>,
+}
+
+/// The entry that applies to a site: among the domain entries that cover
+/// it, the longest host, then the longest path.
+pub fn most_specific<'a>(entries: &'a [Entry], site: &str) -> Option<&'a Entry> {
+    entries
+        .iter()
+        .filter_map(|e| match &e.target {
+            Target::Domain { host } if domain_matches(host, site) => {
+                Some((site_specificity(host), e))
+            }
+            _ => None,
+        })
+        .max_by_key(|(spec, _)| *spec)
+        .map(|(_, e)| e)
 }
 
 impl DesiredState {
@@ -137,6 +161,7 @@ impl DesiredState {
             version: 0,
             default: Level::Allow,
             entries: Vec::new(),
+            sections: Vec::new(),
             bypass: None,
         }
     }
@@ -147,17 +172,7 @@ impl DesiredState {
             Target::App { platform_id } => self.entries.iter().find(|e| {
                 matches!(&e.target, Target::App { platform_id: p } if p.eq_ignore_ascii_case(platform_id))
             }),
-            Target::Domain { host } => self
-                .entries
-                .iter()
-                .filter(|e| {
-                    matches!(&e.target, Target::Domain { host: h }
-                        if clockblock_model::category::domain_matches(h, host))
-                })
-                .max_by_key(|e| match &e.target {
-                    Target::Domain { host } => host.len(),
-                    Target::App { .. } => 0,
-                }),
+            Target::Domain { host } => most_specific(&self.entries, host),
         };
         entry.map_or_else(|| self.default.clone(), |e| e.level.clone())
     }
@@ -168,7 +183,7 @@ impl DesiredState {
             b.targets.as_ref().is_none_or(|ts| {
                 ts.iter().any(|t| match (t, observed) {
                     (Target::Domain { host: p }, Target::Domain { host }) => {
-                        clockblock_model::category::domain_matches(p, host)
+                        domain_matches(p, host)
                     }
                     (a, b) => a == b,
                 })

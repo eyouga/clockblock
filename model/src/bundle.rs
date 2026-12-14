@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::category::{Category, CategoryId};
+use crate::category::{Categories, Category, CategoryId, check_includes};
 use crate::change::{Direction, Policy};
 use crate::duration_text;
 use crate::localtime::TimeOfDay;
@@ -146,7 +146,8 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// Checks what serde cannot: format, unique ids, known categories.
+    /// Checks what serde cannot: format, unique ids, known categories,
+    /// includes without cycles.
     pub fn validate(&self) -> Result<(), String> {
         if self.format != BUNDLE_FORMAT {
             return Err(format!(
@@ -166,6 +167,12 @@ impl Bundle {
                 return Err(format!("category {} is defined twice", c.id.0));
             }
         }
+        let by_id: Categories = self
+            .categories
+            .iter()
+            .map(|c| (c.id.clone(), c.clone()))
+            .collect();
+        check_includes(&by_id)?;
         let mut ids = BTreeSet::new();
         for r in &self.rules {
             r.validate()?;
@@ -252,6 +259,19 @@ mod tests {
             "\"type\": \"budget\", \"schema_version\": 2",
         );
         assert!(serde_json::from_str::<Bundle>(&future).is_err());
+
+        let looped = EXAMPLE.replace(
+            "\"name\": \"Social\",",
+            "\"name\": \"Social\", \"includes\": [\"social\"],",
+        );
+        let b: Bundle = serde_json::from_str(&looped).unwrap();
+        assert!(b.validate().unwrap_err().contains("social → social"));
+        let dangling = EXAMPLE.replace(
+            "\"name\": \"Social\",",
+            "\"name\": \"Social\", \"includes\": [\"video\"],",
+        );
+        let b: Bundle = serde_json::from_str(&dangling).unwrap();
+        assert!(b.validate().unwrap_err().contains("unknown category video"));
 
         let format = EXAMPLE.replace("bundle/v1", "bundle/v9");
         let b: Bundle = serde_json::from_str(&format).unwrap();

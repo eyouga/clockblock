@@ -82,7 +82,8 @@ $("bypass-form").addEventListener("submit", async (ev) => {
   }
 });
 
-// Go back on our own when the rules allow the site again (bypass, reset).
+// Go back on our own when the rules allow the page again (bypass, reset).
 browser.runtime.onMessage.addListener((msg) => {
-  if (msg.type === "state" && Clockblock.decide(msg.state, host).kind === "allow") goBack();
+  const site = Clockblock.siteOf(url) || host;
+  if (msg.type === "state" && Clockblock.decide(msg.state, site).kind === "allow") goBack();
 });

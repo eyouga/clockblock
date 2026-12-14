@@ -35,7 +35,8 @@ derivative. Spike on 2026-12-14 (macOS 15.8.1, Zen 1.24.2b):
 - **Browser extension** (WebExtension, Manifest V2 with a persistent
   background page; Firefox keeps supporting MV2):
   - `ActivitySource`: the active tab's domain, window focus, and
-    `browser.idle`.
+    `browser.idle`. With site sections ([ADR 0035](0035-category-includes-templates-site-sections.md)),
+    the domain plus the longest section the rules name, never the page.
   - `Enforcer`: blocked domains redirect to the extension's block page
     (explanation + bypass). Friction is the same page with a countdown.
   - It talks to the daemon only through a native-messaging host
