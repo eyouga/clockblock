@@ -30,8 +30,12 @@ owner's devices, then the server.
   `clockblock-nmh` ([ADR 0030](adr/0030-macos-and-firefox-mechanisms.md)).
 
 ## M3 — Android, standalone
-- UniFFI bindings, foreground service, AccessibilityService adapter, block
-  activity ([ADR 0031](adr/0031-android-mechanism.md)). APK, then F-Droid.
+- UniFFI bindings, AccessibilityService adapter hosting the loop, block
+  screen ([ADR 0031](adr/0031-android-mechanism.md),
+  [ADR 0033](adr/0033-android-app.md)). APK, then F-Droid.
+- App with the control center screens: today, screen time, rules editor
+  with review, categories, changes, settings.
+- Dogfooding on the owner's phone (first APK installed 2026-12-14).
 
 ## M4 — Sync server
 - `auth`: OIDC login (web), admin claim, JIT users.

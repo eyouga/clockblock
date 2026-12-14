@@ -4,9 +4,11 @@ Open-source, self-hosted screen time tracking **and blocking**, with rules and
 budgets synchronised across all your devices and shared with the people you
 choose: your family, your partner, your friends.
 
-> Status: **first usable version on macOS** (standalone, one device): daemon,
-> menu-bar helper and a Firefox-family (Zen) extension enforce your personal
-> rules. Android, the sync server and everything multi-user come next
+> Status: **first usable versions on macOS and Android** (standalone, each
+> device on its own): on the Mac a daemon, a menu-bar helper and a
+> Firefox-family (Zen) extension; on Android an app with an accessibility
+> service. Both enforce your personal rules and edit them in a control
+> center. The sync server and everything multi-user come next
 > ([roadmap](docs/roadmap.md)). The design is in [`docs/README.md`](docs/README.md).
 
 ## Getting started (macOS)
@@ -28,6 +30,24 @@ your screen time and edits rules, categories and settings in place.
 (`clockblockctl pending`, `clockblockctl cancel <id>`). The emergency bypass
 (`clockblockctl bypass`, the menu bar, or the block page) always works and is
 logged. Uninstall: `clockblockctl uninstall`.
+
+## Getting started (Android)
+
+Needs [Nix](https://nixos.org), the Android SDK with NDK 27.2.12479018
+(Android Studio's SDK manager, in `~/Library/Android/sdk` or `$ANDROID_HOME`)
+and `adb`. Android 8 or newer.
+
+```sh
+cd clients/android
+nix develop ../.. -c ./gradlew :app:assembleRelease     # about 7 MB
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+Open Clockblock and follow the card on *Today* to turn on its accessibility
+service (on Android 13+, sideloaded apps first need *Allow restricted
+settings* in the app's info screen). The service only sees which app is in
+front, never what is on screen. Rules are edited in *Rules*; the same
+review, waiting period and emergency bypass apply as on the Mac.
 
 ## What it does
 
@@ -61,13 +81,15 @@ logged. Uninstall: `clockblockctl uninstall`.
 model/             # shared pure logic: rules, precedence, permissions, time (server + client)
 core/              # shared client core: SQLite store, engine, presets, adapter ports
 desktop/           # clockblockd (daemon), clockblockctl (CLI), clockblock-nmh (browser host)
+mobile/            # UniFFI bindings of the core for Android (and iOS later)
 clients/macos/     # menu-bar helper (Swift): activity source + app enforcer
+clients/android/   # Android app (Kotlin, Compose): control center + enforcer
 clients/browser/   # WebExtension (Firefox family): activity source + domain enforcer
 scripts/           # install scripts
 docs/              # the design (source of truth)
 ```
 
-Planned: `server/` (sync server), `clients/android/`, `proto/` (schemas),
+Planned: `server/` (sync server), `proto/` (schemas),
 `packaging/` (Docker, Helm, NixOS).
 
 ## Contributing / agents

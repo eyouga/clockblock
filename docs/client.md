@@ -210,9 +210,16 @@ Each interface ships a fake implementation in `core/testing` for tests.
 
 ## 6. Mobile
 
-- Core embedded via UniFFI. Android hosts it in a foreground service;
-  requests battery optimisation exemption to keep the server connection alive.
-- UI talks to core through the generated bindings, same intents as desktop.
+- Core embedded via UniFFI (`mobile/`). The UI and the adapters call it
+  with the same JSON methods as the desktop socket (`core::api`).
+- Android: the accessibility service hosts the loop (tick, foreground app,
+  enforcement), so no foreground service is needed while it is enabled
+  ([ADR 0033](adr/0033-android-app.md)). With the sync server, it will
+  also request the battery optimisation exemption to keep the connection
+  alive.
+- The Android app is a control center like the macOS window: Today, Screen
+  Time, Rules, and More (Categories, Changes, Settings), with the same
+  review before saving ([ADR 0032](adr/0032-control-center-and-local-history.md)).
 
 ## 7. Browser extension
 
