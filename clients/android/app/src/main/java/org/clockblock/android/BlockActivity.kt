@@ -64,6 +64,16 @@ class BlockActivity : ComponentActivity() {
         read(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        Enforcement.covering = app
+    }
+
+    override fun onPause() {
+        Enforcement.covering = null
+        super.onPause()
+    }
+
     private fun read(i: Intent) {
         app = i.getStringExtra(EXTRA_APP) ?: ""
         mode = i.getStringExtra(EXTRA_MODE) ?: BLOCK

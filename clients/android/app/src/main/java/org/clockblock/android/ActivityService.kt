@@ -30,6 +30,9 @@ object Enforcement {
 
     @Volatile var service: ActivityService? = null
 
+    /** The app the block screen is in front of, while it is. */
+    @Volatile var covering: String? = null
+
     fun enabled(context: Context): Boolean {
         val me = ComponentName(context, ActivityService::class.java)
         val s = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
@@ -73,6 +76,10 @@ class ActivityService : AccessibilityService() {
                 Log.w(TAG, "tick failed", e)
             }
             val now = SystemClock.elapsedRealtime()
+            // Also a safety net: an app that opens a second window right
+            // away (a splash, a first-run screen) can land over the block
+            // screen after the event that triggered it.
+            enforce(foreground)
             if (now - lastReport >= REPORT_EVERY_MS) report()
             if (now - lastFlush >= FLUSH_EVERY_MS) flush()
             worker.postDelayed(this, 1000)
@@ -190,14 +197,19 @@ class ActivityService : AccessibilityService() {
     }
 
     private fun show(pkg: String, mode: String, seconds: Int, levelKey: String) {
+        if (Enforcement.covering == pkg) return
         val now = SystemClock.elapsedRealtime()
-        shown?.let { (p, at) -> if (p == pkg && now - at < 1500) return }
+        // Already on its way: the block screen takes a moment to come up.
+        shown?.let { (p, at) -> if (p == pkg && now - at < 700) return }
         shown = pkg to now
+        // Over the app, not after "home": the home transition would finish
+        // last and cover the block screen. Leaving the block screen goes home.
+        // The block screen is single-task: showing it again brings it back
+        // (a pause keeps counting down) rather than starting over.
         main.post {
-            performGlobalAction(GLOBAL_ACTION_HOME)
             startActivity(
                 Intent(this, BlockActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     .putExtra(BlockActivity.EXTRA_APP, pkg)
                     .putExtra(BlockActivity.EXTRA_MODE, mode)
                     .putExtra(BlockActivity.EXTRA_SECONDS, seconds)

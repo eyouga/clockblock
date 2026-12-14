@@ -26,13 +26,17 @@ AccessibilityService for detection and blocking.
   long-running foreground services to declared types). Without it, the app
   still edits rules and shows past screen time, and says it is not enforcing.
 - **Foreground app**: the package of the window that changed, ignoring
-  keyboards, the system UI (shade, recents) and this app's own block screen.
-  The service has `canRetrieveWindowContent=false`: it never sees content.
-- **Enforcement**: block → back to the home screen and a full-screen block
-  screen (why, what to do instead, bypass). Pause → the same screen with a
-  countdown and a "Continue" button; passing it holds until the state
-  changes. Warn → a notification. Essentials focus mode never blocks: this
-  app, the launchers, system UI, settings, the dialer, keyboards.
+  keyboards and the system UI (shade, recents). Time on the block screen
+  counts as this app, not as the blocked one. The service has
+  `canRetrieveWindowContent=false`: it never sees content.
+- **Enforcement**: block → a full-screen block screen over the app (why,
+  what to do instead, bypass); leaving it (Back, "Go to the home screen")
+  goes home. Pause → the same screen with a countdown and a "Continue"
+  button; passing it holds until the state changes. Warn → a notification.
+  Each tick re-checks the app in front, so an app that opens a second
+  window right away (a splash or first-run screen) cannot slip over the
+  block screen. Essentials focus mode never blocks: this app, the
+  launchers, system UI, settings, the dialer, keyboards.
 - **UI**: Kotlin, Jetpack Compose with Material 3, no Google Play services.
   Screens: Today, Screen Time, Rules, and More (Categories, Changes,
   Settings), with the editing model of ADR 0032 (a draft of the desired
@@ -43,7 +47,9 @@ AccessibilityService for detection and blocking.
   bindings. The NDK comes from the Android SDK (installed by Android Studio's
   SDK manager or by the Gradle plugin, under the SDK license).
 - **Data**: the same SQLite store in the app's private files.
-- **Distribution**: a debug-signed APK installed with `adb` for now.
+- **Distribution**: an APK installed with `adb` for now. The release build
+  is shrunk by R8 (about 7 MB instead of 23) and signed with the debug key
+  until there is a release key.
 
 ## Alternatives considered
 - A JNI layer written by hand: smaller, but UniFFI is the project's choice
