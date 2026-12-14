@@ -11,17 +11,7 @@ use serde_json::{Value, json};
 /// IPC protocol version this build speaks.
 pub const IPC_VERSION: &str = "1.0";
 
-pub mod codes {
-    pub const PARSE_ERROR: i64 = -32700;
-    pub const INVALID_REQUEST: i64 = -32600;
-    pub const METHOD_NOT_FOUND: i64 = -32601;
-    pub const INVALID_PARAMS: i64 = -32602;
-    pub const INTERNAL: i64 = -32603;
-    /// The request was understood but refused (bad bundle, short reason…).
-    pub const REFUSED: i64 = 1;
-    pub const NOT_FOUND: i64 = 2;
-    pub const VERSION: i64 = 3;
-}
+pub use clockblock_core::api::{ApiError as RpcError, codes};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Request {
@@ -31,29 +21,6 @@ pub struct Request {
     #[serde(default)]
     pub params: Value,
 }
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct RpcError {
-    pub code: i64,
-    pub message: String,
-}
-
-impl RpcError {
-    pub fn new(code: i64, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for RpcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for RpcError {}
 
 pub fn response(id: Value, result: Result<Value, RpcError>) -> Value {
     match result {

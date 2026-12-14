@@ -36,6 +36,8 @@ pub enum EngineError {
     #[error("{0}")]
     Bypass(String),
     #[error("{0}")]
+    Test(String),
+    #[error("{0}")]
     NotFound(String),
 }
 
@@ -116,6 +118,8 @@ pub enum Notice {
         until_ms: i64,
     },
     BypassEnded,
+    /// A test block ran out ([`Engine::start_test`]).
+    TestEnded,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -239,6 +243,43 @@ pub struct BypassInfo {
     pub targets: Option<Vec<Target>>,
 }
 
+/// A test block: a level on a few targets for a few minutes, to check that
+/// enforcement works without writing a rule
+/// ([ADR 0034](../../docs/adr/0034-test-blocks.md)).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TestInfo {
+    pub targets: Vec<Target>,
+    pub level: Level,
+    pub until_ms: i64,
+    pub left_secs: u64,
+}
+
+/// How long a test block lasts unless told otherwise, and at most.
+pub const TEST_DEFAULT: Duration = Duration::from_secs(120);
+pub const TEST_MAX: Duration = Duration::from_secs(600);
+
+struct TestBlock {
+    targets: Vec<Target>,
+    level: Level,
+    until: Timestamp,
+}
+
+impl TestBlock {
+    /// Matches like desired-state entries: apps by id (any case), domains
+    /// with their subdomains.
+    fn covers(&self, observed: &Target) -> bool {
+        self.targets.iter().any(|t| match (t, observed) {
+            (Target::App { platform_id: a }, Target::App { platform_id: b }) => {
+                a.eq_ignore_ascii_case(b)
+            }
+            (Target::Domain { host: p }, Target::Domain { host }) => {
+                clockblock_model::category::domain_matches(p, host)
+            }
+            _ => false,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BudgetStatus {
     pub rule: String,
@@ -279,19 +320,22 @@ pub struct Status {
     pub active: Vec<ActiveRule>,
     pub pending: Vec<PendingInfo>,
     pub bypass: Option<BypassInfo>,
+    pub test: Option<TestInfo>,
     pub sources: Vec<SourceInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Explanation {
     pub target: Target,
-    /// What the rules decide (bypass not applied).
+    /// What the rules and a running test decide (bypass not applied).
     pub level: Level,
     pub bypassed: bool,
     /// The rules (and exceptions) behind `level`.
     pub because: Vec<RuleOutcome>,
     /// Every rule that applies to the target now.
     pub rules: Vec<RuleOutcome>,
+    /// A test block on the target, applied on top of `level`.
+    pub test: Option<TestInfo>,
 }
 
 type OffsetFn = Box<dyn Fn(UnixMillis) -> i32 + Send + Sync>;
@@ -315,6 +359,8 @@ pub struct Engine {
     sources: BTreeMap<String, SourceState>,
     last_tick: Option<MonotonicNanos>,
     bypass: Option<BypassRow>,
+    /// Kept in memory only: a restart ends it.
+    test: Option<TestBlock>,
     state: DesiredState,
     budget_levels: HashMap<LineageId, Level>,
 }
@@ -373,6 +419,7 @@ impl Engine {
             sources: BTreeMap::new(),
             last_tick: None,
             bypass: None,
+            test: None,
             state: DesiredState {
                 version,
                 ..DesiredState::empty(epoch)
@@ -579,6 +626,15 @@ impl Engine {
                 self.bypass = None;
                 notices.push(Notice::BypassEnded);
             }
+        }
+        if self.test.as_ref().is_some_and(|t| t.until.mono <= now.mono) {
+            self.test = None;
+            self.store.audit(
+                now.wall.0,
+                "test_ended",
+                &serde_json::json!({ "expired": true }),
+            )?;
+            notices.push(Notice::TestEnded);
         }
         notices.extend(self.budget_notices(now));
         if now.mono.saturating_since(self.last_flush) >= self.config.flush_every {
@@ -796,14 +852,30 @@ impl Engine {
     /// `force`).
     fn recompute(&mut self, now: Timestamp, force: bool) -> Result<bool> {
         let exempt = self.focus_exempt_apps(now.mono);
+        let test = self
+            .test
+            .as_ref()
+            .filter(|t| t.until.mono > now.mono)
+            .map(|t| (t.targets.clone(), t.level.clone()));
         let (default, entries) = self.with_ctx(now, |rs, ctx| {
             let default = rs.default_level(ctx);
             let mut candidates = rs.named_targets();
             candidates.extend(exempt.iter().map(|a| Target::app(a.as_str())));
+            if let Some((targets, _)) = &test {
+                candidates.extend(targets.iter().cloned());
+            }
+            let mut seen = BTreeSet::new();
             let entries: Vec<Entry> = candidates
                 .into_iter()
+                .filter(|t| seen.insert(t.clone()))
                 .map(|t| {
-                    let level = rs.evaluate(&t, ctx).decision.level;
+                    let mut level = rs.evaluate(&t, ctx).decision.level;
+                    // A test only ever adds strictness.
+                    if let Some((targets, test_level)) = &test {
+                        if targets.contains(&t) && test_level.is_stricter_than(&level) {
+                            level = test_level.clone();
+                        }
+                    }
                     Entry { target: t, level }
                 })
                 .filter(|e| e.level != default)
@@ -845,11 +917,19 @@ impl Engine {
         };
         let now = self.clock.now();
         let ev = self.with_ctx(now, |rs, ctx| rs.evaluate(&target, ctx));
+        let test = self
+            .test_info(now)
+            .filter(|_| self.test.as_ref().is_some_and(|t| t.covers(&target)));
+        let level = match &test {
+            Some(t) if t.level.is_stricter_than(&ev.decision.level) => t.level.clone(),
+            _ => ev.decision.level.clone(),
+        };
         Explanation {
-            level: ev.decision.level.clone(),
+            level,
             bypassed: self.state.bypassed(&target),
             because: ev.because().into_iter().cloned().collect(),
             rules: ev.outcomes,
+            test,
             target,
         }
     }
@@ -930,6 +1010,7 @@ impl Engine {
             active,
             pending: self.pending().unwrap_or_default(),
             bypass: self.bypass_info(now),
+            test: self.test_info(now),
             sources: self
                 .sources
                 .iter()
@@ -1422,6 +1503,83 @@ impl Engine {
                 &serde_json::json!({ "id": b.id }),
             )
         })?;
+        self.recompute(now, false)?;
+        Ok(true)
+    }
+}
+
+impl Engine {
+    // ---- test blocks ----------------------------------------------------------------
+
+    fn test_info(&self, now: Timestamp) -> Option<TestInfo> {
+        let t = self.test.as_ref().filter(|t| t.until.mono > now.mono)?;
+        Some(TestInfo {
+            targets: t.targets.clone(),
+            level: t.level.clone(),
+            until_ms: t.until.wall.0,
+            left_secs: t.until.mono.saturating_since(now.mono).as_secs(),
+        })
+    }
+
+    /// Starts a test block ([ADR 0034](../../docs/adr/0034-test-blocks.md)):
+    /// `level` on `targets` for `duration` (default [`TEST_DEFAULT`], at most
+    /// [`TEST_MAX`]), replacing any running test. It is not a rule and needs
+    /// no change request: it can only make things stricter, and only for a
+    /// few minutes. The emergency bypass lifts it like any rule. Logged.
+    pub fn start_test(
+        &mut self,
+        targets: Vec<Target>,
+        level: Level,
+        duration: Option<Duration>,
+    ) -> Result<TestInfo> {
+        if targets.is_empty() {
+            return Err(EngineError::Test(
+                "a test needs at least one app or site".into(),
+            ));
+        }
+        if level == Level::Allow {
+            return Err(EngineError::Test(
+                "a test needs a level stricter than allow".into(),
+            ));
+        }
+        let duration = duration.unwrap_or(TEST_DEFAULT).min(TEST_MAX);
+        if duration.is_zero() {
+            return Err(EngineError::Test("the duration must be positive".into()));
+        }
+        let targets: Vec<Target> = targets
+            .into_iter()
+            .map(|t| match t {
+                Target::Domain { host } => Target::domain(&host),
+                app => app,
+            })
+            .collect();
+        let now = self.clock.now();
+        self.store.audit(
+            now.wall.0,
+            "test_started",
+            &serde_json::json!({
+                "targets": targets, "level": level, "duration": duration_text::format(duration),
+            }),
+        )?;
+        self.test = Some(TestBlock {
+            targets,
+            level,
+            until: Timestamp {
+                wall: UnixMillis(now.wall.0 + duration.as_millis() as i64),
+                mono: MonotonicNanos(now.mono.0 + duration.as_nanos() as u64),
+            },
+        });
+        self.recompute(now, false)?;
+        Ok(self.test_info(now).expect("just set"))
+    }
+
+    pub fn end_test(&mut self) -> Result<bool> {
+        let now = self.clock.now();
+        if self.test.take().is_none() {
+            return Ok(false);
+        }
+        self.store
+            .audit(now.wall.0, "test_ended", &serde_json::json!({}))?;
         self.recompute(now, false)?;
         Ok(true)
     }

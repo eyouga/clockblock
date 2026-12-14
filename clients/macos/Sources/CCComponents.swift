@@ -205,22 +205,27 @@ struct WebsiteField: View {
 
 // MARK: time ranges
 
+/// Weekly time ranges. `required`: schedules and focus need at least one
+/// (the core refuses none), so the last one can't be removed; "always" is a
+/// range from a time to the same time, every day.
 struct TimeRangesEditor: View {
     let title: String
     var emptyMeans = "Always"
+    var required = false
     @Binding var ranges: JSON
 
     var body: some View {
         Section {
             if ranges.array.isEmpty {
-                Text(emptyMeans).foregroundStyle(.secondary)
+                Text(required ? "Add a time range: when this rule applies." : emptyMeans).foregroundStyle(.secondary)
             }
             ForEach(Array(ranges.array.enumerated()), id: \.offset) { i, _ in
-                TimeRangeRow(range: Binding(get: { ranges[i] }, set: { ranges[i] = $0 })) {
+                let removable = !required || ranges.array.count > 1
+                TimeRangeRow(range: Binding(get: { ranges[i] }, set: { ranges[i] = $0 }), remove: removable ? {
                     var list = ranges.array
                     list.remove(at: i)
                     ranges = list.isEmpty ? .null : .array(list)
-                }
+                } : nil)
             }
             Button {
                 let r: JSON = ["days": ["mon", "tue", "wed", "thu", "fri"], "start": "09:00", "end": "17:00"]
@@ -231,13 +236,15 @@ struct TimeRangesEditor: View {
             .buttonStyle(.borderless)
         } header: {
             Text(title)
+        } footer: {
+            if required { Text("Same start and end means the whole day.").foregroundStyle(.secondary) }
         }
     }
 }
 
 struct TimeRangeRow: View {
     @Binding var range: JSON
-    let remove: () -> Void
+    let remove: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -257,11 +264,21 @@ struct TimeRangeRow: View {
                 Text("to")
                 DatePicker("To", selection: $range.time("end", default: "17:00"), displayedComponents: .hourAndMinute)
                     .labelsHidden()
-                Button(action: remove) {
-                    Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                if range["start"].string != range["end"].string {
+                    Button("All day") {
+                        range["start"] = "00:00"
+                        range["end"] = "00:00"
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Make this range cover the whole day")
                 }
-                .buttonStyle(.borderless)
-                .help("Remove this time range")
+                if let remove = remove {
+                    Button(action: remove) {
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove this time range")
+                }
             }
             Text(describe()).font(.caption).foregroundStyle(.secondary)
         }

@@ -60,18 +60,20 @@ come after Linux, macOS and Android.
 
 | Path | What |
 |---|---|
-| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0032) |
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0034) |
 | `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
 | `docs/open-questions.md` | Open decisions + small v0 items |
 | `model/` | Pure shared logic: clock, levels, permission evaluator, precedence, rule specs (tests incl. property tests) |
 | `core/` | Adapter traits, SQLite store, standalone engine, category presets |
 | `desktop/` | `clockblockd`, `clockblockctl`, `clockblock-nmh` (JSON-RPC IPC) |
 | `clients/macos/`, `clients/browser/` | Swift menu-bar helper and control center window; Zen/Firefox extension |
+| `mobile/`, `clients/android/` | UniFFI bindings of the core; Android app (Kotlin, Compose, accessibility service) |
 
-Status: design done, first code in `model/` and `core/`. Since 2026-12-14 the
-order is **local first** (ADR 0028): M1 standalone core + macOS helper, M2 Zen
-(Firefox-family) extension, M3 Android, then the sync server. The owner wants
-Claude to write all the code (they need the tool to concentrate).
+Status: since 2026-12-14 the order is **local first** (ADR 0028): M1
+standalone core + macOS helper, M2 Zen (Firefox-family) extension, M3
+Android, then the sync server. M1–M3 are built and on the owner's Mac and
+phone; the sync server (M4) is next. The owner wants Claude to write all the
+code (they need the tool to concentrate).
 
 Decisions still open for the owner: license (Q1, before the first public
 release), option defaults (Q4). Q7 (IPC) is proposed in ADR 0029.

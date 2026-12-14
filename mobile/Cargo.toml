@@ -1,0 +1,37 @@
+[package]
+name = "clockblock-mobile"
+description = "The core embedded in mobile apps through UniFFI (ADR 0033)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "clockblock_mobile"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+# Generates the Kotlin bindings from the built library (host only):
+# cargo run -p clockblock-mobile --features bindgen --bin uniffi-bindgen -- generate ...
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+clockblock-core = { path = "../core" }
+clockblock-model = { path = "../model" }
+serde_json.workspace = true
+thiserror.workspace = true
+uniffi = "0.29"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+# Not the workspace lints: UniFFI's generated FFI glue needs `unsafe`, which
+# the workspace forbids. This crate's own code has none.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
