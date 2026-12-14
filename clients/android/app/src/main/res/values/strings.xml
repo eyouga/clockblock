@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Clockblock</string>
+    <string name="accessibility_summary">Tracks screen time and applies your limits.</string>
+    <string name="accessibility_description">Clockblock learns which app is in front, so it can count your screen time and apply the limits you set. It only sees app names, never what is on screen. Nothing leaves your phone.</string>
+</resources>

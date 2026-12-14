@@ -7,11 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use clockblock_core::engine::{ActivityReport, Engine, EngineError};
-use clockblock_core::ports::Target;
-use clockblock_core::presets;
-use clockblock_core::store::ItemKind;
-use clockblock_model::duration_text;
+use clockblock_core::api;
+use clockblock_core::engine::Engine;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -60,28 +57,17 @@ impl Shared {
         self.engine.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn publish_state(&self, engine: &Engine) {
-        let _ = self.events.send(notification(
-            "state.changed",
-            serde_json::to_value(engine.desired_state()).expect("serializable"),
-        ));
+    fn publish(&self, events: Vec<api::Event>) {
+        for e in events {
+            let _ = self.events.send(notification(e.method, e.params));
+        }
     }
 
     /// One engine tick; publishes state changes and notices.
     pub fn tick(&self) {
-        let mut e = self.engine();
-        match e.tick() {
-            Ok(out) => {
-                if out.state_changed {
-                    self.publish_state(&e);
-                }
-                for n in out.notices {
-                    let _ = self.events.send(notification(
-                        "notice",
-                        serde_json::to_value(n).expect("serializable"),
-                    ));
-                }
-            }
+        let result = api::tick(&mut self.engine());
+        match result {
+            Ok(events) => self.publish(events),
             Err(err) => log(format_args!("tick failed: {err}")),
         }
     }
@@ -92,15 +78,15 @@ impl Shared {
         }
     }
 
-    /// Handles one request. `subscribed` is the connection's flag.
+    /// Handles one request. `subscribed` is the connection's flag. Methods
+    /// other than the handshake and subscriptions are the core's
+    /// ([`api::call`]); the events they cause go to subscribers.
     pub fn dispatch(
         &self,
         method: &str,
         params: Value,
         subscribed: &mut bool,
     ) -> Result<Value, RpcError> {
-        let bad = |e: serde_json::Error| RpcError::new(codes::INVALID_PARAMS, e.to_string());
-        let to_value = |v: &dyn erased::Ser| Ok(v.value());
         match method {
             "ipc.hello" => {
                 let min = params["min"].as_str().unwrap_or(IPC_VERSION);
@@ -113,141 +99,15 @@ impl Shared {
                 }
                 Ok(json!({ "version": IPC_VERSION, "daemon": env!("CARGO_PKG_VERSION") }))
             }
-            "activity.report" => {
-                let r: ActivityReport = serde_json::from_value(params).map_err(bad)?;
-                let mut e = self.engine();
-                let changed = e.report_activity(r).map_err(engine_err)?;
-                if changed {
-                    self.publish_state(&e);
-                }
-                Ok(json!({ "state_changed": changed }))
-            }
-            "state.get" => to_value(self.engine().desired_state()),
             "state.subscribe" => {
                 *subscribed = true;
-                to_value(self.engine().desired_state())
+                Ok(serde_json::to_value(self.engine().desired_state()).expect("serializable"))
             }
-            "status" => to_value(&self.engine().status()),
-            "explain" => {
-                let t: Target = serde_json::from_value(params["target"].clone()).map_err(bad)?;
-                to_value(&self.engine().explain(&t))
+            _ => {
+                let reply = api::call(&mut self.engine(), method, &params)?;
+                self.publish(reply.events);
+                Ok(reply.result)
             }
-            "bundle.apply" => {
-                let text = bundle_text(&params)?;
-                let mut e = self.engine();
-                let before = e.desired_state().version;
-                let report = e.apply_bundle(&text).map_err(engine_err)?;
-                if e.desired_state().version != before {
-                    self.publish_state(&e);
-                }
-                let _ = self.events.send(notification("rules.changed", json!({})));
-                to_value(&report)
-            }
-            "bundle.preview" => {
-                let text = bundle_text(&params)?;
-                to_value(&self.engine().preview_bundle(&text).map_err(engine_err)?)
-            }
-            "bundle.export" => Ok(json!({ "text": self.engine().export_bundle() })),
-            "bundle.get" => {
-                let e = self.engine();
-                let desired = e.desired_bundle_value().map_err(engine_err)?;
-                Ok(json!({ "current": e.bundle_value(), "desired": desired }))
-            }
-            "presets.list" => Ok(Value::Array(
-                presets::all()
-                    .iter()
-                    .map(|p| json!({ "preset": p.preset, "name": p.name, "matchers": p.matchers }))
-                    .collect(),
-            )),
-            "history.list" => {
-                let limit = params["limit"].as_u64().unwrap_or(100).min(1000) as u32;
-                let item = match (params["kind"].as_str(), params["id"].as_str()) {
-                    (Some(k), Some(id)) => Some((
-                        serde_json::from_value::<ItemKind>(json!(k)).map_err(bad)?,
-                        id.to_owned(),
-                    )),
-                    _ => None,
-                };
-                let e = self.engine();
-                let rows = e
-                    .history(item.as_ref().map(|(k, id)| (*k, id.as_str())), limit)
-                    .map_err(engine_err)?;
-                to_value(&rows)
-            }
-            "screentime.get" => {
-                let mut e = self.engine();
-                let today = e.today();
-                let day = |k: &str, default: i32| params[k].as_i64().map_or(default, |d| d as i32);
-                let to = day("to", today);
-                let from = match params["days"].as_i64() {
-                    Some(n) => to - (n.clamp(1, 367) as i32) + 1,
-                    None => day("from", to),
-                };
-                let from = from.min(to).max(to - 366);
-                to_value(&e.screen_time(from, to).map_err(engine_err)?)
-            }
-            "pending.list" => to_value(&self.engine().pending().map_err(engine_err)?),
-            "pending.cancel" => {
-                let id = params["id"]
-                    .as_i64()
-                    .ok_or_else(|| RpcError::new(codes::INVALID_PARAMS, "missing id"))?;
-                self.engine().cancel_pending(id).map_err(engine_err)?;
-                let _ = self.events.send(notification("rules.changed", json!({})));
-                Ok(json!({ "cancelled": id }))
-            }
-            "bypass.start" => {
-                let reason = params["reason"].as_str().unwrap_or("");
-                let duration = match params["duration"].as_str() {
-                    Some(d) => Some(
-                        duration_text::parse(d)
-                            .map_err(|e| RpcError::new(codes::INVALID_PARAMS, e))?,
-                    ),
-                    None => None,
-                };
-                let targets: Option<Vec<Target>> = match params.get("targets") {
-                    Some(t) if !t.is_null() => {
-                        Some(serde_json::from_value(t.clone()).map_err(bad)?)
-                    }
-                    _ => None,
-                };
-                let mut e = self.engine();
-                let info = e
-                    .start_bypass(reason, duration, targets)
-                    .map_err(engine_err)?;
-                self.publish_state(&e);
-                let _ = self.events.send(notification(
-                    "notice",
-                    json!({ "kind": "bypass_started", "until_ms": info.until_ms }),
-                ));
-                to_value(&info)
-            }
-            "bypass.end" => {
-                let mut e = self.engine();
-                let ended = e.end_bypass().map_err(engine_err)?;
-                if ended {
-                    self.publish_state(&e);
-                }
-                Ok(json!({ "ended": ended }))
-            }
-            "audit.list" => {
-                let limit = params["limit"].as_u64().unwrap_or(30).min(1000) as u32;
-                let rows = self.engine().audit_log(limit).map_err(engine_err)?;
-                Ok(Value::Array(
-                    rows.into_iter()
-                        .map(|(at, kind, detail)| {
-                            json!({
-                                "at_ms": at,
-                                "kind": kind,
-                                "detail": serde_json::from_str::<Value>(&detail).unwrap_or(Value::Null),
-                            })
-                        })
-                        .collect(),
-                ))
-            }
-            _ => Err(RpcError::new(
-                codes::METHOD_NOT_FOUND,
-                format!("unknown method {method}"),
-            )),
         }
     }
 
@@ -269,39 +129,6 @@ impl Shared {
             }
         }
         req.id.map(|id| response(id, result))
-    }
-}
-
-mod erased {
-    pub trait Ser {
-        fn value(&self) -> serde_json::Value;
-    }
-    impl<T: serde::Serialize> Ser for T {
-        fn value(&self) -> serde_json::Value {
-            serde_json::to_value(self).expect("serializable")
-        }
-    }
-}
-
-/// A bundle given as `text` (YAML or JSON) or as a `bundle` object.
-fn bundle_text(params: &Value) -> Result<String, RpcError> {
-    if let Some(t) = params["text"].as_str() {
-        return Ok(t.to_owned());
-    }
-    match &params["bundle"] {
-        b @ Value::Object(_) => Ok(b.to_string()), // JSON is YAML
-        _ => Err(RpcError::new(
-            codes::INVALID_PARAMS,
-            "missing text or bundle",
-        )),
-    }
-}
-
-fn engine_err(e: EngineError) -> RpcError {
-    match e {
-        EngineError::Bundle(m) | EngineError::Bypass(m) => RpcError::new(codes::REFUSED, m),
-        EngineError::NotFound(m) => RpcError::new(codes::NOT_FOUND, m),
-        EngineError::Store(e) => RpcError::new(codes::INTERNAL, e.to_string()),
     }
 }
 

@@ -14,8 +14,9 @@ foreground app. Polling `UsageStatsManager` instead lets a blocked app run
 for up to about a second before the block appears.
 
 ## Decision
-- The core is embedded through UniFFI in a Kotlin app. A **foreground
-  service** hosts the core's loop.
+- The core is embedded through UniFFI in a Kotlin app. The accessibility
+  service hosts the core's loop; no separate foreground service
+  ([ADR 0033](0033-android-app.md)).
 - `ActivitySource` and `Enforcer` use an **AccessibilityService** that
   listens only to `TYPE_WINDOW_STATE_CHANGED`, with
   `canRetrieveWindowContent = false`: it learns the foreground package, never

@@ -59,3 +59,4 @@ Read in this order:
 | [0030](adr/0030-macos-and-firefox-mechanisms.md) | macOS helper and Firefox-family extension mechanisms (proposed) |
 | [0031](adr/0031-android-mechanism.md) | Android: AccessibilityService for the foreground app (proposed) |
 | [0032](adr/0032-control-center-and-local-history.md) | Control center window, rule history and screen time on the device |
+| [0033](adr/0033-android-app.md) | Android app: in-process core, accessibility service, Compose UI (proposed) |

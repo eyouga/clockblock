@@ -1,0 +1,80 @@
+package org.clockblock.android
+
+import android.Manifest
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+
+class ClockblockApp : Application() {
+    lateinit var host: CoreHost
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        AppCatalog.init(this)
+        host = CoreHost(this)
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_LIMITS, "Limits", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Budgets running low, limits reached, changes applied"
+            },
+        )
+        host.listen { e -> if (e.method == "notice") notify(this, e.params) }
+    }
+
+    companion object {
+        const val CHANNEL_LIMITS = "limits"
+
+        fun of(context: Context) = context.applicationContext as ClockblockApp
+
+        /** A notice from the core, as a notification. */
+        fun notify(context: Context, n: kotlinx.serialization.json.JsonElement) {
+            val (title, text) = when (n["kind"].str) {
+                "budget" -> {
+                    val name = n["name"].str ?: "Budget"
+                    val left = n["left_secs"].long
+                    when (levelOf(n["level"])) {
+                        is Level.Warn -> name to (left?.let { "${humanDuration(it)} left" } ?: "Getting close to the limit")
+                        is Level.Friction -> name to "Limit reached. A short pause, then one more minute."
+                        is Level.Block -> name to "Time is up. Resets in ${humanDuration(n["resets_in_secs"].long ?: 0)}."
+                        else -> return
+                    }
+                }
+                "change_applied" -> "A waiting change applied" to (n["summary"].str ?: "")
+                "bypass_ended" -> "Emergency bypass ended" to "Your rules apply again."
+                else -> return
+            }
+            post(context, title, text, (n["rule"].str ?: n["kind"].str ?: "x").hashCode())
+        }
+
+        fun post(context: Context, title: String, text: String, id: Int) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val open = PendingIntent.getActivity(
+                context, 0, Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_LIMITS)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(context).notify(id, notif)
+        }
+    }
+}
