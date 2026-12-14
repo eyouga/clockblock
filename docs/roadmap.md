@@ -21,6 +21,8 @@ owner's devices, then the server.
 - macOS helper (Swift menu-bar app): front app, AFK, hide/quit, block window
   ([ADR 0030](adr/0030-macos-and-firefox-mechanisms.md)).
 - Install command: LaunchAgents, native-messaging manifest.
+- Control center window: screen time, rules editor with review before
+  saving, change history ([ADR 0032](adr/0032-control-center-and-local-history.md)).
 - Dogfooding on the owner's Mac.
 
 ## M2 — Browser extension (Firefox family, Zen first)

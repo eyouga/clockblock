@@ -21,9 +21,10 @@ clockblockctl apply ~/clockblock.yaml
 clockblockctl status
 ```
 
-`clockblockctl` is installed in `~/Library/Application Support/clockblock/bin/`
-(add it to your `PATH`, or use the menu bar: *Edit rules…*, *Apply rules
-file*). Stricter changes apply at once; looser ones wait 24 h
+Everything is also in the **control center** window: click ◷ in the menu
+bar, then *Open Clockblock…* (or open Clockblock from Spotlight). It shows
+your screen time and edits rules, categories and settings in place.
+`clockblockctl` is in `~/Library/Application Support/clockblock/bin/`. Stricter changes apply at once; looser ones wait 24 h
 (`clockblockctl pending`, `clockblockctl cancel <id>`). The emergency bypass
 (`clockblockctl bypass`, the menu bar, or the block page) always works and is
 logged. Uninstall: `clockblockctl uninstall`.

@@ -58,3 +58,4 @@ Read in this order:
 | [0029](adr/0029-local-ipc-json-rpc.md) | Local IPC: JSON-RPC 2.0 over a Unix socket (proposed) |
 | [0030](adr/0030-macos-and-firefox-mechanisms.md) | macOS helper and Firefox-family extension mechanisms (proposed) |
 | [0031](adr/0031-android-mechanism.md) | Android: AccessibilityService for the foreground app (proposed) |
+| [0032](adr/0032-control-center-and-local-history.md) | Control center window, rule history and screen time on the device |

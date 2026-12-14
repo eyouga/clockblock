@@ -179,7 +179,11 @@ impl Shared {
                 let today = e.today();
                 let day = |k: &str, default: i32| params[k].as_i64().map_or(default, |d| d as i32);
                 let to = day("to", today);
-                let from = day("from", to).min(to).max(to - 366);
+                let from = match params["days"].as_i64() {
+                    Some(n) => to - (n.clamp(1, 367) as i32) + 1,
+                    None => day("from", to),
+                };
+                let from = from.min(to).max(to - 366);
                 to_value(&e.screen_time(from, to).map_err(engine_err)?)
             }
             "pending.list" => to_value(&self.engine().pending().map_err(engine_err)?),
@@ -492,6 +496,8 @@ mod tests {
 
         let st = rpc(&s, "screentime.get", json!({}));
         assert_eq!(st["days"].as_array().unwrap().len(), 1);
+        let week = rpc(&s, "screentime.get", json!({ "days": 7 }));
+        assert_eq!(week["days"].as_array().unwrap().len(), 7);
         assert_eq!(st["days"][0]["date"], "2026-12-14");
     }
 

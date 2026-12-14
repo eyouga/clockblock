@@ -37,6 +37,7 @@ func idleSeconds() -> Double {
 
 final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let client = DaemonClient(path: socketPath())
+    lazy var controlCenter = ControlCenterWindow(model: ControlCenter(client: client))
     var statusItem: NSStatusItem!
     var state = DesiredState()
     var status: [String: Any] = [:]
@@ -69,11 +70,22 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dn.addObserver(self, selector: #selector(screenWoke),
                        name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
 
-        client.onConnected = { [weak self] in self?.connected() }
-        client.onDisconnected = { [weak self] in self?.updateTitle() }
-        client.onNotification = { [weak self] method, params in self?.notification(method, params) }
+        installMainMenu()
+        client.onConnected = { [weak self] in
+            self?.connected()
+            if self?.controlCenter.isVisible == true { self?.controlCenter.model.refreshAll() }
+        }
+        client.onDisconnected = { [weak self] in
+            self?.updateTitle()
+            self?.controlCenter.model.connected = false
+        }
+        client.onNotification = { [weak self] method, params in
+            self?.notification(method, params)
+            if self?.controlCenter.isVisible == true { self?.controlCenter.model.daemonNotification(method) }
+        }
         client.start()
 
+        if CommandLine.arguments.contains("--open") { controlCenter.show() }
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             self?.report()
         }
@@ -84,6 +96,17 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.enforceFrontmost()
         }
     }
+
+    /// Opening the app again (Spotlight, Finder) shows the control center.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        controlCenter.show()
+        return false
+    }
+
+    @objc func openControlCenter() { controlCenter.show() }
+    @objc func openScreenTime() { controlCenter.show(.screenTime) }
+    @objc func openRules() { controlCenter.show(.rules) }
+    @objc func openChanges() { controlCenter.show(.changes) }
 
     // MARK: daemon
 
@@ -428,6 +451,10 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
             info("Start it: clockblockctl install")
             return
         }
+        let open = NSMenuItem(title: "Open Clockblock…", action: #selector(openControlCenter), keyEquivalent: "o")
+        open.target = self
+        menu.addItem(open)
+        menu.addItem(.separator())
         if state.defaultLevel != .allow { info("Focus mode on") }
         let budgets = status["budgets"] as? [[String: Any]] ?? []
         for b in budgets {
@@ -448,8 +475,8 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action("Emergency bypass…", #selector(bypassAll))
         }
         menu.addItem(.separator())
-        action("Edit rules…", #selector(editRules))
-        action("Apply rules file", #selector(applyRules))
+        action("Screen Time", #selector(openScreenTime))
+        action("Rules", #selector(openRules))
         let pending = status["pending"] as? [[String: Any]] ?? []
         if !pending.isEmpty {
             let sub = NSMenu()
@@ -461,11 +488,25 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 i.representedObject = p["id"] as? Int
                 sub.addItem(i)
             }
+            sub.addItem(.separator())
+            let all = NSMenuItem(title: "Show all changes…", action: #selector(openChanges), keyEquivalent: "")
+            all.target = self
+            sub.addItem(all)
             let item = NSMenuItem(title: "Waiting changes (\(pending.count))", action: nil, keyEquivalent: "")
             item.submenu = sub
             menu.addItem(item)
         }
-        action("Open logs", #selector(openLog))
+        menu.addItem(.separator())
+        let file = NSMenu()
+        for (t, sel) in [("Edit rules file…", #selector(editRules)), ("Apply rules file", #selector(applyRules)),
+                         ("Open logs", #selector(openLog))] {
+            let i = NSMenuItem(title: t, action: sel, keyEquivalent: "")
+            i.target = self
+            file.addItem(i)
+        }
+        let fileItem = NSMenuItem(title: "Advanced", action: nil, keyEquivalent: "")
+        fileItem.submenu = file
+        menu.addItem(fileItem)
     }
 }
 

@@ -60,13 +60,13 @@ come after Linux, macOS and Android.
 
 | Path | What |
 |---|---|
-| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0031) |
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0032) |
 | `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
 | `docs/open-questions.md` | Open decisions + small v0 items |
 | `model/` | Pure shared logic: clock, levels, permission evaluator, precedence, rule specs (tests incl. property tests) |
 | `core/` | Adapter traits, SQLite store, standalone engine, category presets |
 | `desktop/` | `clockblockd`, `clockblockctl`, `clockblock-nmh` (JSON-RPC IPC) |
-| `clients/macos/`, `clients/browser/` | Swift menu-bar helper; Zen/Firefox extension |
+| `clients/macos/`, `clients/browser/` | Swift menu-bar helper and control center window; Zen/Firefox extension |
 
 Status: design done, first code in `model/` and `core/`. Since 2026-12-14 the
 order is **local first** (ADR 0028): M1 standalone core + macOS helper, M2 Zen

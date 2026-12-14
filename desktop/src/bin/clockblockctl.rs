@@ -494,9 +494,26 @@ fn uid() -> Res<String> {
 fn launchctl(args: &[&str]) -> bool {
     Command::new("launchctl")
         .args(args)
+        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// Unloads the agent if loaded, waits until launchd has let it go, then
+/// loads it again. `bootout` returns before the old process is gone, and
+/// `bootstrap` fails (I/O error 5) until it is.
+fn restart_agent(domain: &str, label: &str, plist: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let service = format!("{domain}/{label}");
+    launchctl(&["bootout", &service]);
+    for attempt in 0..20 {
+        let loaded = launchctl(&["print", &service]);
+        if !loaded && launchctl(&["bootstrap", domain, plist]) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250 + 50 * attempt));
+    }
+    Err(format!("launchctl bootstrap {plist} failed (is {label} still stopping?)").into())
 }
 
 fn nmh_dirs() -> Vec<PathBuf> {
@@ -578,11 +595,8 @@ fn install(from: Option<PathBuf>, helper: Option<PathBuf>) -> Res<()> {
     for (label, program, log) in &services {
         let plist = agents.join(format!("{label}.plist"));
         std::fs::write(&plist, launch_agent(label, program, log))?;
-        launchctl(&["bootout", &format!("{domain}/{label}")]);
         let p = plist.to_string_lossy().into_owned();
-        if !launchctl(&["bootstrap", &domain, &p]) {
-            return Err(format!("launchctl bootstrap {p} failed").into());
-        }
+        restart_agent(&domain, label, &p)?;
         println!("started {label}");
     }
 

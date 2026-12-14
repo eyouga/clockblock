@@ -9,9 +9,12 @@ usable slice exists on macOS, standalone:
 - `model/`: rule specs (budget, schedule, focus, exception), local time and
   windows, escalation, change direction, bundles and settings.
 - `core/`: SQLite store, `Engine` (activity → usage, bundles as local change
-  requests, bypass, desired state, explain, audit), category presets.
+  requests, bypass, desired state, explain, audit), category presets,
+  change history, hourly screen time per app and site.
 - `desktop/`: `clockblockd`, `clockblockctl`, `clockblock-nmh`.
-- `clients/macos/`: Swift menu-bar helper (`build.sh`, no Xcode needed).
+- `clients/macos/`: Swift menu-bar helper with the control center window
+  (screen time, rules editor, change history; ADR 0032). `build.sh`, no
+  Xcode needed. `clockblock-helper --open` shows the window at launch.
 - `clients/browser/`: Zen/Firefox extension (`build.sh` → unsigned .xpi).
 - `scripts/install-macos.sh`: build and install for the current user.
 
@@ -21,9 +24,9 @@ Extension tests: `node --test clients/browser/logic.test.js`.
 
 ## Next
 
-1. Help the owner install and dogfood on the Mac (script + the two Zen steps
-   it prints); fix what comes up. Proposed ADRs 0029–0031 become Accepted
-   once used.
+1. The owner is dogfooding on the Mac (installed 2026-12-14, work on branch
+   `local-first`). Fix what comes up. Proposed ADRs 0029–0031 become
+   Accepted once used.
 2. M3 Android ([ADR 0031](docs/adr/0031-android-mechanism.md)): UniFFI
    bindings for `core`, Kotlin app with a foreground service, the
    AccessibilityService (window-state events only), block activity, built

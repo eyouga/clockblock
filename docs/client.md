@@ -42,6 +42,10 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.
 - Local rollups kept as long as the longest window plus one.
+- v0 standalone ([ADR 0032](adr/0032-control-center-and-local-history.md)):
+  no raw events yet. Hourly screen time per app, per site and in total, kept
+  400 days; budget counters per window; the history of every applied rule,
+  category and settings change (before and after), kept without limit.
 
 ## 4. Adapter interfaces
 
@@ -193,6 +197,10 @@ Each interface ships a fake implementation in `core/testing` for tests.
   than 5 s between ticks are not charged.
 - In standalone mode the core trusts the wall clock for windows (see
   [open-questions.md](open-questions.md)).
+- The helper's control center window shows screen time and edits rules,
+  categories and settings in place. It saves like `clockblockctl apply`,
+  after showing what applies now and what waits
+  ([ADR 0032](adr/0032-control-center-and-local-history.md)).
 - Per-session helper (user agent) for things that need the user session
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.

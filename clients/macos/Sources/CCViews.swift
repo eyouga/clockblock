@@ -1,0 +1,532 @@
+// Control center: window layout, saving, Today and Screen Time.
+
+import AppKit
+import Charts
+import SwiftUI
+
+struct RootView: View {
+    @EnvironmentObject var m: ControlCenter
+
+    var body: some View {
+        NavigationSplitView {
+            List(Pane.allCases, selection: $m.pane) { p in
+                Label(p.title, systemImage: p.icon)
+                    .badge(p == .changes ? m.pending.count : 0)
+                    .tag(p)
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
+        } detail: {
+            VStack(spacing: 0) {
+                if !m.connected {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text("clockblockd is not running, so nothing is tracked or enforced. Start it with `clockblockctl install`.")
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12))
+                }
+                pane.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if m.dirty { SaveBar() }
+            }
+        }
+        .sheet(item: $m.review) { ReviewSheet(report: $0) }
+        .sheet(isPresented: $m.showBypass) { BypassSheet() }
+        .alert("Not saved", isPresented: Binding(get: { m.errorMessage != nil },
+                                                 set: { if !$0 { m.errorMessage = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(m.errorMessage ?? "")
+        }
+        .frame(minWidth: 900, minHeight: 580)
+    }
+
+    @ViewBuilder private var pane: some View {
+        switch m.pane ?? .today {
+        case .today: TodayView()
+        case .screenTime: ScreenTimeView()
+        case .rules: RulesView()
+        case .categories: CategoriesView()
+        case .changes: ChangesView()
+        case .settings: SettingsView()
+        }
+    }
+}
+
+struct SaveBar: View {
+    @EnvironmentObject var m: ControlCenter
+
+    var body: some View {
+        HStack {
+            Image(systemName: "pencil.circle.fill").foregroundStyle(Color.accentColor)
+            Text("Unsaved changes")
+            Spacer()
+            Button("Discard") { m.discard() }
+            Button("Review and save…") { m.startReview() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut("s", modifiers: .command)
+        }
+        .padding(10)
+        .background(.bar)
+        .overlay(Divider(), alignment: .top)
+    }
+}
+
+struct ReviewSheet: View {
+    @EnvironmentObject var m: ControlCenter
+    let report: ReviewReport
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Review changes").font(.title2.bold())
+            if report.isEmpty {
+                Text("Nothing changes: this is already what you asked for.").foregroundStyle(.secondary)
+            }
+            if !report.applied.isEmpty {
+                group("Applies now", "checkmark.circle.fill", .green, report.applied.map(m.describeChange))
+            }
+            if !report.waiting.isEmpty {
+                group("Waits before applying", "hourglass", .orange, report.waiting.map {
+                    "\(m.describeChange($0)) — on \(dateText(ms: $0["effective_ms"].int ?? 0))"
+                })
+                Text("Looser changes wait, so a weak moment can't undo your rules. You can withdraw them in Changes until then.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !report.withdrawn.isEmpty {
+                group("Withdrawn", "arrow.uturn.backward.circle.fill", .blue, report.withdrawn)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { m.review = nil }.keyboardShortcut(.cancelAction)
+                Button(report.isEmpty ? "Close" : "Save") {
+                    if report.isEmpty { m.review = nil } else { m.save(report) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(m.saving)
+            }
+        }
+        .padding(22)
+        .frame(width: 520)
+    }
+
+    private func group(_ title: String, _ icon: String, _ color: Color, _ lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(title, systemImage: icon).foregroundStyle(color).font(.headline)
+            ForEach(lines, id: \.self) { Text("• " + $0).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+}
+
+// MARK: Today
+
+struct TodayView: View {
+    @EnvironmentObject var m: ControlCenter
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Today").font(.largeTitle.bold())
+                        Text(Date().formatted(date: .complete, time: .omitted)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(humanDuration(m.todayScreen["total_secs"].int ?? 0)).font(.title.bold())
+                        Text("screen time").foregroundStyle(.secondary)
+                    }
+                }
+
+                if m.status["default_level"].string != "allow" && !m.status["default_level"].isNull {
+                    callout("scope", .purple, "Focus mode is on: only what your focus rule allows works.")
+                }
+                bypassCard
+
+                card("Budgets", icon: "hourglass") {
+                    let budgets = m.status["budgets"].array
+                    if budgets.isEmpty {
+                        empty("No budgets yet.", action: "Add a budget") { m.addRule("budget") }
+                    }
+                    ForEach(Array(budgets.enumerated()), id: \.offset) { _, b in BudgetRow(budget: b) }
+                }
+
+                card("In effect now", icon: "bolt.shield") {
+                    let active = m.status["active"].array
+                    if active.isEmpty { Text("Nothing is limited right now.").foregroundStyle(.secondary) }
+                    ForEach(Array(active.enumerated()), id: \.offset) { _, a in
+                        HStack {
+                            Circle().fill(levelColor(a["level"])).frame(width: 8, height: 8)
+                            Text(a["name"].string ?? "")
+                            Spacer()
+                            Text(levelText(a["level"])).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                HStack(alignment: .top, spacing: 16) {
+                    card("Most used today", icon: "chart.bar") {
+                        let items = Array((m.todayScreen["apps"].array + m.todayScreen["domains"].array)
+                            .sorted { ($0["secs"].int ?? 0) > ($1["secs"].int ?? 0) }.prefix(6))
+                        if items.isEmpty { Text("Nothing recorded yet today.").foregroundStyle(.secondary) }
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, t in
+                            HStack {
+                                TargetView(target: targetRef(t["target"]))
+                                Spacer()
+                                Text(humanDuration(t["secs"].int ?? 0)).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Open Screen Time") { m.span = .day; m.endDay = nil; m.pane = .screenTime }
+                            .buttonStyle(.link)
+                    }
+                    card("Devices and browsers", icon: "desktopcomputer") {
+                        let sources = m.status["sources"].array
+                        if sources.isEmpty { Text("No activity source connected.").foregroundStyle(.secondary) }
+                        ForEach(Array(sources.enumerated()), id: \.offset) { _, s in
+                            HStack {
+                                Circle().fill(s["alive"].bool == true ? Color.green : Color.secondary)
+                                    .frame(width: 8, height: 8)
+                                Text(sourceName(s))
+                                Spacer()
+                                Text(s["alive"].bool == true ? (s["state"].string ?? "") : "gone")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if !sources.contains(where: { $0["kind"].string == "browser" }) {
+                            Text("The browser extension is not connected: websites are not tracked or limited.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if !m.pending.isEmpty {
+                    callout("hourglass", .orange,
+                            "\(m.pending.count) looser change\(m.pending.count == 1 ? " is" : "s are") waiting.",
+                            action: "Show") { m.pane = .changes }
+                }
+            }
+            .padding(24)
+        }
+    }
+
+    private var bypassCard: some View {
+        Group {
+            if !m.status["bypass"].isNull {
+                let b = m.status["bypass"]
+                callout("exclamationmark.shield.fill", .red,
+                        "Emergency bypass: \(humanDuration(b["left_secs"].int ?? 0)) left. “\(b["reason"].string ?? "")”",
+                        action: "End now") { m.endBypass() }
+            } else {
+                HStack {
+                    Spacer()
+                    Button { m.showBypass = true } label: {
+                        Label("Emergency bypass…", systemImage: "exclamationmark.shield")
+                    }
+                }
+            }
+        }
+    }
+
+    private func sourceName(_ s: JSON) -> String {
+        let name = s["source"].string ?? "?"
+        let pretty = ["macos": "This Mac", "zen": "Zen", "firefox": "Firefox"][name] ?? name.capitalized
+        if s["kind"].string == "browser", let t = s["targets"].array.first?["host"].string {
+            return "\(pretty) extension — \(t)"
+        }
+        if let t = s["targets"].array.first?["platform_id"].string {
+            return "\(pretty) — \(AppCatalog.shared.name(t))"
+        }
+        return pretty
+    }
+}
+
+/// `{kind: app, platform_id}` (core Target) → `{app: id}` (rule target).
+func targetRef(_ t: JSON) -> JSON {
+    if let id = t["platform_id"].string { return ["app": .string(id)] }
+    if let h = t["host"].string { return ["domain": .string(h)] }
+    return .null
+}
+
+struct BudgetRow: View {
+    @EnvironmentObject var m: ControlCenter
+    let budget: JSON
+
+    var body: some View {
+        let used = budget["used_secs"].int ?? 0, limit = max(1, budget["limit_secs"].int ?? 1)
+        let level = budget["level"]
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                if budget["counting"].bool == true {
+                    Image(systemName: "record.circle").foregroundStyle(.red).help("Counting now")
+                }
+                Button(budget["name"].string ?? "") {
+                    m.selectedRule = budget["rule"].string
+                    m.pane = .rules
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("\(humanDuration(used)) of \(humanDuration(limit))").monospacedDigit()
+                if level.string != "allow" {
+                    Text(levelText(level)).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(levelColor(level).opacity(0.2)))
+                }
+            }
+            ShareBar(fraction: Double(used) / Double(limit),
+                     color: used >= limit ? .red : (Double(used) >= 0.8 * Double(limit) ? .orange : .accentColor))
+            Text("Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+func card<Content: View>(_ title: String, icon: String, @ViewBuilder _ content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+        Label(title, systemImage: icon).font(.headline)
+        content()
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.15)))
+}
+
+func callout(_ icon: String, _ color: Color, _ text: String,
+             action: String? = nil, _ perform: (() -> Void)? = nil) -> some View {
+    HStack {
+        Image(systemName: icon).foregroundStyle(color)
+        Text(text).fixedSize(horizontal: false, vertical: true)
+        Spacer()
+        if let a = action, let p = perform { Button(a, action: p) }
+    }
+    .padding(12)
+    .background(RoundedRectangle(cornerRadius: 10).fill(color.opacity(0.1)))
+}
+
+func empty(_ text: String, action: String, _ perform: @escaping () -> Void) -> some View {
+    HStack {
+        Text(text).foregroundStyle(.secondary)
+        Button(action, action: perform).buttonStyle(.link)
+    }
+}
+
+struct BypassSheet: View {
+    @EnvironmentObject var m: ControlCenter
+    @State private var reason = ""
+    @State private var minutes = 15
+    @State private var error: String?
+
+    var body: some View {
+        let bypass = m.desired["settings"]["bypass"]
+        let minLen = bypass["min_reason_len"].int ?? 10
+        let maxMin = max(5, (parseDuration(bypass["max_duration"].string ?? "1h") ?? 3600) / 60)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Emergency bypass").font(.title2.bold())
+            Text("Lifts every block for a while. It is logged with your reason.")
+                .foregroundStyle(.secondary)
+            TextField("Why do you need it?", text: $reason, axis: .vertical)
+                .lineLimit(3...5)
+                .textFieldStyle(.roundedBorder)
+            if reason.count < minLen {
+                Text("At least \(minLen) characters.").font(.caption).foregroundStyle(.secondary)
+            }
+            Stepper("For \(minutes) min", value: $minutes, in: 5...maxMin, step: 5)
+            if let e = error { Text(e).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { m.showBypass = false }.keyboardShortcut(.cancelAction)
+                Button("Start bypass") {
+                    m.startBypass(reason: reason, minutes: minutes) { err in
+                        if let err = err { error = err } else { m.showBypass = false }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(reason.count < minLen)
+            }
+        }
+        .padding(22)
+        .frame(width: 420)
+        .onAppear {
+            minutes = max(5, (parseDuration(bypass["default_duration"].string ?? "15m") ?? 900) / 60)
+        }
+    }
+}
+
+// MARK: Screen Time
+
+struct ScreenTimeView: View {
+    @EnvironmentObject var m: ControlCenter
+
+    var body: some View {
+        let s = m.screen
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header(s)
+                chart(s)
+                    .frame(height: 200)
+                categories(s)
+                HStack(alignment: .top, spacing: 16) {
+                    card("Apps", icon: "app.badge") { targets(s["apps"].array) }
+                    card("Websites", icon: "globe") {
+                        targets(s["domains"].array)
+                        if s["domains"].array.isEmpty {
+                            Text("Websites are tracked by the browser extension.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(24)
+        }
+    }
+
+    private func header(_ s: JSON) -> some View {
+        let total = s["total_secs"].int ?? 0
+        let days = max(1, s["days"].array.count)
+        let atToday = m.endDay == nil || m.endDay == m.today
+        return HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rangeTitle(s)).font(.largeTitle.bold())
+                Text(days > 1 ? "\(humanDuration(total)) in all, \(humanDuration(total / days)) a day on average"
+                              : "\(humanDuration(total)) of screen time")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("", selection: $m.span) {
+                ForEach(Span.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 220)
+            Button { shift(-1) } label: { Image(systemName: "chevron.left") }
+            Button { shift(1) } label: { Image(systemName: "chevron.right") }.disabled(atToday)
+            Button("Today") { m.endDay = nil }.disabled(atToday)
+        }
+    }
+
+    private func shift(_ dir: Int) {
+        guard let today = m.today else { return }
+        let end = (m.endDay ?? today) + dir * m.span.days
+        m.endDay = end >= today ? nil : end
+    }
+
+    private func rangeTitle(_ s: JSON) -> String {
+        let days = s["days"].array
+        guard let first = days.first?["date"].string, let last = days.last?["date"].string else { return "Screen Time" }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        let fmt = { (d: String) in f.date(from: d)?.formatted(.dateTime.weekday(.wide).day().month(.wide)) ?? d }
+        if days.count == 1 {
+            if s["to_day"].int == s["today"].int { return "Today" }
+            if let t = s["today"].int, s["to_day"].int == t - 1 { return "Yesterday" }
+            return fmt(last)
+        }
+        let short = { (d: String) in f.date(from: d)?.formatted(.dateTime.day().month(.abbreviated)) ?? d }
+        return "\(short(first)) – \(short(last))"
+    }
+
+    struct Bar: Identifiable {
+        let id: Int
+        let label: String
+        let minutes: Double
+    }
+
+    private func chart(_ s: JSON) -> some View {
+        let bars: [Bar]
+        if s["days"].array.count <= 1 {
+            let hours = s["hours"].array.compactMap { $0.int }
+            let start = s["day_start_hour"].int ?? 0
+            bars = (0..<24).map { i in
+                let h = (start + i) % 24
+                return Bar(id: i, label: String(format: "%02d", h),
+                           minutes: hours.indices.contains(h) ? Double(hours[h]) / 60 : 0)
+            }
+        } else {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd"
+            let many = s["days"].array.count > 10
+            bars = s["days"].array.enumerated().map { i, d in
+                let date = f.date(from: d["date"].string ?? "")
+                let label = date.map { many ? $0.formatted(.dateTime.day()) : $0.formatted(.dateTime.weekday(.abbreviated)) } ?? "?"
+                return Bar(id: i, label: "\(label)\u{200B}\(i)", minutes: Double(d["secs"].int ?? 0) / 60)
+            }
+        }
+        let hourly = s["days"].array.count <= 1
+        return Chart(bars) { b in
+            BarMark(x: .value("When", b.label), y: .value(hourly ? "Minutes" : "Hours", hourly ? b.minutes : b.minutes / 60))
+                .foregroundStyle(Color.accentColor.gradient)
+                .cornerRadius(3)
+        }
+        .chartXAxis {
+            AxisMarks { v in
+                AxisValueLabel {
+                    if let l = v.as(String.self) { Text(l.components(separatedBy: "\u{200B}").first ?? l) }
+                }
+            }
+        }
+        .chartYAxisLabel(hourly ? "min" : "h")
+    }
+
+    private func categories(_ s: JSON) -> some View {
+        let cats = s["categories"].array
+        return Group {
+            if !cats.isEmpty {
+                card("Categories", icon: "square.grid.2x2") {
+                    let top = cats.first?["secs"].int ?? 1
+                    ForEach(Array(cats.enumerated()), id: \.offset) { _, c in
+                        let id = c["id"].string ?? ""
+                        HStack {
+                            Text(c["name"].string.flatMap { $0.isEmpty ? nil : $0 } ?? m.categoryName(id))
+                                .frame(width: 160, alignment: .leading)
+                            ShareBar(fraction: Double(c["secs"].int ?? 0) / Double(max(1, top)))
+                            Text(humanDuration(c["secs"].int ?? 0)).monospacedDigit().frame(width: 90, alignment: .trailing)
+                        }
+                        .contextMenu { limitMenu(["category": .string(id)]) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func targets(_ items: [JSON]) -> some View {
+        let top = items.first?["secs"].int ?? 1
+        return ForEach(Array(items.prefix(25).enumerated()), id: \.offset) { _, t in
+            let ref = targetRef(t["target"])
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    TargetView(target: ref).lineLimit(1)
+                    Spacer()
+                    Text(humanDuration(t["secs"].int ?? 0)).monospacedDigit().foregroundStyle(.secondary)
+                    Menu {
+                        limitMenu(ref)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+                ShareBar(fraction: Double(t["secs"].int ?? 0) / Double(max(1, top)), color: .secondary.opacity(0.6))
+                if !t["categories"].array.isEmpty {
+                    Text(t["categories"].array.compactMap { $0.string }.map(m.categoryName).joined(separator: ", "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .contextMenu { limitMenu(ref) }
+        }
+    }
+
+    @ViewBuilder private func limitMenu(_ target: JSON) -> some View {
+        Button("Set a daily budget…") { m.addRule("budget", target: target) }
+        Button("Block on a schedule…") { m.addRule("schedule", target: target) }
+        if target["category"].isNull {
+            Menu("Add to category") {
+                ForEach(m.categoryIds, id: \.self) { id in
+                    Button(m.categoryName(id)) {
+                        m.add(target, toCategory: id)
+                        m.selectedCategory = id
+                        m.pane = .categories
+                    }
+                }
+            }
+        }
+    }
+}

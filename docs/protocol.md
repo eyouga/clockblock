@@ -121,10 +121,14 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 |---|---|
 | `ipc.hello` | `{min, max, client}` → `{version, daemon}` |
 | `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed}` |
-| `state.get`, `state.subscribe` | → `DesiredState`; subscribers then get `state.changed` and `notice` notifications |
+| `state.get`, `state.subscribe` | → `DesiredState`; subscribers then get `state.changed`, `notice` and `rules.changed` notifications |
 | `status` | → budgets, rules in effect, pending changes, bypass, sources |
 | `explain` | `{target}` → level, rules behind it, every applicable rule |
-| `bundle.apply`, `bundle.export` | `{text}` → applied / pending / withdrawn; `{text}` |
+| `bundle.apply`, `bundle.preview` | `{text}` (YAML or JSON) or `{bundle}` (object) → applied / pending / withdrawn; preview is a dry run |
+| `bundle.get`, `bundle.export` | → `{current, desired}` (desired = current + waiting changes); → `{text}` (YAML) |
+| `history.list` | `{limit, kind?, id?}` → applied changes with definitions before and after |
+| `presets.list` | → built-in category presets and their matchers |
+| `screentime.get` | `{days}` or `{from, to}` (day numbers, default today) → totals per day and hour, apps, sites, categories |
 | `pending.list`, `pending.cancel` | `{id}` |
 | `bypass.start`, `bypass.end` | `{reason, duration?, targets?}` → bypass info |
 | `audit.list` | `{limit}` → latest entries |
