@@ -12,8 +12,11 @@ async function render() {
   const { state, connected, status } = await browser.runtime.sendMessage({ type: "status" });
   $("conn").textContent = connected ? "Connected to clockblockd" : "clockblockd is not reachable (last rules still apply)";
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-  const host = tab && Clockblock.hostOf(tab.url || "");
-  if (host) $("site").textContent = `${host}: ${Clockblock.decide(state, host).kind}`;
+  const site = tab && Clockblock.siteOf(tab.url || "");
+  if (site) {
+    const section = Clockblock.sectionOf(state, site);
+    $("site").textContent = `${section}: ${Clockblock.decide(state, site).kind}`;
+  }
   if (!status) return;
   for (const b of status.budgets || []) {
     const dot = b.counting ? "● " : "";

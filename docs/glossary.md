@@ -31,7 +31,9 @@
 | **Managed user** | `managed` account (typically a child) whose oversight is set by guardians |
 | **Matcher** | Platform-specific pattern mapping concrete apps/domains/titles to a category |
 | **Offline allowance** | How much budget a disconnected device may spend |
-| **Preset** | Community-maintained category list shipped with clockblock |
+| **Preset** | Former name of a category template (`preset:` in bundles reads as a copy) |
+| **Section** | A path of a site that rules can tell apart (`instagram.com/direct`) |
+| **Template** | Community-maintained category list shipped with clockblock, copied into an editable category |
 | **Rollup** | Precomputed counter (user, device, category, period) |
 | **Rule window** | Time span a budget resets over (day, week, month, custom, trimester…) |
 | **Owner** | Scope that owns a rule: instance, circle, or a user's personal scope |

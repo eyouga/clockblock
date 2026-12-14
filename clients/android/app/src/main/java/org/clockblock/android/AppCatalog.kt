@@ -27,8 +27,9 @@ object AppCatalog {
         try {
             pm.getApplicationLabel(pm.getApplicationInfo(id, 0)).toString()
         } catch (_: PackageManager.NameNotFoundException) {
-            // "com.zhiliaoapp.musically" → "Musically"
-            id.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            // Not installed (an app from a premade category, another phone's):
+            // its id is clearer than a guess ("com.instagram.android", not "Android").
+            id
         }
     }
 

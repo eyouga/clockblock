@@ -256,9 +256,12 @@ that rules talk about. Each category has **matchers** per platform:
 `app_id` (Android, macOS bundle id), `exe`/`desktop_file` (desktop),
 `domain` (subdomains included), `title_regex`, `url_regex`. Matchers on
 titles and URLs only work if that data is collected at all. The project
-ships versioned community **presets** (`clockblock/social@3`); users fork
-them to customise, and can import blocklists (hosts files, plain domain
-lists, AdGuard/uBlock domain rules).
+ships versioned community **templates** (`clockblock/social@3`,
+`clockblock/instagram@1`); picking one copies it into a category the user
+edits freely. Categories can include other categories and leave things out,
+and a site can name a path (`instagram.com/direct`), so "Instagram, except
+messages" is one category. Users can import blocklists (hosts files, plain
+domain lists, AdGuard/uBlock domain rules).
 
 ### 3.2 Rule types
 

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings, settings_change};
-use clockblock_model::category::{Category, CategoryId};
+use clockblock_model::category::{self, Categories, Category, CategoryId};
 use clockblock_model::change::{CategoryUse, Direction, category_change, rule_change};
 use clockblock_model::duration_text;
 use clockblock_model::ids::LineageId;
@@ -21,9 +21,10 @@ use clockblock_model::localtime::{LocalDateTime, Window, iso_date};
 use clockblock_model::rules::{
     EvalContext, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, Ruleset,
 };
+use clockblock_model::target::{normalize_site, site_specificity, split_site};
 use clockblock_model::time::{Clock, MonotonicNanos, Timestamp, UnixMillis};
 
-use crate::ports::{ActiveBypass, ActivityState, DesiredState, Entry, Target};
+use crate::ports::{ActiveBypass, ActivityState, DesiredState, Entry, Target, most_specific};
 use crate::presets;
 use crate::store::{BypassRow, HistoryRow, ItemKind, PendingRow, Store};
 
@@ -426,6 +427,7 @@ impl Engine {
             },
             budget_levels: HashMap::new(),
         };
+        e.convert_presets(now.wall.0)?;
         e.reload()?;
         let today = e.local(now).day;
         for (l, d, u) in e.store.usage(today - 8)? {
@@ -463,7 +465,7 @@ impl Engine {
                     .audit(now, "unreadable_category", &serde_json::json!({ "id": id }))?;
                 continue;
             };
-            let e = presets::expand(&c).unwrap_or_else(|_| c.clone());
+            let e = presets::to_copy(&c).unwrap_or_else(|_| c.clone());
             expanded.insert(c.id.clone(), e);
             self.categories_raw.insert(c.id.clone(), c);
         }
@@ -487,6 +489,49 @@ impl Engine {
             rules,
         };
         Ok(())
+    }
+
+    /// Stored categories that still name a preset become the copies they
+    /// stand for (ADR 0035). Neutral: what they match is unchanged, so this
+    /// is a conversion, not a change.
+    fn convert_presets(&mut self, now_ms: i64) -> Result<()> {
+        for (id, def) in self.store.categories()? {
+            let Ok(c) = serde_json::from_str::<Category>(&def) else {
+                continue;
+            };
+            if c.preset.is_none() {
+                continue;
+            }
+            let Ok(copy) = presets::to_copy(&c) else {
+                continue;
+            };
+            self.store.put_category(&id, &json(&copy))?;
+            self.store.audit(
+                now_ms,
+                "category_converted",
+                &serde_json::json!({ "id": id, "template": copy.template }),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `instagram.com/direct/t/1` → the longest section that covers it
+    /// (`instagram.com/direct`), else the host: the core keeps which named
+    /// section was open, never the page (ADR 0035). Sources already send
+    /// sections; this holds if one does not.
+    fn section_of(&self, site: &str) -> String {
+        let site = normalize_site(site);
+        let (host, path) = split_site(&site);
+        if path.is_none() {
+            return site;
+        }
+        self.state
+            .sections
+            .iter()
+            .filter(|s| category::domain_matches(s, &site))
+            .filter_map(|s| split_site(s).1)
+            .max_by_key(|p| p.len())
+            .map_or_else(|| host.to_owned(), |p| format!("{host}{p}"))
     }
 
     fn alive(&self, s: &SourceState, now: MonotonicNanos) -> bool {
@@ -593,7 +638,7 @@ impl Engine {
             .targets
             .into_iter()
             .map(|t| match t {
-                Target::Domain { host } => Target::domain(&host),
+                Target::Domain { host } => Target::domain(&self.section_of(&host)),
                 app => app,
             })
             .collect();
@@ -720,7 +765,7 @@ impl Engine {
             for (id, c) in &self.ruleset.categories {
                 let sum: u64 = list
                     .iter()
-                    .filter(|(t, _)| c.matches(t))
+                    .filter(|(t, _)| category::matches(&self.ruleset.categories, &c.id, t))
                     .map(|(_, ms)| ms)
                     .sum();
                 if sum > 0 {
@@ -733,7 +778,7 @@ impl Engine {
             self.ruleset
                 .categories
                 .iter()
-                .filter(|(_, c)| c.matches(t))
+                .filter(|(id, _)| category::matches(&self.ruleset.categories, id, t))
                 .map(|(id, _)| id.0.clone())
                 .collect()
         };
@@ -857,17 +902,29 @@ impl Engine {
             .as_ref()
             .filter(|t| t.until.mono > now.mono)
             .map(|t| (t.targets.clone(), t.level.clone()));
-        let (default, entries) = self.with_ctx(now, |rs, ctx| {
+        let (default, entries, sections) = self.with_ctx(now, |rs, ctx| {
             let default = rs.default_level(ctx);
             let mut candidates = rs.named_targets();
             candidates.extend(exempt.iter().map(|a| Target::app(a.as_str())));
             if let Some((targets, _)) = &test {
                 candidates.extend(targets.iter().cloned());
             }
-            let mut seen = BTreeSet::new();
-            let entries: Vec<Entry> = candidates
+            // Every site with a path that a category or rule names.
+            let sections: Vec<String> = rs
+                .categories
+                .values()
+                .flat_map(|c| c.matchers.iter().chain(&c.excludes))
+                .map(|m| m.to_target())
+                .chain(candidates.iter().cloned())
+                .filter_map(|t| match t {
+                    Target::Domain { host } if host.contains('/') => Some(host),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>()
                 .into_iter()
-                .filter(|t| seen.insert(t.clone()))
+                .collect();
+            let mut evaluated: Vec<Entry> = candidates
+                .into_iter()
                 .map(|t| {
                     let mut level = rs.evaluate(&t, ctx).decision.level;
                     // A test only ever adds strictness.
@@ -878,13 +935,33 @@ impl Engine {
                     }
                     Entry { target: t, level }
                 })
-                .filter(|e| e.level != default)
                 .collect();
-            (default, entries)
+            // Keep an entry only if enforcers would get another level
+            // without it: from the most specific less specific entry, or the
+            // default (`music.youtube.com` allowed under a blocked
+            // `youtube.com` needs its entry even though it is the default).
+            evaluated.sort_by_key(|e| match &e.target {
+                Target::Domain { host } => site_specificity(host),
+                Target::App { .. } => (0, 0),
+            });
+            let mut entries: Vec<Entry> = Vec::new();
+            for e in evaluated {
+                let implied = match &e.target {
+                    Target::Domain { host } => most_specific(&entries, host)
+                        .map_or_else(|| default.clone(), |o| o.level.clone()),
+                    Target::App { .. } => default.clone(),
+                };
+                if e.level != implied {
+                    entries.push(e);
+                }
+            }
+            entries.sort_by(|a, b| a.target.cmp(&b.target));
+            (default, entries, sections)
         });
         let bypass = self.active_bypass(now);
         let same = self.state.default == default
             && self.state.entries == entries
+            && self.state.sections == sections
             && self
                 .state
                 .bypass
@@ -899,6 +976,7 @@ impl Engine {
             version: self.state.version + 1,
             default,
             entries,
+            sections,
             bypass,
         };
         self.store
@@ -1060,18 +1138,14 @@ impl Engine {
     fn apply_bundle_with(&mut self, text: &str, dry_run: bool) -> Result<ApplyReport> {
         let bundle = Self::parse_bundle(text)?;
         let now = self.clock.now();
-        let mut expanded_new = BTreeMap::new();
+        // `preset:` reads as the copy it stands for (ADR 0035).
+        let mut new_cats = Categories::new();
         for c in &bundle.categories {
-            expanded_new.insert(
+            new_cats.insert(
                 c.id.clone(),
-                presets::expand(c).map_err(EngineError::Bundle)?,
+                presets::to_copy(c).map_err(EngineError::Bundle)?,
             );
         }
-        let new_raw: BTreeMap<CategoryId, Category> = bundle
-            .categories
-            .iter()
-            .map(|c| (c.id.clone(), c.clone()))
-            .collect();
         let cur_rules: BTreeMap<String, RuleDef> = self
             .ruleset
             .rules
@@ -1109,17 +1183,23 @@ impl Engine {
             }
         }
 
+        let old_cats = &self.ruleset.categories;
         let cat_ids: BTreeSet<&CategoryId> =
-            self.categories_raw.keys().chain(new_raw.keys()).collect();
+            self.categories_raw.keys().chain(new_cats.keys()).collect();
         for id in cat_ids {
-            let (old, new) = (self.categories_raw.get(id), new_raw.get(id));
+            let (old, new) = (self.categories_raw.get(id), new_cats.get(id));
             if old == new {
                 unchanged.push((ItemKind::Category, id.0.clone()));
                 continue;
             }
-            let used = CategoryUse::of(id, all_defs.iter().copied());
-            let direction =
-                category_change(self.ruleset.categories.get(id), expanded_new.get(id), used);
+            // A change reaches every category that includes this one.
+            let used = std::iter::once(id.clone())
+                .chain(category::ancestors(old_cats, id))
+                .chain(category::ancestors(&new_cats, id))
+                .fold(CategoryUse::default(), |u, c| {
+                    u.or(CategoryUse::of(&c, all_defs.iter().copied()))
+                });
+            let direction = category_change(old_cats.get(id), new, used);
             let summary = match (old, new) {
                 (None, _) => format!("add category {}", id.0),
                 (_, None) => format!("remove category {}", id.0),

@@ -4,7 +4,7 @@
 
 import Foundation
 
-enum JSON: Equatable {
+enum JSON: Hashable {
     case null
     case bool(Bool)
     /// Kept as NSNumber so integers go back as integers (serde refuses

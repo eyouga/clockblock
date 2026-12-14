@@ -19,9 +19,7 @@ struct CategoriesView: View {
                             Image(systemName: "square.grid.2x2").foregroundStyle(Color.accentColor)
                             VStack(alignment: .leading) {
                                 Text(m.categoryName(id))
-                                let c = m.category(id)
-                                let n = m.presetMatchers(c["preset"].string).count + c["matchers"].array.count
-                                Text("\(n) app\(n == 1 ? "" : "s") and sites").font(.caption).foregroundStyle(.secondary)
+                                Text(categoryCaption(m, id)).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             if m.pending(kind: "category", id: id) != nil {
@@ -56,32 +54,76 @@ struct CategoriesView: View {
     }
 }
 
+/// "3 apps and sites, includes Instagram".
+func categoryCaption(_ m: ControlCenter, _ id: String) -> String {
+    let c = m.category(id)
+    let n = c["matchers"].array.count
+    var parts = ["\(n) app\(n == 1 ? "" : "s") and sites"]
+    let inc = c["includes"].array.compactMap { $0.string }.map { m.categoryName($0) }
+    if !inc.isEmpty { parts.append("includes \(inc.formatted(.list(type: .and)))") }
+    return parts.joined(separator: ", ")
+}
+
+/// A menu of templates grouped by topic and service.
+struct TemplateMenuItems: View {
+    @EnvironmentObject var m: ControlCenter
+    let pick: (JSON) -> Void
+
+    var body: some View {
+        let groups = m.templateGroups
+        Section("Topics") {
+            ForEach(groups.first { $0.name == "Topics" }?.templates ?? [], id: \.self) { t in
+                Button(t["name"].string ?? "?") { pick(t) }
+            }
+        }
+        Section("Apps and sites") {
+            ForEach(groups.filter { $0.name != "Topics" }, id: \.name) { group in
+                if group.templates.count == 1, let t = group.templates.first {
+                    Button(t["name"].string ?? "?") { pick(t) }
+                } else {
+                    Menu(group.name) {
+                        ForEach(group.templates, id: \.self) { t in
+                            Button(t["name"].string ?? "?") { pick(t) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct NewCategorySheet: View {
     @EnvironmentObject var m: ControlCenter
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var preset = ""
+    @State private var template: JSON?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("New category").font(.title2.bold())
-            Picker("Start from", selection: $preset) {
-                Text("Nothing (pick apps and sites yourself)").tag("")
-                ForEach(m.presets.compactMap { $0["preset"].string }, id: \.self) { p in
-                    Text(m.presets.first { $0["preset"].string == p }?["name"].string ?? p).tag(p)
+            LabeledContent("Start from") {
+                Menu(template?["name"].string ?? "Nothing (pick apps and sites yourself)") {
+                    Button("Nothing (pick apps and sites yourself)") { choose(nil) }
+                    Divider()
+                    TemplateMenuItems { choose($0) }
                 }
+                .fixedSize()
             }
-            .onChange(of: preset) { _, p in
-                if name.isEmpty || m.presets.contains(where: { $0["name"].string == name }) {
-                    name = m.presets.first { $0["preset"].string == p }?["name"].string ?? ""
+            if let t = template {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let d = t["description"].string { Text(d) }
+                    Text("Copies \(m.templateSummary(t)). You can change anything afterwards.")
+                        .foregroundStyle(.secondary)
                 }
+                .font(.callout)
             }
             TextField("Name", text: $name)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Create") {
-                    m.addCategory(name: name, preset: preset.isEmpty ? nil : preset)
+                    m.addCategory(name: name.trimmingCharacters(in: .whitespaces),
+                                  template: template?["preset"].string)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -89,19 +131,32 @@ struct NewCategorySheet: View {
             }
         }
         .padding(22)
-        .frame(width: 420)
+        .frame(width: 460)
     }
+
+    private func choose(_ t: JSON?) {
+        if name.isEmpty || m.presets.contains(where: { $0["name"].string == name }) {
+            name = t?["name"].string ?? ""
+        }
+        template = t
+    }
+}
+
+/// An app or site was added to a category that a service template also
+/// covers: offer the rest of it.
+struct MergeOffer: Identifiable {
+    let id = UUID()
+    let template: JSON
 }
 
 struct CategoryEditor: View {
     @EnvironmentObject var m: ControlCenter
     let id: String
     @Binding var category: JSON
-    @State private var pickingApp = false
-    @State private var addingSite = false
+    @State private var picking: String?
+    @State private var offer: MergeOffer?
 
     var body: some View {
-        let presetMatchers = m.presetMatchers(category["preset"].string)
         let users = m.rulesUsing(category: id)
         Form {
             if let p = m.pending(kind: "category", id: id) {
@@ -116,62 +171,54 @@ struct CategoryEditor: View {
             }
             Section {
                 TextField("Name", text: $category.text("name"), prompt: Text(m.categoryName(id)))
-                Picker("Built-in list", selection: Binding<String>(
-                    get: { category["preset"].string ?? "" },
-                    set: { category["preset"] = $0.isEmpty ? .null : .string($0) })) {
-                    Text("None").tag("")
-                    ForEach(m.presets.compactMap { $0["preset"].string }, id: \.self) { p in
-                        Text(m.presets.first { $0["preset"].string == p }?["name"].string ?? p).tag(p)
-                    }
-                }
                 LabeledContent("Id") { Text(id).foregroundStyle(.secondary).textSelection(.enabled) }
-            }
-            Section {
-                if category["matchers"].array.isEmpty {
-                    Text(presetMatchers.isEmpty ? "Empty: add apps and websites." : "Nothing added to the built-in list.")
-                        .foregroundStyle(.secondary)
+                if let t = m.template(category["template"].string) {
+                    LabeledContent("Copied from") { Text(t["name"].string ?? "?").foregroundStyle(.secondary) }
                 }
-                ForEach(Array(category["matchers"].array.enumerated()), id: \.offset) { i, matcher in
+            }
+            matcherSection("matchers", header: "Apps and websites",
+                           empty: "Empty: add apps and websites, or include other categories.",
+                           footer: "A website covers its subdomains: youtube.com includes m.youtube.com. With a path, only that part of the site: instagram.com/direct is Instagram's messages.")
+            Section {
+                let includes = category["includes"].array.compactMap { $0.string }
+                if includes.isEmpty { Text("None.").foregroundStyle(.secondary) }
+                ForEach(includes, id: \.self) { cid in
                     HStack {
-                        MatcherView(matcher: matcher)
+                        Label(m.categoryName(cid), systemImage: "square.grid.2x2")
+                        Text(categoryCaption(m, cid)).font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button {
-                            var list = category["matchers"].array
-                            list.remove(at: i)
-                            category["matchers"] = .array(list)
-                        } label: { Image(systemName: "minus.circle.fill").foregroundStyle(.secondary) }
-                        .buttonStyle(.borderless)
+                        removeButton {
+                            category["includes"] = .array(category["includes"].array.filter { $0.string != cid })
+                        }
                     }
                 }
-                HStack(spacing: 14) {
-                    Button { pickingApp = true } label: { Label("App…", systemImage: "plus") }
-                        .popover(isPresented: $pickingApp) {
-                            AppPicker { app in
-                                add(["kind": "app_id", "pattern": .string(app)])
-                                pickingApp = false
-                            }
+                let options = m.includable(by: id)
+                Menu {
+                    ForEach(options, id: \.self) { cid in
+                        Button(m.categoryName(cid)) {
+                            category["includes"] = .array(category["includes"].array + [.string(cid)])
                         }
-                    Button { addingSite = true } label: { Label("Website…", systemImage: "plus") }
-                        .popover(isPresented: $addingSite) {
-                            WebsiteField { host in
-                                add(["kind": "domain", "pattern": .string(host)])
-                                addingSite = false
-                            }
-                        }
-                }
+                    }
+                    if options.isEmpty { Text("No other category") }
+                } label: { Label("Include a category", systemImage: "plus") }
+                .fixedSize()
                 .buttonStyle(.borderless)
             } header: {
-                Text(presetMatchers.isEmpty ? "Apps and websites" : "Your additions")
+                Text("Includes")
             } footer: {
-                Text("A website covers its subdomains: youtube.com includes m.youtube.com.")
-                    .foregroundStyle(.secondary)
+                Text("Everything in these categories is in this one too.").foregroundStyle(.secondary)
             }
-            if !presetMatchers.isEmpty {
-                Section("From the built-in list (\(presetMatchers.count))") {
-                    ForEach(Array(presetMatchers.enumerated()), id: \.offset) { _, matcher in
-                        MatcherView(matcher: matcher).foregroundStyle(.secondary)
-                    }
-                }
+            matcherSection("excludes", header: "Except",
+                           empty: "Nothing left out.",
+                           footer: "Left out even when an app, a website or an included category covers it. Parts of websites are told apart in the browser; Android apps count as a whole.")
+            Section {
+                Menu {
+                    TemplateMenuItems { t in m.merge(template: t, into: id) }
+                } label: { Label("Add apps and sites from a premade category", systemImage: "square.and.arrow.down") }
+                .fixedSize()
+                .buttonStyle(.borderless)
+            } footer: {
+                Text("Premade categories are copied: nothing here changes when they do.").foregroundStyle(.secondary)
             }
             Section("Used by") {
                 if users.isEmpty { Text("No rule uses this category.").foregroundStyle(.secondary) }
@@ -185,19 +232,90 @@ struct CategoryEditor: View {
                     .buttonStyle(.link)
             }
             Section {
+                let includers = m.categoryIds.filter { m.category($0)["includes"].array.contains(.string(id)) }
                 Button("Delete category", role: .destructive) { m.deleteCategory(id) }
-                    .disabled(!users.isEmpty)
+                    .disabled(!users.isEmpty || !includers.isEmpty)
                 if !users.isEmpty {
                     Text("Remove it from the rules above first.").font(.caption).foregroundStyle(.secondary)
+                } else if !includers.isEmpty {
+                    Text("Included by \(includers.map { m.categoryName($0) }.formatted(.list(type: .and))): remove it there first.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            offer.map { "\($0.template["name"].string ?? "This service") has more" } ?? "",
+            isPresented: Binding(get: { offer != nil }, set: { if !$0 { offer = nil } }),
+            titleVisibility: .visible, presenting: offer
+        ) { o in
+            Button("Add all of \(o.template["name"].string ?? "it")") { m.merge(template: o.template, into: id) }
+            Button("Just this one", role: .cancel) {}
+        } message: { o in
+            Text("\(o.template["name"].string ?? "It") also uses \(m.templateSummary(o.template, except: m.category(id)["matchers"].array)). Add them too?")
+        }
     }
 
-    private func add(_ matcher: JSON) {
-        if !category["matchers"].array.contains(matcher) {
-            category["matchers"] = .array(category["matchers"].array + [matcher])
+    /// Matchers or excludes, with add buttons.
+    @ViewBuilder
+    private func matcherSection(_ key: String, header: String, empty: String, footer: String) -> some View {
+        Section {
+            if category[key].array.isEmpty { Text(empty).foregroundStyle(.secondary) }
+            ForEach(Array(category[key].array.enumerated()), id: \.offset) { i, matcher in
+                HStack {
+                    MatcherView(matcher: matcher)
+                    Spacer()
+                    removeButton {
+                        var list = category[key].array
+                        list.remove(at: i)
+                        category[key] = .array(list)
+                    }
+                }
+            }
+            HStack(spacing: 14) {
+                Button { picking = "\(key).app" } label: { Label("App…", systemImage: "plus") }
+                    .popover(isPresented: Binding(get: { picking == "\(key).app" }, set: { if !$0 { picking = nil } })) {
+                        AppPicker { app in
+                            picking = nil
+                            add(["kind": "app_id", "pattern": .string(app)], to: key, target: ["app": .string(app)])
+                        }
+                    }
+                Button { picking = "\(key).site" } label: { Label("Website…", systemImage: "plus") }
+                    .popover(isPresented: Binding(get: { picking == "\(key).site" }, set: { if !$0 { picking = nil } })) {
+                        WebsiteField { site in
+                            picking = nil
+                            add(["kind": "domain", "pattern": .string(site)], to: key, target: ["domain": .string(site)])
+                        }
+                    }
+            }
+            .buttonStyle(.borderless)
+        } header: {
+            Text(header)
+        } footer: {
+            Text(footer).foregroundStyle(.secondary)
+        }
+    }
+
+    private func removeButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: "minus.circle.fill").foregroundStyle(.secondary) }
+            .buttonStyle(.borderless)
+            .help("Remove")
+    }
+
+    /// Adds a matcher; for an added app or site (not an exception), offers
+    /// the rest of a service that contains it.
+    private func add(_ matcher: JSON, to key: String, target: JSON) {
+        if !category[key].array.contains(matcher) {
+            category[key] = .array(category[key].array + [matcher])
+        }
+        guard key == "matchers" else { return }
+        m.suggest(target) { list in
+            let have = Set(m.category(id)["matchers"].array)
+            // The whole service, not a section, and only if it adds something.
+            if let t = list.first(where: { $0["excludes"].array.isEmpty }),
+               t["matchers"].array.contains(where: { !have.contains($0) }) {
+                offer = MergeOffer(template: t)
+            }
         }
     }
 }
@@ -206,7 +324,11 @@ struct MatcherView: View {
     let matcher: JSON
     var body: some View {
         let p = matcher["pattern"].string ?? ""
-        if matcher["kind"].string == "app_id" { AppLabel(id: p) } else { Label(p, systemImage: "globe") }
+        if matcher["kind"].string == "app_id" {
+            AppLabel(id: p)
+        } else {
+            Label(p, systemImage: p.contains("/") ? "rectangle.split.3x1" : "globe")
+        }
     }
 }
 

@@ -349,27 +349,104 @@ final class ControlCenter: ObservableObject {
     func categoryName(_ id: String) -> String {
         let c = category(id)
         if let n = c["name"].string, !n.isEmpty { return n }
-        if let p = c["preset"].string, let preset = presets.first(where: { $0["preset"].string == p }) {
-            return preset["name"].string ?? id
+        if let t = template(c["template"].string ?? c["preset"].string) { return t["name"].string ?? id }
+        return id
+    }
+
+    // MARK: draft: templates and includes (ADR 0035)
+
+    func template(_ id: String?) -> JSON? {
+        guard let id = id else { return nil }
+        return presets.first { $0["preset"].string == id }
+    }
+
+    /// Templates for menus, grouped: topics first, then each service.
+    var templateGroups: [(name: String, templates: [JSON])] {
+        var order: [String] = []
+        var by: [String: [JSON]] = [:]
+        for p in presets {
+            let g = p["group"].string ?? "Topics"
+            if by[g] == nil { order.append(g) }
+            by[g, default: []].append(p)
         }
-        return id
+        return order.map { ($0, by[$0] ?? []) }
     }
 
-    func presetMatchers(_ preset: String?) -> [JSON] {
-        guard let p = preset else { return [] }
-        return presets.first { $0["preset"].string == p }?["matchers"].array ?? []
-    }
-
+    /// A new category, copied from a template if one is given.
     @discardableResult
-    func addCategory(name: String, preset: String?) -> String {
-        let id = uniqueId(slug(name.isEmpty ? "category" : name), taken: Set(categoryIds))
-        var c: JSON = ["id": .string(id), "matchers": []]
+    func addCategory(name: String, template id: String?, open: Bool = true) -> String {
+        let cid = uniqueId(slug(name.isEmpty ? "category" : name), taken: Set(categoryIds))
+        var c: JSON = ["id": .string(cid), "matchers": []]
         if !name.isEmpty { c["name"] = .string(name) }
-        if let p = preset { c["preset"] = .string(p) }
+        if let t = template(id) {
+            c["template"] = t["preset"]
+            c["matchers"] = t["matchers"]
+            if !t["excludes"].array.isEmpty { c["excludes"] = t["excludes"] }
+        }
         draft["categories"] = .array(draft["categories"].array + [c])
-        selectedCategory = id
-        pane = .categories
-        return id
+        if open {
+            selectedCategory = cid
+            pane = .categories
+        }
+        return cid
+    }
+
+    /// The draft category copied from this template, if there is one.
+    func category(fromTemplate id: String) -> String? {
+        draft["categories"].array.first { $0["template"].string == id }?["id"].string
+    }
+
+    /// Adds a template's matchers and excludes to a category, skipping what
+    /// it already has.
+    func merge(template t: JSON, into id: String) {
+        let b = categoryBinding(id)
+        var c = b.wrappedValue
+        for key in ["matchers", "excludes"] {
+            var list = c[key].array
+            for m in t[key].array where !list.contains(m) { list.append(m) }
+            if !list.isEmpty { c[key] = .array(list) }
+        }
+        if c["template"].isNull && c["matchers"].array.count == t["matchers"].array.count {
+            c["template"] = t["preset"]
+        }
+        b.wrappedValue = c
+    }
+
+    /// `id` and every category it includes, directly or not.
+    func closure(_ id: String) -> Set<String> {
+        var seen: Set<String> = []
+        var todo = [id]
+        while let i = todo.popLast() {
+            guard seen.insert(i).inserted else { continue }
+            todo += category(i)["includes"].array.compactMap { $0.string }
+        }
+        return seen
+    }
+
+    /// Categories `id` can include: not itself, nor one that already
+    /// contains it (that would loop).
+    func includable(by id: String) -> [String] {
+        let have = Set(category(id)["includes"].array.compactMap { $0.string })
+        return categoryIds.filter { $0 != id && !have.contains($0) && !closure($0).contains(id) }
+    }
+
+    /// Asks the core which service templates contain a target (`{app}` or
+    /// `{domain}`); calls back with none when it can't answer.
+    func suggest(_ target: JSON, _ done: @escaping ([JSON]) -> Void) {
+        client.call("presets.suggest", ["targets": [target.any]]) { r in
+            if case .success(let v) = r { done(JSON(v).array) } else { done([]) }
+        }
+    }
+
+    /// "Instagram Lite, instagram.com and 2 more": what a template has
+    /// besides `except` (matchers).
+    func templateSummary(_ t: JSON, except: [JSON] = []) -> String {
+        let names = t["matchers"].array.filter { !except.contains($0) }.map { m -> String in
+            let p = m["pattern"].string ?? ""
+            return m["kind"].string == "app_id" ? AppCatalog.shared.name(p) : p
+        }
+        if names.count <= 3 { return names.formatted(.list(type: .and)) }
+        return names.prefix(2).joined(separator: ", ") + " and \(names.count - 2) more"
     }
 
     func deleteCategory(_ id: String) {

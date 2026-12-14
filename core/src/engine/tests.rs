@@ -450,8 +450,9 @@ fn export_round_trips() {
     let exported = t.engine.export_bundle();
     let r = t.engine.apply_bundle(&exported).unwrap();
     assert!(r.applied.is_empty() && r.pending.is_empty(), "{r:?}");
-    assert!(exported.contains("clockblock/social@1"));
-    assert!(!exported.contains("instagram.com"), "presets stay folded");
+    assert!(exported.contains("template: clockblock/social@1"));
+    assert!(!exported.contains("preset:"));
+    assert!(exported.contains("instagram.com"), "templates are copied");
     assert!(!exported.contains('!'), "no YAML tags: {exported}");
 }
 
@@ -617,5 +618,178 @@ fn desired_bundle_keeps_waiting_changes() {
                 ..p.clone()
             })
             .collect::<Vec<_>>()
+    );
+}
+
+const NESTED: &str = r#"
+format: clockblock.bundle/v1
+categories:
+  - id: instagram
+    matchers:
+      - { kind: domain, pattern: instagram.com }
+      - { kind: app_id, pattern: com.instagram.android }
+  - id: feed
+    includes: [ instagram ]
+    excludes:
+      - { kind: domain, pattern: instagram.com/direct }
+  - id: messages
+    matchers:
+      - { kind: domain, pattern: instagram.com/direct }
+  - id: social
+    includes: [ feed ]
+    matchers:
+      - { kind: domain, pattern: x.com }
+rules:
+  - id: social-daily
+    type: budget
+    spec:
+      targets: [ { category: social } ]
+      limit: 10m
+      levels: strict
+"#;
+
+#[test]
+fn included_categories_count_and_their_changes_have_directions() {
+    let mut t = T::with(NESTED);
+    let app = Target::app("com.instagram.android");
+    t.spend(4 * MIN, SourceKind::App, std::slice::from_ref(&app));
+    assert_eq!(t.engine.status().budgets[0].used_secs, 4 * 60);
+    // Messages are left out of the feed, so they do not count.
+    let dm = Target::domain("www.instagram.com/direct/t/123");
+    t.spend(3 * MIN, SourceKind::Browser, &[dm]);
+    assert!(t.engine.status().budgets[0].used_secs < 5 * 60);
+    t.spend(7 * MIN, SourceKind::Browser, &[Target::domain("x.com")]);
+    assert_eq!(t.level(&app), Level::Block);
+    assert_eq!(
+        t.level(&Target::domain("www.instagram.com/reels/1")),
+        Level::Block
+    );
+    assert_eq!(
+        t.level(&Target::domain("www.instagram.com/direct/t/1")),
+        Level::Allow
+    );
+    assert_eq!(
+        t.engine.explain(&Target::domain("instagram.com")).level,
+        Level::Block
+    );
+
+    // Removing from an included category shrinks the budgeted one: a loosen.
+    let fewer = NESTED.replace(
+        "      - { kind: app_id, pattern: com.instagram.android }\n",
+        "",
+    );
+    let r = t.engine.apply_bundle(&fewer).unwrap();
+    assert!(r.applied.is_empty() && r.pending.len() == 1, "{r:?}");
+    assert_eq!(t.level(&app), Level::Block);
+    // Growing it applies at once.
+    let more = NESTED.replace(
+        "      - { kind: domain, pattern: instagram.com }\n",
+        "      - { kind: domain, pattern: instagram.com }\n      - { kind: domain, pattern: threads.net }\n",
+    );
+    let r = t.engine.apply_bundle(&more).unwrap();
+    assert_eq!(r.applied.len(), 1, "{r:?}");
+    assert_eq!(t.level(&Target::domain("threads.net")), Level::Block);
+    // Leaving more out of the feed loosens too.
+    let excluded = more.replace(
+        "    excludes:\n",
+        "    excludes:\n      - { kind: domain, pattern: instagram.com/reels }\n",
+    );
+    let r = t.engine.apply_bundle(&excluded).unwrap();
+    // (Applying `more` replaced the waiting removal of the app.)
+    assert!(r.applied.is_empty(), "{r:?}");
+    assert_eq!(r.pending.len(), 1, "{r:?}");
+    assert_eq!(r.pending[0].item, "category feed");
+
+    let looped = NESTED.replace("includes: [ instagram ]", "includes: [ instagram, social ]");
+    assert!(
+        matches!(t.engine.apply_bundle(&looped), Err(EngineError::Bundle(e)) if e.contains("feed → social → feed")),
+    );
+}
+
+#[test]
+fn sections_are_told_apart_and_reported_without_the_page() {
+    let mut t = T::with(NESTED);
+    let state = t.engine.desired_state();
+    assert_eq!(state.sections, ["instagram.com/direct"]);
+    // The section needs no entry while nothing limits the site.
+    assert!(state.entries.is_empty(), "{:?}", state.entries);
+    t.spend(
+        2 * MIN,
+        SourceKind::Browser,
+        &[Target::domain("https://www.instagram.com/direct/t/123?x=1")],
+    );
+    t.spend(
+        MIN,
+        SourceKind::Browser,
+        &[Target::domain("www.instagram.com/reels/abc")],
+    );
+    let today = t.engine.today();
+    let st = t.engine.screen_time(today, today).unwrap();
+    let sites: Vec<(&Target, u64)> = st.domains.iter().map(|d| (&d.target, d.secs)).collect();
+    assert_eq!(
+        sites,
+        [
+            (&Target::domain("www.instagram.com/direct"), 120),
+            (&Target::domain("www.instagram.com"), 60)
+        ]
+    );
+    assert_eq!(st.domains[1].categories, ["feed", "instagram", "social"]);
+    assert_eq!(st.domains[0].categories, ["instagram", "messages"]);
+}
+
+#[test]
+fn an_allowed_subdomain_keeps_its_entry() {
+    let mut t = T::with(
+        r#"
+format: clockblock.bundle/v1
+rules:
+  - id: no-video
+    type: schedule
+    spec:
+      targets: [ { domain: youtube.com } ]
+      when: [ { start: "00:00", end: "00:00" } ]
+  - id: music
+    type: exception
+    spec:
+      targets: [ { domain: music.youtube.com }, { domain: youtube.com/feed/subscriptions } ]
+"#,
+    );
+    // Exceptions loosen: they wait a day.
+    t.clock.advance(Duration::from_secs(25 * 3600));
+    t.engine.tick().unwrap();
+    assert_eq!(t.level(&Target::domain("www.youtube.com")), Level::Block);
+    assert_eq!(t.level(&Target::domain("music.youtube.com")), Level::Allow);
+    assert_eq!(
+        t.level(&Target::domain("youtube.com/feed/subscriptions/x")),
+        Level::Allow
+    );
+    assert_eq!(
+        t.level(&Target::domain("youtube.com/feed/trending")),
+        Level::Block
+    );
+}
+
+#[test]
+fn stored_presets_become_copies_on_open() {
+    let clock = Arc::new(FakeClock::new(UnixMillis(START)));
+    let store = Store::in_memory().unwrap();
+    store
+        .put_category("social", r#"{"id":"social","preset":"clockblock/social@1","matchers":[{"kind":"domain","pattern":"lobste.rs"}]}"#)
+        .unwrap();
+    let e = open(store, &clock);
+    let social = &e.bundle_value()["categories"][0];
+    assert_eq!(social["template"], "clockblock/social@1");
+    assert!(social.get("preset").is_none());
+    assert_eq!(social["name"], "Social");
+    let n = social["matchers"].as_array().unwrap().len();
+    assert_eq!(
+        n,
+        presets::get("clockblock/social@1").unwrap().matchers.len() + 1
+    );
+    assert!(
+        e.audit_log(10)
+            .unwrap()
+            .iter()
+            .any(|(_, kind, _)| kind == "category_converted")
     );
 }

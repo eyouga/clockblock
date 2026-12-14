@@ -274,9 +274,23 @@ fun TargetsEditor(m: ControlCenter, title: String, targets: JB, footer: String? 
     var pickingApp by remember { mutableStateOf(false) }
     var addingSite by remember { mutableStateOf(false) }
     var pickingCategory by remember { mutableStateOf(false) }
+    var offer by remember { mutableStateOf<Pair<JsonElement, List<JsonElement>>?>(null) }
+    val scope = rememberCoroutineScope()
     val list = targets.value.arr
     fun add(t: JsonElement) {
-        if (t !in list) targets.set(JsonArray(list + t))
+        val cur = targets.value.arr
+        if (t !in cur) targets.set(JsonArray(cur + t))
+    }
+
+    /** Adds an app or site, unless premade categories contain it: then asks. */
+    fun addSuggesting(t: JsonElement) {
+        scope.launch {
+            val named = targets.value.arr.mapNotNull { it["category"].str }.toSet()
+            val fresh = m.suggest(t).filter { tpl ->
+                m.categoryFromTemplate(tpl["preset"].str ?: "")?.let { it !in named } ?: true
+            }
+            if (fresh.isEmpty()) add(t) else offer = t to fresh
+        }
     }
     SectionCard(title, footer = footer) {
         if (list.isEmpty()) Secondary("Nothing yet: add a category, an app or a website.")
@@ -305,15 +319,51 @@ fun TargetsEditor(m: ControlCenter, title: String, targets: JB, footer: String? 
     }
     if (pickingApp) {
         AppPickerDialog({ pickingApp = false }) {
-            add(jobj("app" to it))
             pickingApp = false
+            addSuggesting(jobj("app" to it))
         }
     }
     if (addingSite) {
         WebsiteDialog({ addingSite = false }) {
-            add(jobj("domain" to it))
             addingSite = false
+            addSuggesting(jobj("domain" to it))
         }
+    }
+    offer?.let { (target, templates) ->
+        val first = templates[0]
+        val matcher = target["app"].str?.let { jobj("kind" to "app_id", "pattern" to it) }
+            ?: jobj("kind" to "domain", "pattern" to target["domain"].str)
+        AlertDialog(
+            onDismissRequest = { offer = null },
+            title = { Text("${first["name"].str} is a premade category") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "${first["name"].str} also covers ${m.templateSummary(first, listOf(matcher))}. " +
+                            "One category covers the app and the site everywhere.",
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    templates.take(3).forEach { tpl ->
+                        val pid = tpl["preset"].str ?: ""
+                        val existing = m.categoryFromTemplate(pid)
+                        TextButton({
+                            val cid = existing ?: m.addCategory(tpl["name"].str ?: "", pid, open = false)
+                            add(jobj("category" to cid))
+                            offer = null
+                        }) {
+                            Text(if (existing != null) "Use your “${m.categoryName(existing)}” category" else "Use “${tpl["name"].str}”")
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton({
+                    add(target)
+                    offer = null
+                }) { Text("Just ${m.targetLabel(target)}") }
+            },
+        )
     }
 }
 
@@ -357,7 +407,8 @@ fun AppPickerDialog(onDismiss: () -> Unit, pick: (String) -> Unit) {
 @Composable
 fun WebsiteDialog(onDismiss: () -> Unit, add: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
-    val host = normalizeSite(text)
+    val site = normalizeSite(text)
+    val host = site.substringBefore('/')
     val ok = host.contains('.')
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -365,21 +416,21 @@ fun WebsiteDialog(onDismiss: () -> Unit, add: (String) -> Unit) {
         text = {
             Column {
                 OutlinedTextField(
-                    text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("youtube.com") }, singleLine = true,
+                    text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("youtube.com or instagram.com/direct") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (ok) add(host) }),
+                    keyboardActions = KeyboardActions(onDone = { if (ok) add(site) }),
                 )
                 Spacer(Modifier.size(8.dp))
                 Secondary(
-                    if (ok) {
-                        "Covers $host and its subdomains. Websites are limited by the desktop browser extension; on Android they are not enforced yet."
-                    } else {
-                        "Type a site, like youtube.com."
+                    when {
+                        !ok -> "Type a site, like youtube.com, or a part of one, like youtube.com/shorts."
+                        site == host -> "Covers $host and its subdomains. Websites are limited by the desktop browser extension; on Android they are not enforced yet."
+                        else -> "Covers ${site.removePrefix(host)} and below, on $host and its subdomains. The desktop browser extension tells parts of sites apart."
                     },
                 )
             }
         },
-        confirmButton = { TextButton({ add(host) }, enabled = ok) { Text("Add") } },
+        confirmButton = { TextButton({ add(site) }, enabled = ok) { Text("Add") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
 }

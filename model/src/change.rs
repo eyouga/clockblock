@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::category::{Category, Matcher};
+use crate::category::Category;
 use crate::duration_text;
 use crate::level::Level;
 use crate::localtime::covers;
@@ -185,29 +185,60 @@ impl CategoryUse {
     }
 }
 
-/// Direction of replacing a category's matchers. Adding matchers tightens
-/// what restricts and loosens what relaxes; removing does the opposite.
+impl CategoryUse {
+    /// Uses of either.
+    pub fn or(self, other: CategoryUse) -> CategoryUse {
+        CategoryUse {
+            restricts: self.restricts || other.restricts,
+            relaxes: self.relaxes || other.relaxes,
+        }
+    }
+}
+
+/// Direction of replacing a category's definition
+/// ([ADR 0035](../../docs/adr/0035-category-includes-templates-site-sections.md)).
+/// What it matches **grows** with added matchers or includes and removed
+/// excludes, and **shrinks** with the reverse. Growing tightens what
+/// restricts and loosens what relaxes; shrinking does the opposite. `used`
+/// must cover the category and every category that includes it.
 pub fn category_change(
     old: Option<&Category>,
     new: Option<&Category>,
     used: CategoryUse,
 ) -> Direction {
-    let set = |c: Option<&Category>| -> BTreeSet<Matcher> {
-        c.map(|c| c.matchers.iter().cloned().collect())
+    fn set<T: Ord + Clone>(c: Option<&Category>, f: impl Fn(&Category) -> &[T]) -> BTreeSet<T> {
+        c.map(|c| f(c).iter().cloned().collect())
             .unwrap_or_default()
+    }
+    fn differ<T: Ord>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
+        a.difference(b).next().is_some()
+    }
+    // A category that does not exist matches nothing: creating one can only
+    // grow, deleting one can only shrink, whatever its excludes.
+    let some = |c: &Category| !c.matchers.is_empty() || !c.includes.is_empty();
+    let (grows, shrinks) = match (old, new) {
+        (None, None) => (false, false),
+        (None, Some(n)) => (some(n), false),
+        (Some(o), None) => (false, some(o)),
+        (Some(_), Some(_)) => {
+            let (om, nm) = (set(old, |c| &c.matchers), set(new, |c| &c.matchers));
+            let (oi, ni) = (set(old, |c| &c.includes), set(new, |c| &c.includes));
+            let (ox, nx) = (set(old, |c| &c.excludes), set(new, |c| &c.excludes));
+            (
+                differ(&nm, &om) || differ(&ni, &oi) || differ(&ox, &nx),
+                differ(&om, &nm) || differ(&oi, &ni) || differ(&nx, &ox),
+            )
+        }
     };
-    let (o, n) = (set(old), set(new));
-    let added = n.difference(&o).next().is_some();
-    let removed = o.difference(&n).next().is_some();
     let mut d = Direction::Neutral;
-    if added {
+    if grows {
         d = d.and(if used.relaxes {
             Direction::Loosen
         } else {
             Direction::Tighten
         });
     }
-    if removed {
+    if shrinks {
         d = d.and(if used.restricts {
             Direction::Loosen
         } else {
@@ -220,7 +251,7 @@ pub fn category_change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::category::CategoryId;
+    use crate::category::{CategoryId, Matcher};
     use crate::level::FrictionKind;
     use crate::localtime::{TimeRange, Window};
     use crate::rules::{
@@ -415,14 +446,13 @@ mod tests {
         let id = CategoryId::new("social");
         let cat = |ds: &[&str]| Category {
             id: id.clone(),
-            name: String::new(),
-            preset: None,
             matchers: ds
                 .iter()
                 .map(|d| Matcher::Domain {
                     pattern: (*d).into(),
                 })
                 .collect(),
+            ..Category::default()
         };
         let (one, two) = (cat(&["x.com"]), cat(&["x.com", "bsky.app"]));
         let restricts = CategoryUse {
@@ -477,6 +507,57 @@ mod tests {
             },
         ];
         assert_eq!(CategoryUse::of(&id, &rules), restricts);
+        assert_eq!(restricts.or(relaxes), both);
+    }
+
+    #[test]
+    fn includes_and_excludes_have_directions() {
+        let restricts = CategoryUse {
+            restricts: true,
+            relaxes: false,
+        };
+        let base = Category {
+            id: CategoryId::new("feed"),
+            includes: vec![CategoryId::new("instagram")],
+            ..Category::default()
+        };
+        let more = Category {
+            includes: vec![CategoryId::new("instagram"), CategoryId::new("x")],
+            ..base.clone()
+        };
+        let excluding = Category {
+            excludes: vec![Matcher::Domain {
+                pattern: "instagram.com/direct".into(),
+            }],
+            ..base.clone()
+        };
+        let renamed = Category {
+            name: "Feed".into(),
+            template: Some("clockblock/instagram@1".into()),
+            ..base.clone()
+        };
+        let t = |a: &Category, b: &Category| category_change(Some(a), Some(b), restricts);
+        assert_eq!(t(&base, &more), Direction::Tighten);
+        assert_eq!(t(&more, &base), Direction::Loosen);
+        assert_eq!(t(&base, &excluding), Direction::Loosen);
+        assert_eq!(t(&excluding, &base), Direction::Tighten);
+        assert_eq!(t(&base, &renamed), Direction::Neutral);
+        // Growing and shrinking at once is a loosen.
+        let mixed = Category {
+            excludes: excluding.excludes.clone(),
+            ..more.clone()
+        };
+        assert_eq!(t(&base, &mixed), Direction::Loosen);
+        assert_eq!(t(&excluding, &more), Direction::Tighten);
+        // Creating a category with excludes only grows what it matches.
+        assert_eq!(
+            category_change(None, Some(&excluding), restricts),
+            Direction::Tighten
+        );
+        assert_eq!(
+            category_change(Some(&excluding), None, restricts),
+            Direction::Loosen
+        );
     }
 
     #[test]

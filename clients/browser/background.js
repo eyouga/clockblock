@@ -1,8 +1,12 @@
 // clockblock browser extension (ADR 0030): activity source (active tab's
-// domain) and domain enforcer. Talks to clockblockd through the native
+// site) and site enforcer. Talks to clockblockd through the native
 // messaging host `org.clockblock.nmh`. Decides nothing: levels come from
 // the daemon's desired state. The last state is kept, so rules still apply
 // while the daemon restarts.
+//
+// Sites can have sections (instagram.com/direct, ADR 0035). The full URL is
+// only used here, to pick the level; the daemon only ever hears the host plus
+// the section the rules name (Clockblock.sectionOf), never the page.
 "use strict";
 
 const NMH = "org.clockblock.nmh";
@@ -18,7 +22,7 @@ let sourceName = "browser";
 let idleState = "active";
 let focusedWindow = null;
 let lastStatus = null;
-// Hosts whose friction was passed / warning shown, for this state version.
+// Sections whose friction was passed / warning shown, for this state version.
 let passed = new Set();
 let warned = new Set();
 
@@ -95,20 +99,28 @@ async function enforceAllTabs() {
   for (const tab of tabs) enforceTab(tab.id, tab.url);
 }
 
-function blockUrl(url, host, d) {
-  const q = new URLSearchParams({ url, host, mode: d.kind, secs: String(d.seconds) });
+/** `host` on the block page is the section: what it explains and bypasses. */
+function blockUrl(url, section, d) {
+  const q = new URLSearchParams({ url, host: section, mode: d.kind, secs: String(d.seconds) });
   return `${BLOCK_PAGE}?${q}`;
 }
 
-function enforceTab(tabId, url) {
-  const host = Clockblock.hostOf(url || "");
-  if (!host) return;
-  const d = Clockblock.decide(state, host);
-  if (d.kind === "block" || (d.kind === "friction" && !passed.has(host))) {
-    browser.tabs.update(tabId, { url: blockUrl(url, host, d) }).catch(() => {});
-  } else if (d.kind === "warn") {
-    warn(host);
+/** The block page to show for a URL now, or null (warnings are shown here). */
+function verdict(url) {
+  const site = Clockblock.siteOf(url || "");
+  if (!site) return null;
+  const section = Clockblock.sectionOf(state, site);
+  const d = Clockblock.decide(state, site);
+  if (d.kind === "block" || (d.kind === "friction" && !passed.has(section))) {
+    return blockUrl(url, section, d);
   }
+  if (d.kind === "warn") warn(section);
+  return null;
+}
+
+function enforceTab(tabId, url) {
+  const to = verdict(url);
+  if (to) browser.tabs.update(tabId, { url: to }).catch(() => {});
 }
 
 function warn(host) {
@@ -122,18 +134,14 @@ function warn(host) {
   });
 }
 
-// Catch navigations before the page loads.
+// Catch navigations before the page loads. In-page navigations (sites that
+// change the address without loading, like Instagram going to /direct) come
+// through tabs.onUpdated below.
 browser.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (details.tabId < 0) return {};
-    const host = Clockblock.hostOf(details.url);
-    if (!host) return {};
-    const d = Clockblock.decide(state, host);
-    if (d.kind === "block" || (d.kind === "friction" && !passed.has(host))) {
-      return { redirectUrl: blockUrl(details.url, host, d) };
-    }
-    if (d.kind === "warn") warn(host);
-    return {};
+    const to = verdict(details.url);
+    return to ? { redirectUrl: to } : {};
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame"] },
   ["blocking"]
@@ -146,14 +154,14 @@ async function activeTargets() {
   let st = "active";
   if (focusedWindow !== null && idleState === "active") {
     const [tab] = await browser.tabs.query({ active: true, windowId: focusedWindow });
-    const host = tab && Clockblock.hostOf(tab.url || "");
-    if (host) targets.push({ kind: "domain", host });
+    const section = tab && Clockblock.sectionOf(state, Clockblock.siteOf(tab.url || ""));
+    if (section) targets.push({ kind: "domain", host: section });
   } else {
     // Unfocused or idle: only what is playing sound still counts.
     const audible = await browser.tabs.query({ audible: true });
     for (const t of audible) {
-      const host = Clockblock.hostOf(t.url || "");
-      if (host) targets.push({ kind: "domain", host });
+      const section = Clockblock.sectionOf(state, Clockblock.siteOf(t.url || ""));
+      if (section) targets.push({ kind: "domain", host: section });
     }
     st = targets.length ? "background_media" : idleState === "active" ? "active" : "afk";
   }

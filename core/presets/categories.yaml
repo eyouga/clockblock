@@ -1,13 +1,18 @@
-# Built-in category presets (docs/rules.md §1).
+# Built-in category templates (docs/rules.md §1, ADR 0035).
 #
-# A published version never changes: fix or extend a list by adding a new
-# version (`@2`) below the old one. Bundles pin the version they use, so an
-# update never changes anyone's rules silently.
+# Picking a template copies its matchers (and excludes) into an ordinary
+# category the user edits freely; the category records `template:` only as
+# provenance. A published version never changes: fix or extend a list by
+# adding a new version (`@2`) below the old one, so a client can tell what a
+# newer version adds.
 #
-# Matchers: `domain` (covers subdomains) and `app_id` (macOS bundle id or
-# Android package).
+# `group`: `Topics`, or the service a template belongs to. The first template
+# of a service group is the whole service; the others are sections of it.
+# Matchers: `domain` (covers subdomains; may carry a path, which covers that
+# path and below) and `app_id` (macOS bundle id or Android package).
 
 - preset: clockblock/social@1
+  group: Topics
   name: Social
   matchers:
     - { kind: domain, pattern: facebook.com }
@@ -46,6 +51,7 @@
     - { kind: app_id, pattern: org.joinmastodon.android }
 
 - preset: clockblock/video@1
+  group: Topics
   name: Video
   matchers:
     - { kind: domain, pattern: youtube.com }
@@ -73,6 +79,7 @@
     - { kind: app_id, pattern: com.canal.android.canal }
 
 - preset: clockblock/games@1
+  group: Topics
   name: Games
   matchers:
     - { kind: domain, pattern: store.steampowered.com }
@@ -90,6 +97,7 @@
     - { kind: app_id, pattern: org.lichess.mobileapp }
 
 - preset: clockblock/news@1
+  group: Topics
   name: News
   matchers:
     - { kind: domain, pattern: news.ycombinator.com }
@@ -109,6 +117,7 @@
     - { kind: domain, pattern: theguardian.com }
 
 - preset: clockblock/shopping@1
+  group: Topics
   name: Shopping
   matchers:
     - { kind: domain, pattern: amazon.com }
@@ -127,3 +136,247 @@
     - { kind: app_id, pattern: com.einnovation.temu }
     - { kind: app_id, pattern: fr.vinted }
     - { kind: app_id, pattern: fr.leboncoin }
+
+# ---- Services ---------------------------------------------------------------
+
+- preset: clockblock/instagram@1
+  group: Instagram
+  name: Instagram
+  description: The Android apps (Instagram, Instagram Lite) and instagram.com.
+  matchers:
+    - { kind: domain, pattern: instagram.com }
+    - { kind: app_id, pattern: com.instagram.android }
+    - { kind: app_id, pattern: com.instagram.lite }
+
+- preset: clockblock/instagram-except-messages@1
+  group: Instagram
+  name: Instagram, except messages
+  description: Messages on instagram.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: instagram.com }
+    - { kind: app_id, pattern: com.instagram.android }
+    - { kind: app_id, pattern: com.instagram.lite }
+  excludes:
+    - { kind: domain, pattern: instagram.com/direct }
+
+- preset: clockblock/instagram-messages@1
+  group: Instagram
+  name: Instagram messages
+  description: Messages on instagram.com.
+  matchers:
+    - { kind: domain, pattern: instagram.com/direct }
+
+- preset: clockblock/x@1
+  group: X
+  name: X (Twitter)
+  description: The Android app, x.com and twitter.com.
+  matchers:
+    - { kind: domain, pattern: x.com }
+    - { kind: domain, pattern: twitter.com }
+    - { kind: app_id, pattern: com.twitter.android }
+
+- preset: clockblock/x-except-messages@1
+  group: X
+  name: X, except messages
+  description: Messages and chat on x.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: x.com }
+    - { kind: domain, pattern: twitter.com }
+    - { kind: app_id, pattern: com.twitter.android }
+  excludes:
+    - { kind: domain, pattern: x.com/messages }
+    - { kind: domain, pattern: x.com/i/chat }
+    - { kind: domain, pattern: twitter.com/messages }
+
+- preset: clockblock/x-messages@1
+  group: X
+  name: X messages
+  description: Messages and chat on x.com.
+  matchers:
+    - { kind: domain, pattern: x.com/messages }
+    - { kind: domain, pattern: x.com/i/chat }
+    - { kind: domain, pattern: twitter.com/messages }
+
+- preset: clockblock/facebook@1
+  group: Facebook
+  name: Facebook
+  description: The Android apps (Facebook, Facebook Lite) and facebook.com. Messenger is apart.
+  matchers:
+    - { kind: domain, pattern: facebook.com }
+    - { kind: domain, pattern: fb.com }
+    - { kind: app_id, pattern: com.facebook.katana }
+    - { kind: app_id, pattern: com.facebook.lite }
+
+- preset: clockblock/facebook-except-messages@1
+  group: Facebook
+  name: Facebook, except messages
+  description: Messages on facebook.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: facebook.com }
+    - { kind: domain, pattern: fb.com }
+    - { kind: app_id, pattern: com.facebook.katana }
+    - { kind: app_id, pattern: com.facebook.lite }
+  excludes:
+    - { kind: domain, pattern: facebook.com/messages }
+
+- preset: clockblock/messenger@1
+  group: Facebook
+  name: Messenger
+  description: The Messenger app, messenger.com and messages on facebook.com.
+  matchers:
+    - { kind: domain, pattern: messenger.com }
+    - { kind: domain, pattern: facebook.com/messages }
+    - { kind: app_id, pattern: com.facebook.orca }
+
+- preset: clockblock/threads@1
+  group: Threads
+  name: Threads
+  matchers:
+    - { kind: domain, pattern: threads.net }
+    - { kind: domain, pattern: threads.com }
+    - { kind: app_id, pattern: com.instagram.barcelona }
+
+- preset: clockblock/tiktok@1
+  group: TikTok
+  name: TikTok
+  description: The Android apps and tiktok.com.
+  matchers:
+    - { kind: domain, pattern: tiktok.com }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically.go }
+    - { kind: app_id, pattern: com.ss.android.ugc.trill }
+
+- preset: clockblock/tiktok-except-messages@1
+  group: TikTok
+  name: TikTok, except messages
+  description: Messages on tiktok.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: tiktok.com }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically.go }
+    - { kind: app_id, pattern: com.ss.android.ugc.trill }
+  excludes:
+    - { kind: domain, pattern: tiktok.com/messages }
+
+- preset: clockblock/youtube@1
+  group: YouTube
+  name: YouTube
+  description: The Android app (and ReVanced) and youtube.com. The site covers music.youtube.com too; the YouTube Music app is separate.
+  matchers:
+    - { kind: domain, pattern: youtube.com }
+    - { kind: domain, pattern: youtu.be }
+    - { kind: app_id, pattern: com.google.android.youtube }
+    - { kind: app_id, pattern: app.revanced.android.youtube }
+
+- preset: clockblock/youtube-shorts@1
+  group: YouTube
+  name: YouTube Shorts
+  description: Shorts on youtube.com. In the Android app, Shorts are not told apart yet.
+  matchers:
+    - { kind: domain, pattern: youtube.com/shorts }
+
+- preset: clockblock/youtube-music@1
+  group: YouTube
+  name: YouTube Music
+  matchers:
+    - { kind: domain, pattern: music.youtube.com }
+    - { kind: app_id, pattern: com.google.android.apps.youtube.music }
+
+- preset: clockblock/reddit@1
+  group: Reddit
+  name: Reddit
+  matchers:
+    - { kind: domain, pattern: reddit.com }
+    - { kind: domain, pattern: redd.it }
+    - { kind: app_id, pattern: com.reddit.frontpage }
+
+- preset: clockblock/reddit-except-chat@1
+  group: Reddit
+  name: Reddit, except chat
+  description: Chat and messages on reddit.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: reddit.com }
+    - { kind: domain, pattern: redd.it }
+    - { kind: app_id, pattern: com.reddit.frontpage }
+  excludes:
+    - { kind: domain, pattern: chat.reddit.com }
+    - { kind: domain, pattern: reddit.com/chat }
+    - { kind: domain, pattern: reddit.com/message }
+
+- preset: clockblock/linkedin@1
+  group: LinkedIn
+  name: LinkedIn
+  matchers:
+    - { kind: domain, pattern: linkedin.com }
+    - { kind: app_id, pattern: com.linkedin.android }
+
+- preset: clockblock/linkedin-except-messages@1
+  group: LinkedIn
+  name: LinkedIn, except messages
+  description: Messages on linkedin.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: linkedin.com }
+    - { kind: app_id, pattern: com.linkedin.android }
+  excludes:
+    - { kind: domain, pattern: linkedin.com/messaging }
+
+- preset: clockblock/bluesky@1
+  group: Bluesky
+  name: Bluesky
+  matchers:
+    - { kind: domain, pattern: bsky.app }
+    - { kind: app_id, pattern: xyz.blueskyweb.app }
+
+- preset: clockblock/snapchat@1
+  group: Snapchat
+  name: Snapchat
+  matchers:
+    - { kind: domain, pattern: snapchat.com }
+    - { kind: app_id, pattern: com.snapchat.android }
+
+- preset: clockblock/pinterest@1
+  group: Pinterest
+  name: Pinterest
+  matchers:
+    - { kind: domain, pattern: pinterest.com }
+    - { kind: domain, pattern: pinterest.fr }
+    - { kind: app_id, pattern: com.pinterest }
+
+- preset: clockblock/discord@1
+  group: Discord
+  name: Discord
+  matchers:
+    - { kind: domain, pattern: discord.com }
+    - { kind: app_id, pattern: com.discord }
+    - { kind: app_id, pattern: com.hnc.Discord }
+
+- preset: clockblock/twitch@1
+  group: Twitch
+  name: Twitch
+  matchers:
+    - { kind: domain, pattern: twitch.tv }
+    - { kind: app_id, pattern: tv.twitch.android.app }
+
+- preset: clockblock/netflix@1
+  group: Netflix
+  name: Netflix
+  matchers:
+    - { kind: domain, pattern: netflix.com }
+    - { kind: app_id, pattern: com.netflix.mediaclient }
+
+- preset: clockblock/steam@1
+  group: Steam
+  name: Steam
+  matchers:
+    - { kind: domain, pattern: store.steampowered.com }
+    - { kind: domain, pattern: steamcommunity.com }
+    - { kind: app_id, pattern: com.valvesoftware.steam }
+    - { kind: app_id, pattern: com.valvesoftware.android.steam.community }
+
+- preset: clockblock/roblox@1
+  group: Roblox
+  name: Roblox
+  matchers:
+    - { kind: domain, pattern: roblox.com }
+    - { kind: app_id, pattern: com.roblox.client }
+    - { kind: app_id, pattern: com.roblox.RobloxPlayer }

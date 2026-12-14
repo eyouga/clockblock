@@ -15,6 +15,7 @@ use crate::presets;
 use crate::store::ItemKind;
 use clockblock_model::duration_text;
 use clockblock_model::level::Level;
+use clockblock_model::rules::TargetRef;
 
 /// Error codes: JSON-RPC's own, then clockblock's.
 pub mod codes {
@@ -195,12 +196,22 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
             let desired = engine.desired_bundle_value()?;
             Reply::just(json!({ "current": engine.bundle_value(), "desired": desired }))
         }
-        "presets.list" => Reply::just(Value::Array(
-            presets::all()
+        "presets.list" => Reply::just(to_json(presets::all())),
+        "presets.suggest" => {
+            // `{targets: [{app} | {domain}]}`: rule targets or matchers as
+            // the user adds them; categories are ignored.
+            let refs: Vec<TargetRef> =
+                serde_json::from_value(params["targets"].clone()).map_err(bad)?;
+            let targets: Vec<Target> = refs
                 .iter()
-                .map(|p| json!({ "preset": p.preset, "name": p.name, "matchers": p.matchers }))
-                .collect(),
-        )),
+                .filter_map(|r| match r {
+                    TargetRef::App(a) => Some(Target::app(a.trim())),
+                    TargetRef::Domain(d) => Some(Target::domain(d)),
+                    TargetRef::Category(_) => None,
+                })
+                .collect();
+            Reply::just(to_json(&presets::suggest(&targets)))
+        }
         "history.list" => {
             let limit = params["limit"].as_u64().unwrap_or(100).min(1000) as u32;
             let item = match (params["kind"].as_str(), params["id"].as_str()) {
