@@ -81,6 +81,7 @@ struct TargetsEditor: View {
     @Binding var targets: JSON
     @State private var pickingApp = false
     @State private var addingSite = false
+    @State private var offer: TemplateOffer?
 
     var body: some View {
         Section {
@@ -116,15 +117,15 @@ struct TargetsEditor: View {
                 Button { pickingApp = true } label: { Label("App…", systemImage: "plus") }
                     .popover(isPresented: $pickingApp) {
                         AppPicker { id in
-                            add(["app": .string(id)])
                             pickingApp = false
+                            addSuggesting(["app": .string(id)])
                         }
                     }
                 Button { addingSite = true } label: { Label("Website…", systemImage: "plus") }
                     .popover(isPresented: $addingSite) {
                         WebsiteField { host in
-                            add(["domain": .string(host)])
                             addingSite = false
+                            addSuggesting(["domain": .string(host)])
                         }
                     }
             }
@@ -134,11 +135,58 @@ struct TargetsEditor: View {
         } footer: {
             if let f = footer { Text(f).foregroundStyle(.secondary) }
         }
+        .confirmationDialog(
+            offer.map { "\($0.templates[0]["name"].string ?? "It") is a premade category" } ?? "",
+            isPresented: Binding(get: { offer != nil }, set: { if !$0 { offer = nil } }),
+            titleVisibility: .visible, presenting: offer
+        ) { o in
+            ForEach(o.templates.prefix(3), id: \.self) { t in
+                let existing = m.category(fromTemplate: t["preset"].string ?? "")
+                Button(existing != nil ? "Use your “\(m.categoryName(existing!))” category"
+                                       : "Use “\(t["name"].string ?? "?")”") { use(t) }
+            }
+            Button("Just \(m.targetLabel(o.target))", role: .cancel) { add(o.target) }
+        } message: { o in
+            let t = o.templates[0]
+            Text("\(t["name"].string ?? "It") also covers \(m.templateSummary(t, except: [matcher(o.target)])). One category covers the app and the site everywhere.")
+        }
     }
 
     private func add(_ t: JSON) {
         if !targets.array.contains(t) { targets = .array(targets.array + [t]) }
     }
+
+    /// Adds an app or site, unless a premade category contains it: then
+    /// asks whether to use that category instead.
+    private func addSuggesting(_ t: JSON) {
+        m.suggest(t) { list in
+            // Not when its category is already a target here.
+            let named = Set(targets.array.compactMap { $0["category"].string })
+            let fresh = list.filter { tpl in
+                m.category(fromTemplate: tpl["preset"].string ?? "").map { !named.contains($0) } ?? true
+            }
+            if fresh.isEmpty { add(t) } else { offer = TemplateOffer(target: t, templates: fresh) }
+        }
+    }
+
+    private func use(_ t: JSON) {
+        let pid = t["preset"].string ?? ""
+        let cid = m.category(fromTemplate: pid)
+            ?? m.addCategory(name: t["name"].string ?? "", template: pid, open: false)
+        add(["category": .string(cid)])
+    }
+
+    private func matcher(_ t: JSON) -> JSON {
+        if let a = t["app"].string { return ["kind": "app_id", "pattern": .string(a)] }
+        return ["kind": "domain", "pattern": t["domain"]]
+    }
+}
+
+/// An app or site being added to a rule is part of premade categories.
+struct TemplateOffer: Identifiable {
+    let id = UUID()
+    let target: JSON
+    let templates: [JSON]
 }
 
 struct AppPicker: View {
@@ -170,15 +218,20 @@ struct AppPicker: View {
     }
 }
 
-/// "https://www.YouTube.com/watch" → "youtube.com".
+/// "https://www.YouTube.com/Shorts/?x" → "youtube.com/shorts": the host
+/// (without www.), and the path when there is one (a part of the site,
+/// ADR 0035).
 func normalizeSite(_ s: String) -> String {
     var t = s.trimmingCharacters(in: .whitespaces).lowercased()
     if let r = t.range(of: "://") { t = String(t[r.upperBound...]) }
-    if let slash = t.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { t = String(t[..<slash]) }
-    if let colon = t.firstIndex(of: ":") { t = String(t[..<colon]) }
-    if t.hasPrefix("www.") { t.removeFirst(4) }
-    while t.hasSuffix(".") { t.removeLast() }
-    return t
+    if let q = t.firstIndex(where: { $0 == "?" || $0 == "#" }) { t = String(t[..<q]) }
+    var host = t, path = ""
+    if let slash = t.firstIndex(of: "/") { host = String(t[..<slash]); path = String(t[slash...]) }
+    if let colon = host.firstIndex(of: ":") { host = String(host[..<colon]) }
+    if host.hasPrefix("www.") { host.removeFirst(4) }
+    while host.hasSuffix(".") { host.removeLast() }
+    while path.hasSuffix("/") { path.removeLast() }
+    return host + path
 }
 
 struct WebsiteField: View {
@@ -186,20 +239,25 @@ struct WebsiteField: View {
     @State private var text = ""
 
     var body: some View {
-        let host = normalizeSite(text)
+        let site = normalizeSite(text)
+        let host = site.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+        let ok = host.contains(".")
         VStack(alignment: .leading, spacing: 8) {
-            TextField("youtube.com", text: $text)
+            TextField("youtube.com or instagram.com/direct", text: $text)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { if host.contains(".") { add(host) } }
-            Text(host.contains(".") ? "Covers \(host) and its subdomains." : "Type a site, like youtube.com.")
+                .onSubmit { if ok { add(site) } }
+            Text(!ok ? "Type a site, like youtube.com, or a part of one, like youtube.com/shorts."
+                 : site == host ? "Covers \(host) and its subdomains."
+                 : "Covers \(site.dropFirst(host.count)) and below, on \(host) and its subdomains. The browser extension tells parts of sites apart.")
                 .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Add") { add(host) }.disabled(!host.contains(".")).keyboardShortcut(.defaultAction)
+                Button("Add") { add(site) }.disabled(!ok).keyboardShortcut(.defaultAction)
             }
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: 320)
     }
 }
 
