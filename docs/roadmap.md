@@ -1,55 +1,64 @@
 # Roadmap
 
-Each milestone ends with docs updated and ADRs for decisions taken.
+Each milestone ends with docs updated and ADRs for decisions taken. Order
+from [ADR 0028](adr/0028-local-first-standalone-mode.md): local first, on the
+owner's devices, then the server.
 
 ## M0 — Foundations
-- Repo layout, CI (fmt, clippy, tests), license decision ([open-questions.md](open-questions.md)).
-- `proto/`: OpenAPI skeleton, message JSON schemas, version constants.
-- Injectable clock, fake adapters crate.
+- Repo layout, Nix dev shell, CI (fmt, clippy, tests). License decision
+  ([open-questions.md](open-questions.md) Q1) before the first public release.
+- `proto/`: JSON schemas for the bundle, rule specs and IPC messages, version
+  constants. OpenAPI skeleton with the server (M4).
+- Injectable clock, fake adapters.
 
-## M1 — Server core
+## M1 — Core, standalone (macOS)
+- `model`: rule specs (budget, schedule, focus, exception), categories and
+  matching, windows and `day_start`, escalation, debt.
+- `core`: SQLite store, bundle import as local change requests (tighten now,
+  loosen after 24 h), evaluation loop → `DesiredState`, bypass, explain.
+- Daemon `clockblockd` + `clockblockctl` (status, explain, apply, pending,
+  cancel, bypass), JSON-RPC IPC ([ADR 0029](adr/0029-local-ipc-json-rpc.md)).
+- macOS helper (Swift menu-bar app): front app, AFK, hide/quit, block window
+  ([ADR 0030](adr/0030-macos-and-firefox-mechanisms.md)).
+- Install command: LaunchAgents, native-messaging manifest.
+- Control center window: screen time, rules editor with review before
+  saving, change history ([ADR 0032](adr/0032-control-center-and-local-history.md)).
+- Dogfooding on the owner's Mac.
+
+## M2 — Browser extension (Firefox family, Zen first)
+- Active tab domain, idle, block page with bypass, native-messaging host
+  `clockblock-nmh` ([ADR 0030](adr/0030-macos-and-firefox-mechanisms.md)).
+
+## M3 — Android, standalone
+- UniFFI bindings, foreground service, AccessibilityService adapter, block
+  activity ([ADR 0031](adr/0031-android-mechanism.md)). APK, then F-Droid.
+
+## M4 — Sync server
 - `auth`: OIDC login (web), admin claim, JIT users.
 - `directory`: users, circles, memberships, grants, incoming caps, effective
   permissions, devices, enrollment codes, device tokens.
-- `rules`: categories, matchers, budgets, schedules, ownership, precedence
-  engine, explain.
-- `changes`: change requests with `immediate`, `delayed`, `approval(k=1)`.
-- `budgets`: counters, rollups, leases, debt ledger.
-- `sync`: WebSocket, handshake, ruleset/aggregates/leases.
-- `audit`, `ops` (migrations, metrics).
-- Postgres migrations, partitioned events.
-- Docker image + NixOS module (dev).
+- `rules`, `changes` (`immediate`, `delayed`, `approval(k=1)`), `budgets`
+  (counters, rollups, leases, debt ledger), `sync` (WebSocket, handshake,
+  ruleset/aggregates/leases), `audit`, `ops`.
+- Postgres migrations, partitioned events. Docker image + NixOS module.
+- Enrolling a standalone device keeps and uploads its personal rules.
+- Core: sync, leases, offline allowance; UnifiedPush on Android.
 
-## M2 — Core + Linux client
-- `core`: SQLite store, sync, evaluation loop, offline allowance, bypass.
-- Daemon + per-session helper + `clockblockctl`.
-- Linux KDE/Wayland adapters (spike + ADR first).
-- Dogfooding on the maintainer's NixOS desktop.
-
-## M3 — Browser extension
-- Source + domain enforcer + native messaging.
-
-## M4 — Android
-- UniFFI bindings, foreground service, adapters (spike + ADR), UnifiedPush.
-- F-Droid build.
-
-## M5 — Web UI
-- Rule editor with templates and presets, circles with presets, grants and
-  "why can X do this" view, devices, explain, enforceability, pending
+## M5 — Web UI and Linux
+- Web UI: rule editor with templates and presets, circles with presets,
+  grants and "why can X do this", devices, explain, enforceability, pending
   changes and approvals, audit, history.
-- (A minimal admin/debug UI exists earlier for development.)
+- Linux KDE/Wayland adapters (spike + ADR first), NixOS module.
 
-## M6 — macOS
-- Daemon + agent, adapters (spike + ADR), notarised package.
-
-## M7 — Hardening and 1.0
-- Back-channel logout + re-validation, token rotation, GDPR export/erase,
-  Helm chart, compatibility CI matrix, docs for self-hosters.
+## M6 — Hardening and 1.0
+- Root daemon on macOS, back-channel logout + re-validation, token rotation,
+  GDPR export/erase, Helm chart, compatibility CI matrix, notarised macOS
+  package, docs for self-hosters.
 
 ## Later
 - iOS prototype (entitlement + threshold reporting) → iOS client + APNs relay.
 - Windows.
-- Android Device Admin/Owner hardening.
+- Android Device Admin/Owner hardening; domains on Android.
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.
 - Votes and vetoes (`approval` with k > 1, `delayed_unless_vetoed`).

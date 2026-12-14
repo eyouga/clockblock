@@ -1,0 +1,387 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use super::*;
+use crate::category::Matcher;
+use crate::localtime::Weekday;
+
+// 2026-12-14 (Monday).
+const MON: i32 = 20_801;
+
+fn at(day: i32, hm: &str) -> LocalDateTime {
+    LocalDateTime::new(day, hm.parse::<TimeOfDay>().unwrap().secs())
+}
+
+fn range(s: &str, e: &str) -> TimeRange {
+    TimeRange {
+        days: vec![],
+        start: s.parse().unwrap(),
+        end: e.parse().unwrap(),
+    }
+}
+
+fn rule(id: &str, spec: RuleSpec) -> Rule {
+    Rule {
+        lineage: LineageId::random(),
+        def: RuleDef {
+            id: id.into(),
+            name: String::new(),
+            enabled: true,
+            spec,
+        },
+        may_override: None,
+    }
+}
+
+fn social() -> Category {
+    Category {
+        id: CategoryId::new("social"),
+        name: "Social".into(),
+        preset: None,
+        matchers: vec![
+            Matcher::Domain {
+                pattern: "bsky.app".into(),
+            },
+            Matcher::AppId {
+                pattern: "com.tinyspeck.slackmacgap".into(),
+            },
+        ],
+    }
+}
+
+fn budget(limit_min: u64, levels: Escalation) -> RuleSpec {
+    RuleSpec::Budget(BudgetSpec {
+        targets: vec![TargetRef::Category(CategoryId::new("social"))],
+        limit: Duration::from_secs(limit_min * 60),
+        window: Window::Day,
+        combined: true,
+        levels,
+        overuse: Overuse::Debt,
+        day_start: None,
+    })
+}
+
+/// Test harness: usage per (lineage, window day) and a fixed "now".
+struct World {
+    rs: Ruleset,
+    now: LocalDateTime,
+    usage: RefCell<HashMap<(LineageId, i32), Duration>>,
+    exempt: Vec<Target>,
+}
+
+impl World {
+    fn new(rules: Vec<Rule>) -> Self {
+        World {
+            rs: Ruleset {
+                categories: [(CategoryId::new("social"), social())].into(),
+                rules,
+            },
+            now: at(MON, "12:00"),
+            usage: RefCell::new(HashMap::new()),
+            exempt: vec![],
+        }
+    }
+
+    fn use_for(&self, rule: usize, minutes: u64) {
+        let lineage = self.rs.rules[rule].lineage;
+        let ctx_day = Window::Day.start_day(&self.now, TimeOfDay::from_hm(4, 0));
+        self.usage
+            .borrow_mut()
+            .insert((lineage, ctx_day), Duration::from_secs(minutes * 60));
+    }
+
+    fn eval(&self, t: &Target) -> Evaluation {
+        let usage = |l: LineageId, d: i32| {
+            self.usage
+                .borrow()
+                .get(&(l, d))
+                .copied()
+                .unwrap_or_default()
+        };
+        let exempt = |t: &Target| self.exempt.contains(t);
+        let ctx = EvalContext {
+            now: self.now,
+            day_start: TimeOfDay::from_hm(4, 0),
+            usage: &usage,
+            focus_exempt: &exempt,
+        };
+        self.rs.evaluate(t, &ctx)
+    }
+
+    fn level(&self, t: &Target) -> Level {
+        self.eval(t).decision.level
+    }
+}
+
+fn delay(s: u64) -> Level {
+    Level::Friction(FrictionKind::Delay {
+        delay: Duration::from_secs(s),
+    })
+}
+
+#[test]
+fn default_escalation_warns_then_frictions_then_blocks() {
+    let e = Escalation::default();
+    let hour = Duration::from_secs(3600);
+    let m = |n: u64| Duration::from_secs(n * 60);
+    assert_eq!(e.level(m(47), hour), Level::Allow);
+    assert_eq!(e.level(m(48), hour), Level::Warn);
+    assert_eq!(e.level(m(60), hour), delay(60));
+    assert_eq!(e.level(m(61), hour), Level::Block);
+    assert_eq!(e.block_at(hour), Some(m(61)));
+    let gentle = Escalation::Preset(EscalationPreset::Gentle);
+    assert_eq!(gentle.level(m(500), hour), Level::Warn);
+    assert_eq!(gentle.block_at(hour), None);
+}
+
+#[test]
+fn budgets_apply_to_category_members_only() {
+    let w = World::new(vec![rule(
+        "social-daily",
+        budget(60, Escalation::default()),
+    )]);
+    let bsky = Target::domain("www.bsky.app");
+    let slack = Target::app("com.tinyspeck.slackmacgap");
+    let other = Target::domain("docs.rs");
+
+    assert_eq!(w.level(&bsky), Level::Allow);
+    w.use_for(0, 50);
+    assert_eq!(w.level(&bsky), Level::Warn);
+    assert_eq!(w.level(&slack), Level::Warn);
+    w.use_for(0, 61);
+    let e = w.eval(&bsky);
+    assert_eq!(e.decision.level, Level::Block);
+    assert_eq!(w.level(&other), Level::Allow);
+
+    let because = e.because();
+    assert_eq!(because.len(), 1);
+    let OutcomeDetail::Budget {
+        left,
+        resets_in_secs,
+        ..
+    } = &because[0].detail
+    else {
+        panic!("expected a budget outcome")
+    };
+    assert_eq!(*left, Some(Duration::ZERO));
+    assert_eq!(*resets_in_secs, 16 * 3600); // 12:00 → 04:00
+}
+
+#[test]
+fn usage_resets_with_the_window() {
+    let mut w = World::new(vec![rule(
+        "social-daily",
+        budget(60, Escalation::default()),
+    )]);
+    w.use_for(0, 61);
+    assert_eq!(w.level(&Target::domain("bsky.app")), Level::Block);
+    w.now = at(MON + 1, "04:00");
+    assert_eq!(w.level(&Target::domain("bsky.app")), Level::Allow);
+}
+
+#[test]
+fn schedules_follow_their_time_ranges() {
+    let spec = RuleSpec::Schedule(ScheduleSpec {
+        targets: vec![TargetRef::Domain("youtube.com".into())],
+        when: vec![TimeRange {
+            days: vec![Weekday::Mon],
+            start: "09:00".parse().unwrap(),
+            end: "17:00".parse().unwrap(),
+        }],
+        level: Level::Block,
+    });
+    let mut w = World::new(vec![rule("work", spec)]);
+    let yt = Target::domain("m.youtube.com");
+    assert_eq!(w.level(&yt), Level::Block);
+    w.now = at(MON, "17:00");
+    assert_eq!(w.level(&yt), Level::Allow);
+    w.now = at(MON + 1, "10:00"); // Tuesday
+    assert_eq!(w.level(&yt), Level::Allow);
+}
+
+#[test]
+fn focus_blocks_everything_but_the_allowlist_and_exempt_apps() {
+    let spec = RuleSpec::Focus(FocusSpec {
+        allow_only: vec![
+            TargetRef::Domain("docs.rs".into()),
+            TargetRef::App("com.microsoft.VSCode".into()),
+        ],
+        when: vec![range("09:00", "13:00")],
+        level: Level::Block,
+    });
+    let mut w = World::new(vec![rule("deep-work", spec)]);
+    w.exempt = vec![Target::app("app.zen-browser.zen")];
+    assert_eq!(w.level(&Target::domain("docs.rs")), Level::Allow);
+    assert_eq!(w.level(&Target::app("com.microsoft.vscode")), Level::Allow);
+    assert_eq!(w.level(&Target::app("app.zen-browser.zen")), Level::Allow);
+    assert_eq!(w.level(&Target::domain("bsky.app")), Level::Block);
+    assert_eq!(
+        w.level(&Target::app("com.valvesoftware.steam")),
+        Level::Block
+    );
+
+    let usage = |_: LineageId, _: i32| Duration::ZERO;
+    let none = |_: &Target| false;
+    let mut ctx = EvalContext {
+        now: w.now,
+        day_start: TimeOfDay::MIDNIGHT,
+        usage: &usage,
+        focus_exempt: &none,
+    };
+    assert_eq!(w.rs.default_level(&ctx), Level::Block);
+    ctx.now = at(MON, "13:00");
+    assert_eq!(w.rs.default_level(&ctx), Level::Allow);
+}
+
+#[test]
+fn exceptions_relax_only_rules_they_may_override() {
+    let schedule = RuleSpec::Schedule(ScheduleSpec {
+        targets: vec![TargetRef::Category(CategoryId::new("social"))],
+        when: vec![range("00:00", "00:00")],
+        level: Level::Block,
+    });
+    let exception = |overrides| {
+        RuleSpec::Exception(ExceptionSpec {
+            targets: vec![TargetRef::Domain("bsky.app".into())],
+            when: vec![],
+            priority: 0,
+            overrides,
+            level: ExceptionLevel::Warn,
+        })
+    };
+    let bsky = Target::domain("bsky.app");
+
+    // Overrides budgets only: the schedule still blocks.
+    let w = World::new(vec![
+        rule("budget", budget(60, Escalation::default())),
+        rule("always", schedule.clone()),
+        rule(
+            "bsky-ok",
+            exception(vec![OverrideRef::Kind(RuleKind::Budget)]),
+        ),
+    ]);
+    w.use_for(0, 120);
+    let e = w.eval(&bsky);
+    assert_eq!(e.decision.level, Level::Block);
+    assert_eq!(e.decision.because, vec![w.rs.rules[1].lineage]);
+
+    // Overrides everything: both rules relaxed to Warn.
+    let w = World::new(vec![
+        rule("budget", budget(60, Escalation::default())),
+        rule("always", schedule.clone()),
+        rule("bsky-ok", exception(vec![])),
+    ]);
+    w.use_for(0, 120);
+    let e = w.eval(&bsky);
+    assert_eq!(e.decision.level, Level::Warn);
+    assert_eq!(e.decision.exceptions, vec![w.rs.rules[2].lineage]);
+    // Slack is in the category but not in the exception.
+    assert_eq!(
+        w.level(&Target::app("com.tinyspeck.slackmacgap")),
+        Level::Block
+    );
+
+    // Named rule, and the server's may_override narrows further.
+    let mut w = World::new(vec![
+        rule("always", schedule),
+        rule(
+            "bsky-ok",
+            exception(vec![OverrideRef::Rule {
+                rule: "always".into(),
+            }]),
+        ),
+    ]);
+    assert_eq!(w.level(&bsky), Level::Warn);
+    w.rs.rules[1].may_override = Some(BTreeSet::new());
+    assert_eq!(w.level(&bsky), Level::Block);
+}
+
+#[test]
+fn disabled_rules_do_nothing() {
+    let mut w = World::new(vec![rule(
+        "social-daily",
+        budget(0, Escalation::Preset(EscalationPreset::Strict)),
+    )]);
+    assert_eq!(w.level(&Target::domain("bsky.app")), Level::Block);
+    w.rs.rules[0].def.enabled = false;
+    assert_eq!(w.level(&Target::domain("bsky.app")), Level::Allow);
+    assert!(w.rs.named_targets().is_empty());
+}
+
+#[test]
+fn counting_and_named_targets() {
+    let w = World::new(vec![
+        rule("social-daily", budget(60, Escalation::default())),
+        rule(
+            "yt",
+            RuleSpec::Schedule(ScheduleSpec {
+                targets: vec![TargetRef::Domain("YouTube.com".into())],
+                when: vec![range("22:00", "07:00")],
+                level: Level::Block,
+            }),
+        ),
+    ]);
+    let active = [
+        Target::app("app.zen-browser.zen"),
+        Target::domain("bsky.app"),
+    ];
+    let counting: Vec<&str> =
+        w.rs.counting_budgets(&active)
+            .map(|r| r.def.id.as_str())
+            .collect();
+    assert_eq!(counting, ["social-daily"]);
+    assert_eq!(
+        w.rs.counting_budgets(&[Target::domain("docs.rs")]).count(),
+        0
+    );
+    let named = w.rs.named_targets();
+    assert!(named.contains(&Target::domain("bsky.app")));
+    assert!(named.contains(&Target::domain("youtube.com")));
+    assert!(named.contains(&Target::app("com.tinyspeck.slackmacgap")));
+    assert_eq!(named.len(), 3);
+}
+
+#[test]
+fn evaluation_does_not_depend_on_rule_order() {
+    let schedule = RuleSpec::Schedule(ScheduleSpec {
+        targets: vec![TargetRef::Domain("bsky.app".into())],
+        when: vec![range("00:00", "00:00")],
+        level: delay(30),
+    });
+    let exc = |p, l| {
+        RuleSpec::Exception(ExceptionSpec {
+            targets: vec![TargetRef::Category(CategoryId::new("social"))],
+            when: vec![],
+            priority: p,
+            overrides: vec![],
+            level: l,
+        })
+    };
+    let rules = vec![
+        rule("a", budget(60, Escalation::default())),
+        rule("b", schedule),
+        rule("c", exc(1, ExceptionLevel::Allow)),
+        rule("d", exc(1, ExceptionLevel::Warn)),
+        rule("e", exc(0, ExceptionLevel::Allow)),
+    ];
+    let reference = {
+        let w = World::new(rules.clone());
+        w.use_for(0, 61);
+        w.eval(&Target::domain("bsky.app")).decision
+    };
+    assert_eq!(reference.level, Level::Warn);
+    // Every rotation and the reverse order.
+    for k in 0..rules.len() {
+        for rev in [false, true] {
+            let mut r = rules.clone();
+            r.rotate_left(k);
+            if rev {
+                r.reverse();
+            }
+            let w = World::new(r);
+            let budget_idx = w.rs.rules.iter().position(|x| x.def.id == "a").unwrap();
+            w.use_for(budget_idx, 61);
+            assert_eq!(w.eval(&Target::domain("bsky.app")).decision, reference);
+        }
+    }
+}

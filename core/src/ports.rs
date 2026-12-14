@@ -25,19 +25,7 @@ pub enum AdapterError {
 
 // ---- Shared types --------------------------------------------------------
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case", tag = "kind")]
-pub enum Target {
-    /// Platform identifier: `org.mozilla.firefox`, `firefox.desktop`, a macOS bundle id…
-    App {
-        platform_id: String,
-    },
-    Domain {
-        host: String,
-    },
-}
+pub use clockblock_model::target::Target;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "status", content = "reason")]
@@ -121,15 +109,72 @@ pub struct ActiveBypass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Entry {
+    pub target: Target,
+    pub level: Level,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DesiredState {
     /// Core install id. A different epoch resets the version comparison.
     pub epoch: u64,
     /// Persisted local counter. Adapters ignore `(epoch, version)` not newer
     /// than the last applied one.
     pub version: u64,
-    /// Anything absent is `Allow`.
-    pub entries: Vec<(Target, Level)>,
+    /// Level of anything no entry covers (focus mode makes it stricter than
+    /// `Allow`).
+    pub default: Level,
+    /// App entries match the app id (case-insensitive). Domain entries cover
+    /// their subdomains; the most specific entry wins.
+    pub entries: Vec<Entry>,
     pub bypass: Option<ActiveBypass>,
+}
+
+impl DesiredState {
+    pub fn empty(epoch: u64) -> Self {
+        Self {
+            epoch,
+            version: 0,
+            default: Level::Allow,
+            entries: Vec::new(),
+            bypass: None,
+        }
+    }
+
+    /// The level an enforcer applies to an observed target, bypass excluded.
+    pub fn level_for(&self, observed: &Target) -> Level {
+        let entry = match observed {
+            Target::App { platform_id } => self.entries.iter().find(|e| {
+                matches!(&e.target, Target::App { platform_id: p } if p.eq_ignore_ascii_case(platform_id))
+            }),
+            Target::Domain { host } => self
+                .entries
+                .iter()
+                .filter(|e| {
+                    matches!(&e.target, Target::Domain { host: h }
+                        if clockblock_model::category::domain_matches(h, host))
+                })
+                .max_by_key(|e| match &e.target {
+                    Target::Domain { host } => host.len(),
+                    Target::App { .. } => 0,
+                }),
+        };
+        entry.map_or_else(|| self.default.clone(), |e| e.level.clone())
+    }
+
+    /// Whether an active bypass covers the target.
+    pub fn bypassed(&self, observed: &Target) -> bool {
+        self.bypass.as_ref().is_some_and(|b| {
+            b.targets.as_ref().is_none_or(|ts| {
+                ts.iter().any(|t| match (t, observed) {
+                    (Target::Domain { host: p }, Target::Domain { host }) => {
+                        clockblock_model::category::domain_matches(p, host)
+                    }
+                    (a, b) => a == b,
+                })
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

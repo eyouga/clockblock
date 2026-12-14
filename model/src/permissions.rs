@@ -163,32 +163,21 @@ pub fn default_incoming_cap() -> PermissionSet {
 // Directory snapshot
 // ---------------------------------------------------------------------------
 
-/// Account flags ([permissions.md §5](../../docs/permissions.md#5-minors-and-managed-accounts)).
+/// Stored account flags ([permissions.md §5](../../docs/permissions.md#5-minors-and-managed-accounts)).
+///
+/// `managed` is not stored: it is derived from guardianship grants, see
+/// [`Directory::is_managed`] ([ADR 0027](../../docs/adr/0027-derived-managed-and-own-guardianship.md)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Account {
-    /// Protective caps in every circle where the user isn't locked.
+    /// Protective caps in every circle where the user isn't locked. Every
+    /// path that makes an account managed sets it, so it stays set when the
+    /// last guardian goes.
     pub minor: bool,
-    /// Has guardians. Implies `minor`.
-    pub managed: bool,
 }
 
 impl Account {
-    pub const ADULT: Account = Account {
-        minor: false,
-        managed: false,
-    };
-    pub const MINOR: Account = Account {
-        minor: true,
-        managed: false,
-    };
-    pub const MANAGED: Account = Account {
-        minor: true,
-        managed: true,
-    };
-
-    pub fn is_minor(self) -> bool {
-        self.minor || self.managed
-    }
+    pub const ADULT: Account = Account { minor: false };
+    pub const MINOR: Account = Account { minor: true };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -372,10 +361,49 @@ impl Directory {
 
     /// A lock only has effect on a managed account.
     pub fn is_locked(&self, circle: CircleId, user: UserId) -> bool {
-        self.account(user).managed
-            && self
-                .membership(circle, user)
-                .is_some_and(|m| m.lock == Lock::Locked)
+        self.lock_stored(circle, user) && self.is_managed(user)
+    }
+
+    /// The stored lock of an effective membership, whether or not it has
+    /// effect.
+    fn lock_stored(&self, circle: CircleId, user: UserId) -> bool {
+        self.membership(circle, user)
+            .is_some_and(|m| m.lock == Lock::Locked)
+    }
+
+    /// Whether `g` makes its grantee a guardian of its subject: an effective
+    /// guardianship grant carrying `guardian`, over one minor locked in the
+    /// grant's circle, held by an adult who is a member there.
+    ///
+    /// Reads only stored flags and locks, never [`Self::is_managed`], so the
+    /// derivation can't recurse (two adults can't be each other's guardians
+    /// in a loop).
+    fn is_anchor(&self, g: &Grant) -> bool {
+        let Subject::User(child) = g.subject else {
+            return false;
+        };
+        g.guardianship
+            && g.status.is_effective()
+            && g.permissions.contains(Permission::Guardian)
+            && self.account(child).minor
+            && !self.account(g.grantee).minor
+            && self.is_member(g.circle, g.grantee)
+            && self.lock_stored(g.circle, child)
+    }
+
+    /// Guardianship grants that currently count over `child`.
+    fn anchors(&self, child: UserId) -> impl Iterator<Item = &Grant> + '_ {
+        self.grants
+            .iter()
+            .filter(move |g| g.subject == Subject::User(child) && self.is_anchor(g))
+    }
+
+    /// Managed = has at least one guardian. Derived, never stored
+    /// ([ADR 0027](../../docs/adr/0027-derived-managed-and-own-guardianship.md)):
+    /// when the last guardianship ends, by any path, the account is an
+    /// unguarded minor.
+    pub fn is_managed(&self, user: UserId) -> bool {
+        self.anchors(user).next().is_some()
     }
 
     fn circles_of(&self, user: UserId) -> impl Iterator<Item = CircleId> + '_ {
@@ -398,7 +426,7 @@ impl Directory {
 
     /// Maximum permissions anyone can get over `subject` through `circle`.
     pub fn cap(&self, subject: UserId, circle: CircleId) -> PermissionSet {
-        if self.is_locked(circle, subject) || !self.account(subject).is_minor() {
+        if self.is_locked(circle, subject) || !self.account(subject).minor {
             return PermissionSet::all();
         }
         self.incoming_caps
@@ -409,7 +437,7 @@ impl Directory {
 
     /// What `user` holds over themselves.
     pub fn self_grant(&self, user: UserId) -> PermissionSet {
-        let managed = self.account(user).managed;
+        let managed = self.is_managed(user);
         let removed = self
             .reductions
             .iter()
@@ -462,7 +490,7 @@ impl Directory {
     }
 
     fn consented(&self, g: &Grant, subject: UserId) -> bool {
-        self.account(subject).managed || self.acceptances.contains(&(g.id, subject))
+        self.is_managed(subject) || self.acceptances.contains(&(g.id, subject))
     }
 
     fn through_inner(
@@ -500,11 +528,7 @@ impl Directory {
                         continue;
                     }
                     let mut perms = user_level(g.permissions).intersection(cap);
-                    let guardianship = g.guardianship
-                        && g.subject == Subject::User(subject)
-                        && self.is_locked(c, subject)
-                        && !self.account(grantee).is_minor();
-                    if !guardianship {
+                    if !self.is_anchor(g) {
                         perms = perms.without(Permission::Guardian);
                     }
                     out.add(
@@ -546,44 +570,73 @@ impl Directory {
     /// Guardians of a child: grantees of an effective guardianship grant over
     /// them in a circle where they are locked. Sorted, deduplicated.
     pub fn guardians_of(&self, user: UserId) -> Vec<UserId> {
-        let mut out: Vec<UserId> = self
-            .managing_circles(user)
-            .flat_map(|c| self.members_of(c).map(move |u| (c, u)))
-            .filter(|&(c, u)| {
-                self.through(u, user, Owner::Circle(c))
-                    .has(Permission::Guardian)
-            })
-            .map(|(_, u)| u)
-            .collect();
+        let mut out: Vec<UserId> = self.anchors(user).map(|g| g.grantee).collect();
         out.sort();
         out.dedup();
         out
     }
 
     fn is_guardian_in(&self, actor: UserId, child: UserId, circle: CircleId) -> bool {
-        self.through(actor, child, Owner::Circle(circle))
-            .has(Permission::Guardian)
+        self.anchors(child)
+            .any(|g| g.grantee == actor && g.circle == circle)
+    }
+
+    /// Guardians of `child` who would stop being guardians if `child` lost
+    /// their lock or membership in `circle`: those with no counting
+    /// guardianship grant in any other circle. Sorted, deduplicated.
+    fn guardians_losing(&self, child: UserId, circle: CircleId) -> Vec<UserId> {
+        let elsewhere: HashSet<UserId> = self
+            .anchors(child)
+            .filter(|g| g.circle != circle)
+            .map(|g| g.grantee)
+            .collect();
+        self.guardians_of(child)
+            .into_iter()
+            .filter(|u| !elsewhere.contains(u))
+            .collect()
+    }
+
+    /// Nobody ends someone else's guardianship
+    /// ([ADR 0027](../../docs/adr/0027-derived-managed-and-own-guardianship.md)):
+    /// true if the only guardian who would lose guardianship by `child`
+    /// losing `circle` is `actor` themself (or nobody).
+    fn ends_only_own_guardianship(&self, actor: UserId, child: UserId, circle: CircleId) -> bool {
+        self.guardians_losing(child, circle)
+            .iter()
+            .all(|&g| g == actor)
     }
 
     /// Whether `actor` may lock `subject`'s membership in `circle`: only a
     /// guardian of a managed subject, both members of that circle (admins are
     /// checked by the caller). Locking never creates guardianship.
     pub fn can_lock(&self, actor: UserId, subject: UserId, circle: CircleId) -> bool {
-        self.account(subject).managed
-            && self.guardians_of(subject).contains(&actor)
+        self.guardians_of(subject).contains(&actor)
             && self.is_member(circle, actor)
             && self.is_member(circle, subject)
     }
 
+    /// Whether `actor` may unlock `child` in `circle`: as for locking, and
+    /// the unlock must not end another guardian's guardianship (they give it
+    /// up themself, or an admin acts). Ending your own, even as the last
+    /// guardian, is allowed: the child then becomes an unguarded minor.
+    pub fn can_unlock(&self, actor: UserId, child: UserId, circle: CircleId) -> bool {
+        self.can_lock(actor, child, circle)
+            && self.is_locked(circle, child)
+            && self.ends_only_own_guardianship(actor, child, circle)
+    }
+
     /// Whether `actor` may remove `member` from `circle` (not their own exit,
     /// which is always allowed for adults). Needs `manage_members`; removing a
-    /// locked child needs `guardian`; removing a guardian of a child locked
-    /// here is admin-only.
+    /// locked child needs `guardian` and must not end another guardian's
+    /// guardianship; removing a guardian of a child locked here is admin-only.
     pub fn can_remove_member(&self, actor: UserId, member: UserId, circle: CircleId) -> bool {
         if actor == member || !self.in_circle(actor, circle).has(Permission::ManageMembers) {
             return false;
         }
-        if self.is_locked(circle, member) && !self.guardians_of(member).contains(&actor) {
+        if self.is_locked(circle, member)
+            && !(self.guardians_of(member).contains(&actor)
+                && self.ends_only_own_guardianship(actor, member, circle))
+        {
             return false;
         }
         let removes_a_guardian = self.members_of(circle).any(|child| {
@@ -624,7 +677,7 @@ impl Directory {
             return false;
         }
         let bounded = |u: UserId| -> bool {
-            !self.account(u).managed
+            !self.is_managed(u)
                 || user_level(perms)
                     .is_subset_of(self.through(actor, u, Owner::Circle(circle)).permissions)
         };
@@ -656,7 +709,7 @@ impl Directory {
         self.is_guardian_in(actor, child, circle)
             && grantee != child
             && self.is_member(circle, grantee)
-            && !self.account(grantee).is_minor()
+            && !self.account(grantee).minor
     }
 }
 

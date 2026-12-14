@@ -1,0 +1,129 @@
+# Built-in category presets (docs/rules.md §1).
+#
+# A published version never changes: fix or extend a list by adding a new
+# version (`@2`) below the old one. Bundles pin the version they use, so an
+# update never changes anyone's rules silently.
+#
+# Matchers: `domain` (covers subdomains) and `app_id` (macOS bundle id or
+# Android package).
+
+- preset: clockblock/social@1
+  name: Social
+  matchers:
+    - { kind: domain, pattern: facebook.com }
+    - { kind: domain, pattern: messenger.com }
+    - { kind: domain, pattern: instagram.com }
+    - { kind: domain, pattern: threads.net }
+    - { kind: domain, pattern: threads.com }
+    - { kind: domain, pattern: x.com }
+    - { kind: domain, pattern: twitter.com }
+    - { kind: domain, pattern: bsky.app }
+    - { kind: domain, pattern: reddit.com }
+    - { kind: domain, pattern: tiktok.com }
+    - { kind: domain, pattern: snapchat.com }
+    - { kind: domain, pattern: linkedin.com }
+    - { kind: domain, pattern: pinterest.com }
+    - { kind: domain, pattern: tumblr.com }
+    - { kind: domain, pattern: mastodon.social }
+    - { kind: domain, pattern: discord.com }
+    - { kind: domain, pattern: 9gag.com }
+    - { kind: domain, pattern: vk.com }
+    - { kind: app_id, pattern: com.hnc.Discord }
+    - { kind: app_id, pattern: com.facebook.katana }
+    - { kind: app_id, pattern: com.facebook.orca }
+    - { kind: app_id, pattern: com.instagram.android }
+    - { kind: app_id, pattern: com.instagram.barcelona }
+    - { kind: app_id, pattern: com.twitter.android }
+    - { kind: app_id, pattern: xyz.blueskyweb.app }
+    - { kind: app_id, pattern: com.reddit.frontpage }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically }
+    - { kind: app_id, pattern: com.ss.android.ugc.trill }
+    - { kind: app_id, pattern: com.snapchat.android }
+    - { kind: app_id, pattern: com.linkedin.android }
+    - { kind: app_id, pattern: com.pinterest }
+    - { kind: app_id, pattern: com.tumblr }
+    - { kind: app_id, pattern: com.discord }
+    - { kind: app_id, pattern: org.joinmastodon.android }
+
+- preset: clockblock/video@1
+  name: Video
+  matchers:
+    - { kind: domain, pattern: youtube.com }
+    - { kind: domain, pattern: youtu.be }
+    - { kind: domain, pattern: twitch.tv }
+    - { kind: domain, pattern: kick.com }
+    - { kind: domain, pattern: netflix.com }
+    - { kind: domain, pattern: primevideo.com }
+    - { kind: domain, pattern: disneyplus.com }
+    - { kind: domain, pattern: max.com }
+    - { kind: domain, pattern: canalplus.com }
+    - { kind: domain, pattern: crunchyroll.com }
+    - { kind: domain, pattern: dailymotion.com }
+    - { kind: domain, pattern: vimeo.com }
+    - { kind: domain, pattern: arte.tv }
+    - { kind: domain, pattern: france.tv }
+    - { kind: app_id, pattern: com.google.android.youtube }
+    - { kind: app_id, pattern: app.revanced.android.youtube }
+    - { kind: app_id, pattern: org.schabi.newpipe }
+    - { kind: app_id, pattern: com.github.libretube }
+    - { kind: app_id, pattern: tv.twitch.android.app }
+    - { kind: app_id, pattern: com.netflix.mediaclient }
+    - { kind: app_id, pattern: com.amazon.avod.thirdpartyclient }
+    - { kind: app_id, pattern: com.disney.disneyplus }
+    - { kind: app_id, pattern: com.canal.android.canal }
+
+- preset: clockblock/games@1
+  name: Games
+  matchers:
+    - { kind: domain, pattern: store.steampowered.com }
+    - { kind: domain, pattern: steamcommunity.com }
+    - { kind: domain, pattern: epicgames.com }
+    - { kind: domain, pattern: itch.io }
+    - { kind: domain, pattern: roblox.com }
+    - { kind: domain, pattern: poki.com }
+    - { kind: domain, pattern: crazygames.com }
+    - { kind: domain, pattern: chess.com }
+    - { kind: domain, pattern: lichess.org }
+    - { kind: app_id, pattern: com.valvesoftware.steam }
+    - { kind: app_id, pattern: com.roblox.client }
+    - { kind: app_id, pattern: com.chess }
+    - { kind: app_id, pattern: org.lichess.mobileapp }
+
+- preset: clockblock/news@1
+  name: News
+  matchers:
+    - { kind: domain, pattern: news.ycombinator.com }
+    - { kind: domain, pattern: news.google.com }
+    - { kind: domain, pattern: lemonde.fr }
+    - { kind: domain, pattern: lefigaro.fr }
+    - { kind: domain, pattern: liberation.fr }
+    - { kind: domain, pattern: francetvinfo.fr }
+    - { kind: domain, pattern: bfmtv.com }
+    - { kind: domain, pattern: 20minutes.fr }
+    - { kind: domain, pattern: ouest-france.fr }
+    - { kind: domain, pattern: mediapart.fr }
+    - { kind: domain, pattern: bbc.com }
+    - { kind: domain, pattern: bbc.co.uk }
+    - { kind: domain, pattern: cnn.com }
+    - { kind: domain, pattern: nytimes.com }
+    - { kind: domain, pattern: theguardian.com }
+
+- preset: clockblock/shopping@1
+  name: Shopping
+  matchers:
+    - { kind: domain, pattern: amazon.com }
+    - { kind: domain, pattern: amazon.fr }
+    - { kind: domain, pattern: ebay.com }
+    - { kind: domain, pattern: ebay.fr }
+    - { kind: domain, pattern: aliexpress.com }
+    - { kind: domain, pattern: temu.com }
+    - { kind: domain, pattern: shein.com }
+    - { kind: domain, pattern: etsy.com }
+    - { kind: domain, pattern: leboncoin.fr }
+    - { kind: domain, pattern: vinted.fr }
+    - { kind: domain, pattern: cdiscount.com }
+    - { kind: domain, pattern: fnac.com }
+    - { kind: app_id, pattern: com.amazon.mShop.android.shopping }
+    - { kind: app_id, pattern: com.einnovation.temu }
+    - { kind: app_id, pattern: fr.vinted }
+    - { kind: app_id, pattern: fr.leboncoin }

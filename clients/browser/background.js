@@ -1,0 +1,267 @@
+// clockblock browser extension (ADR 0030): activity source (active tab's
+// domain) and domain enforcer. Talks to clockblockd through the native
+// messaging host `org.clockblock.nmh`. Decides nothing: levels come from
+// the daemon's desired state. The last state is kept, so rules still apply
+// while the daemon restarts.
+"use strict";
+
+const NMH = "org.clockblock.nmh";
+const BLOCK_PAGE = browser.runtime.getURL("blocked.html");
+const IDLE_SECONDS = 180;
+
+let port = null;
+let connected = false;
+let nextId = 1;
+const callbacks = new Map();
+let state = null;
+let sourceName = "browser";
+let idleState = "active";
+let focusedWindow = null;
+let lastStatus = null;
+// Hosts whose friction was passed / warning shown, for this state version.
+let passed = new Set();
+let warned = new Set();
+
+// ---- daemon connection ----------------------------------------------------
+
+function call(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    if (!port || !connected) return reject(new Error("clockblockd is not reachable"));
+    const id = nextId++;
+    callbacks.set(id, { resolve, reject });
+    port.postMessage({ jsonrpc: "2.0", id, method, params });
+    setTimeout(() => {
+      if (callbacks.delete(id)) reject(new Error("no answer from clockblockd"));
+    }, 15000);
+  });
+}
+
+function connect() {
+  try {
+    port = browser.runtime.connectNative(NMH);
+  } catch (e) {
+    port = null;
+    setTimeout(connect, 5000);
+    return;
+  }
+  connected = true;
+  port.onMessage.addListener(onMessage);
+  port.onDisconnect.addListener(() => {
+    connected = false;
+    port = null;
+    for (const cb of callbacks.values()) cb.reject(new Error("disconnected"));
+    callbacks.clear();
+    updateBadge();
+    setTimeout(connect, 3000);
+  });
+  call("ipc.hello", { min: "1.0", max: "1.0", client: `extension-${sourceName}` })
+    .then(() => call("state.subscribe"))
+    .then((s) => {
+      applyState(s);
+      report();
+      refreshStatus();
+    })
+    .catch(() => {});
+}
+
+function onMessage(msg) {
+  if (msg.id !== undefined && callbacks.has(msg.id)) {
+    const cb = callbacks.get(msg.id);
+    callbacks.delete(msg.id);
+    if (msg.error) cb.reject(new Error(msg.error.message));
+    else cb.resolve(msg.result);
+    return;
+  }
+  if (msg.method === "state.changed") applyState(msg.params);
+  else if (msg.method === "notice") showNotice(msg.params);
+  else if (msg.method === "host.error") connected = false;
+}
+
+// ---- desired state ----------------------------------------------------------
+
+function applyState(s) {
+  if (!s || !Clockblock.newer(s, state)) return;
+  state = s;
+  passed = new Set();
+  warned = new Set();
+  browser.storage.local.set({ state });
+  enforceAllTabs();
+  updateBadge();
+  browser.runtime.sendMessage({ type: "state", state }).catch(() => {});
+}
+
+async function enforceAllTabs() {
+  const tabs = await browser.tabs.query({});
+  for (const tab of tabs) enforceTab(tab.id, tab.url);
+}
+
+function blockUrl(url, host, d) {
+  const q = new URLSearchParams({ url, host, mode: d.kind, secs: String(d.seconds) });
+  return `${BLOCK_PAGE}?${q}`;
+}
+
+function enforceTab(tabId, url) {
+  const host = Clockblock.hostOf(url || "");
+  if (!host) return;
+  const d = Clockblock.decide(state, host);
+  if (d.kind === "block" || (d.kind === "friction" && !passed.has(host))) {
+    browser.tabs.update(tabId, { url: blockUrl(url, host, d) }).catch(() => {});
+  } else if (d.kind === "warn") {
+    warn(host);
+  }
+}
+
+function warn(host) {
+  if (warned.has(host)) return;
+  warned.add(host);
+  browser.notifications.create(`warn-${host}`, {
+    type: "basic",
+    iconUrl: "icon.svg",
+    title: `clockblock: ${host}`,
+    message: "Close to its limit, or outside its time. Use it with intent.",
+  });
+}
+
+// Catch navigations before the page loads.
+browser.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.tabId < 0) return {};
+    const host = Clockblock.hostOf(details.url);
+    if (!host) return {};
+    const d = Clockblock.decide(state, host);
+    if (d.kind === "block" || (d.kind === "friction" && !passed.has(host))) {
+      return { redirectUrl: blockUrl(details.url, host, d) };
+    }
+    if (d.kind === "warn") warn(host);
+    return {};
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame"] },
+  ["blocking"]
+);
+
+// ---- activity source ----------------------------------------------------------
+
+async function activeTargets() {
+  const targets = [];
+  let st = "active";
+  if (focusedWindow !== null && idleState === "active") {
+    const [tab] = await browser.tabs.query({ active: true, windowId: focusedWindow });
+    const host = tab && Clockblock.hostOf(tab.url || "");
+    if (host) targets.push({ kind: "domain", host });
+  } else {
+    // Unfocused or idle: only what is playing sound still counts.
+    const audible = await browser.tabs.query({ audible: true });
+    for (const t of audible) {
+      const host = Clockblock.hostOf(t.url || "");
+      if (host) targets.push({ kind: "domain", host });
+    }
+    st = targets.length ? "background_media" : idleState === "active" ? "active" : "afk";
+  }
+  return { state: st, targets };
+}
+
+async function report() {
+  if (!connected) return;
+  const { state: st, targets } = await activeTargets();
+  call("activity.report", { source: sourceName, kind: "browser", state: st, targets }).catch(() => {});
+}
+
+browser.tabs.onActivated.addListener(() => report());
+browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.url) {
+    enforceTab(tabId, change.url);
+    if (tab.active) report();
+  }
+  if (change.audible !== undefined) report();
+});
+browser.windows.onFocusChanged.addListener((windowId) => {
+  focusedWindow = windowId === browser.windows.WINDOW_ID_NONE ? null : windowId;
+  report();
+});
+browser.idle.setDetectionInterval(IDLE_SECONDS);
+browser.idle.onStateChanged.addListener((s) => {
+  idleState = s;
+  report();
+});
+setInterval(report, 5000);
+
+// ---- status, notices, messages from pages ------------------------------------------
+
+async function refreshStatus() {
+  try {
+    lastStatus = await call("status");
+  } catch (_) {
+    lastStatus = null;
+  }
+  updateBadge();
+  return lastStatus;
+}
+setInterval(refreshStatus, 30000);
+
+function updateBadge() {
+  const text = !connected ? "off" : state && Clockblock.describe(state.default).kind !== "allow" ? "◉" : "";
+  browser.browserAction.setBadgeText({ text });
+  browser.browserAction.setBadgeBackgroundColor({ color: connected ? "#555" : "#b33" });
+}
+
+function showNotice(n) {
+  let title = "clockblock";
+  let message = "";
+  if (n.kind === "budget") {
+    title = n.name;
+    const lvl = Clockblock.describe(n.level).kind;
+    if (lvl === "warn") message = n.left_secs != null ? `${Clockblock.dur(n.left_secs)} left` : "Getting close.";
+    else if (lvl === "friction") message = "Limit reached: a short pause, then one more minute.";
+    else if (lvl === "block") message = `Time is up. Resets in ${Clockblock.dur(n.resets_in_secs)}.`;
+  } else if (n.kind === "change_applied") {
+    message = `Rule change applied: ${n.summary}`;
+  } else if (n.kind === "bypass_ended") {
+    message = "Bypass ended: your rules apply again.";
+  }
+  if (message) {
+    browser.notifications.create({ type: "basic", iconUrl: "icon.svg", title, message });
+  }
+  refreshStatus();
+}
+
+browser.runtime.onMessage.addListener((msg) => {
+  switch (msg.type) {
+    case "get":
+      return Promise.resolve({ state, connected, status: lastStatus });
+    case "status":
+      return refreshStatus().then((status) => ({ state, connected, status }));
+    case "explain":
+      return call("explain", { target: { kind: "domain", host: msg.host } });
+    case "passFriction":
+      passed.add(msg.host);
+      return Promise.resolve(true);
+    case "bypass":
+      return call("bypass.start", {
+        reason: msg.reason,
+        duration: msg.duration,
+        targets: msg.host ? [{ kind: "domain", host: msg.host }] : null,
+      });
+    case "endBypass":
+      return call("bypass.end");
+    default:
+      return undefined;
+  }
+});
+
+// ---- start ----------------------------------------------------------------------
+
+(async () => {
+  try {
+    const info = await browser.runtime.getBrowserInfo();
+    sourceName = (info.name || "browser").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  } catch (_) {}
+  const saved = await browser.storage.local.get("state");
+  if (saved.state) {
+    state = saved.state;
+    enforceAllTabs();
+  }
+  const win = await browser.windows.getLastFocused().catch(() => null);
+  focusedWindow = win && win.focused ? win.id : null;
+  updateBadge();
+  connect();
+})();

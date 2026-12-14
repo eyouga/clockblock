@@ -4,8 +4,30 @@ Open-source, self-hosted screen time tracking **and blocking**, with rules and
 budgets synchronised across all your devices and shared with the people you
 choose: your family, your partner, your friends.
 
-> Status: **design phase**, first code in `model/` and `core/`. Most of what
-> is described here is not built yet. Start with [`docs/README.md`](docs/README.md).
+> Status: **first usable version on macOS** (standalone, one device): daemon,
+> menu-bar helper and a Firefox-family (Zen) extension enforce your personal
+> rules. Android, the sync server and everything multi-user come next
+> ([roadmap](docs/roadmap.md)). The design is in [`docs/README.md`](docs/README.md).
+
+## Getting started (macOS)
+
+Needs [Nix](https://nixos.org) (for the Rust toolchain) and the Xcode
+Command Line Tools.
+
+```sh
+scripts/install-macos.sh                      # build, install, start
+clockblockctl example > ~/clockblock.yaml     # then edit it
+clockblockctl apply ~/clockblock.yaml
+clockblockctl status
+```
+
+Everything is also in the **control center** window: click ◷ in the menu
+bar, then *Open Clockblock…* (or open Clockblock from Spotlight). It shows
+your screen time and edits rules, categories and settings in place.
+`clockblockctl` is in `~/Library/Application Support/clockblock/bin/`. Stricter changes apply at once; looser ones wait 24 h
+(`clockblockctl pending`, `clockblockctl cancel <id>`). The emergency bypass
+(`clockblockctl bypass`, the menu bar, or the block page) always works and is
+logged. Uninstall: `clockblockctl uninstall`.
 
 ## What it does
 
@@ -26,26 +48,27 @@ choose: your family, your partner, your friends.
 
 | Platform | Status |
 |---|---|
-| Linux (KDE/Wayland first) | Full support, first client |
-| Browsers (Firefox, Chromium) | Extension |
-| Android | Full support |
-| macOS | Full support |
+| macOS | Full support, first client (standalone, then synced) |
+| Browsers (Firefox family incl. Zen first, then Chromium) | Extension |
+| Android | Full support, second client |
+| Linux (KDE/Wayland first) | Full support, after the sync server |
 | iOS | Best effort, after a feasibility prototype |
 | Windows | Later (contributions welcome) |
 
-## Repository layout (planned)
+## Repository layout
 
 ```
-server/            # central server (Rust, PostgreSQL)
-model/             # shared pure logic: permissions, precedence, time (server + client)
-core/              # shared client core (Rust library + desktop daemon)
-adapters/          # platform adapters (linux-kde, macos, android, ios, browser)
-apps/              # thin UIs (web UI, desktop shell, Android, iOS)
-extension/         # browser extension
-proto/             # protocol definitions + JSON schemas
-packaging/         # Dockerfile, Helm chart, NixOS module
-docs/              # this design
+model/             # shared pure logic: rules, precedence, permissions, time (server + client)
+core/              # shared client core: SQLite store, engine, presets, adapter ports
+desktop/           # clockblockd (daemon), clockblockctl (CLI), clockblock-nmh (browser host)
+clients/macos/     # menu-bar helper (Swift): activity source + app enforcer
+clients/browser/   # WebExtension (Firefox family): activity source + domain enforcer
+scripts/           # install scripts
+docs/              # the design (source of truth)
 ```
+
+Planned: `server/` (sync server), `clients/android/`, `proto/` (schemas),
+`packaging/` (Docker, Helm, NixOS).
 
 ## Contributing / agents
 

@@ -114,6 +114,8 @@ default 1 min), offline overuse, bypass time (if `bypass_counts_as_debt`).
   `receive_alerts` over them; push notification to them (default on for
   managed users).
 - Never a change request: nobody approves, delays or vetoes a bypass.
+- Personal defaults (`settings.bypass`): reason ≥ 10 characters, 15 min,
+  max 1 h, no delay.
 - `bypass_counts_as_debt` (default false). When on, bypass time is charged as
   debt to every budget rule the bypass suppressed during that time, each by
   the time it actually suppressed.

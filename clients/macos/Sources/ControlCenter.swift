@@ -1,0 +1,517 @@
+// The control center window: screen time, budgets, and every rule,
+// category and setting, editable in place. It edits a draft of the
+// desired bundle and saves it through the daemon like `clockblockctl apply`:
+// stricter changes apply at once, looser ones wait (shown before saving).
+
+import AppKit
+import SwiftUI
+
+enum Pane: String, CaseIterable, Identifiable, Hashable {
+    case today, screenTime, rules, categories, changes, settings
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .today: return "Today"
+        case .screenTime: return "Screen Time"
+        case .rules: return "Rules"
+        case .categories: return "Categories"
+        case .changes: return "Changes"
+        case .settings: return "Settings"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .today: return "sun.max"
+        case .screenTime: return "chart.bar.xaxis"
+        case .rules: return "list.bullet.rectangle"
+        case .categories: return "square.grid.2x2"
+        case .changes: return "clock.arrow.circlepath"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+enum Span: String, CaseIterable, Identifiable {
+    case day = "Day", week = "Week", month = "Month"
+    var id: String { rawValue }
+    var days: Int {
+        switch self {
+        case .day: return 1
+        case .week: return 7
+        case .month: return 30
+        }
+    }
+}
+
+/// What saving would do, from a dry run.
+struct ReviewReport: Identifiable {
+    enum Source { case draft, text(String) }
+    let id = UUID()
+    var source: Source
+    var applied: [JSON]
+    var waiting: [JSON]
+    var withdrawn: [String]
+    var isEmpty: Bool { applied.isEmpty && waiting.isEmpty && withdrawn.isEmpty }
+}
+
+let weekdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+final class ControlCenter: ObservableObject {
+    let client: DaemonClient
+
+    @Published var pane: Pane? = .today
+    @Published var connected = false
+    @Published var status: JSON = .null
+    @Published var current: JSON = .null
+    /// Current state plus waiting changes: what the owner asked for.
+    @Published var desired: JSON = .null
+    @Published var draft: JSON = .null
+    @Published var presets: [JSON] = []
+    @Published var history: [JSON] = []
+    @Published var screen: JSON = .null
+    @Published var todayScreen: JSON = .null
+    @Published var span: Span = .day { didSet { refreshScreen() } }
+    /// Last day of the shown range; nil = today.
+    @Published var endDay: Int? { didSet { refreshScreen() } }
+    @Published var selectedRule: String?
+    @Published var selectedCategory: String?
+    @Published var review: ReviewReport?
+    @Published var errorMessage: String?
+    @Published var saving = false
+    @Published var showBypass = false
+
+    init(client: DaemonClient) {
+        self.client = client
+    }
+
+    var dirty: Bool { !draft.isNull && draft != desired }
+    var pending: [JSON] { status["pending"].array }
+    var today: Int? { todayScreen["today"].int ?? screen["today"].int }
+
+    // MARK: loading
+
+    func refreshAll() {
+        connected = client.connected
+        refreshStatus()
+        refreshBundle()
+        refreshHistory()
+        refreshScreen()
+        if presets.isEmpty {
+            client.call("presets.list") { [weak self] r in
+                if case .success(let v) = r { self?.presets = JSON(v).array }
+            }
+        }
+    }
+
+    /// Cheap, every few seconds while the window is open.
+    func refreshLive() {
+        connected = client.connected
+        refreshStatus()
+        client.call("screentime.get", ["days": 1]) { [weak self] r in
+            if case .success(let v) = r { self?.todayScreen = JSON(v) }
+        }
+        if endDay == nil { refreshScreen() }
+    }
+
+    func refreshStatus() {
+        client.call("status") { [weak self] r in
+            if case .success(let v) = r { self?.status = JSON(v) }
+        }
+    }
+
+    func refreshBundle(force: Bool = false) {
+        client.call("bundle.get") { [weak self] r in
+            guard let self = self, case .success(let v) = r else { return }
+            let j = JSON(v)
+            let keepDraft = self.dirty && !force
+            self.current = j["current"]
+            self.desired = j["desired"]
+            if !keepDraft { self.draft = self.desired }
+        }
+    }
+
+    func refreshHistory() {
+        client.call("history.list", ["limit": 300]) { [weak self] r in
+            if case .success(let v) = r { self?.history = JSON(v).array }
+        }
+    }
+
+    func refreshScreen() {
+        var params: [String: Any] = ["days": span.days]
+        if let end = endDay { params["to"] = end }
+        client.call("screentime.get", params) { [weak self] r in
+            guard let self = self, case .success(let v) = r else { return }
+            let j = JSON(v)
+            self.screen = j
+            if self.endDay == nil && self.span == .day { self.todayScreen = j }
+        }
+    }
+
+    func daemonNotification(_ method: String) {
+        switch method {
+        case "state.changed", "notice", "rules.changed":
+            refreshStatus()
+            refreshBundle()
+            refreshHistory()
+        default:
+            break
+        }
+    }
+
+    // MARK: saving
+
+    func startReview() {
+        preview(["bundle": draft.any], source: .draft)
+    }
+
+    func importFile(_ text: String) {
+        preview(["text": text], source: .text(text))
+    }
+
+    private func preview(_ params: [String: Any], source: ReviewReport.Source) {
+        client.call("bundle.preview", params) { [weak self] r in
+            guard let self = self else { return }
+            switch r {
+            case .failure(let e):
+                self.errorMessage = e.description
+            case .success(let v):
+                let rep = JSON(v)
+                // Waiting changes that were already waiting keep their due time.
+                let known = Set(self.pending.map { "\($0["item"].string ?? "")@\($0["effective_ms"].int ?? 0)" })
+                let waiting = rep["pending"].array.filter {
+                    !known.contains("\($0["item"].string ?? "")@\($0["effective_ms"].int ?? 0)")
+                }
+                self.review = ReviewReport(
+                    source: source, applied: rep["applied"].array, waiting: waiting,
+                    withdrawn: rep["withdrawn"].array.compactMap { $0.string })
+            }
+        }
+    }
+
+    func save(_ report: ReviewReport) {
+        saving = true
+        let params: [String: Any]
+        switch report.source {
+        case .draft: params = ["bundle": draft.any]
+        case .text(let t): params = ["text": t]
+        }
+        client.call("bundle.apply", params) { [weak self] r in
+            guard let self = self else { return }
+            self.saving = false
+            switch r {
+            case .failure(let e):
+                self.errorMessage = e.description
+            case .success:
+                self.review = nil
+                self.refreshBundle(force: true)
+                self.refreshStatus()
+                self.refreshHistory()
+            }
+        }
+    }
+
+    func discard() {
+        draft = desired
+    }
+
+    func cancelPending(_ id: Int) {
+        client.call("pending.cancel", ["id": id]) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshAll()
+        }
+    }
+
+    func startBypass(reason: String, minutes: Int, done: @escaping (String?) -> Void) {
+        client.call("bypass.start", ["reason": reason, "duration": "\(minutes)m"]) { [weak self] r in
+            switch r {
+            case .failure(let e): done(e.description)
+            case .success: done(nil)
+            }
+            self?.refreshStatus()
+        }
+    }
+
+    func endBypass() {
+        client.call("bypass.end") { [weak self] _ in self?.refreshStatus() }
+    }
+
+    func export(_ done: @escaping (String?) -> Void) {
+        client.call("bundle.export") { r in
+            if case .success(let v) = r { done(JSON(v)["text"].string) } else { done(nil) }
+        }
+    }
+
+    // MARK: draft: rules
+
+    var ruleIds: [String] { draft["rules"].array.compactMap { $0["id"].string } }
+
+    func rule(_ id: String) -> JSON {
+        draft["rules"].array.first { $0["id"].string == id } ?? .null
+    }
+
+    func ruleBinding(_ id: String) -> Binding<JSON> {
+        Binding(get: { self.rule(id) }, set: { new in
+            var list = self.draft["rules"].array
+            if let i = list.firstIndex(where: { $0["id"].string == id }) {
+                list[i] = new
+                self.draft["rules"] = .array(list)
+            }
+        })
+    }
+
+    func ruleName(_ id: String) -> String {
+        let r = rule(id)
+        let n = r["name"].string ?? ""
+        return n.isEmpty ? id : n
+    }
+
+    func addRule(_ type: String, target: JSON? = nil) {
+        let id = uniqueId(type, taken: Set(ruleIds))
+        let targets: JSON = target.map { .array([$0]) } ?? .array([])
+        let workdays: JSON = ["mon", "tue", "wed", "thu", "fri"]
+        var spec: JSON
+        var name: String
+        switch type {
+        case "schedule":
+            name = "New schedule"
+            spec = ["targets": targets, "level": "block",
+                    "when": [["days": workdays, "start": "09:00", "end": "17:00"]]]
+        case "focus":
+            name = "New focus"
+            spec = ["allow_only": targets, "level": "block",
+                    "when": [["days": workdays, "start": "09:00", "end": "12:00"]]]
+        case "exception":
+            name = "New exception"
+            spec = ["targets": targets, "level": "allow"]
+        default:
+            name = "New budget"
+            spec = ["targets": targets, "limit": "1h", "window": "day", "levels": "default"]
+        }
+        if let t = target { name = "\(type.capitalized): \(targetLabel(t))" }
+        let rule: JSON = ["id": .string(id), "name": .string(name), "enabled": true,
+                          "type": .string(type), "schema_version": 1, "spec": spec]
+        draft["rules"] = .array(draft["rules"].array + [rule])
+        selectedRule = id
+        pane = .rules
+    }
+
+    func deleteRule(_ id: String) {
+        draft["rules"] = .array(draft["rules"].array.filter { $0["id"].string != id })
+        if selectedRule == id { selectedRule = nil }
+    }
+
+    func moveRules(from: IndexSet, to: Int) {
+        var list = draft["rules"].array
+        list.move(fromOffsets: from, toOffset: to)
+        draft["rules"] = .array(list)
+    }
+
+    // MARK: draft: categories
+
+    var categoryIds: [String] { draft["categories"].array.compactMap { $0["id"].string } }
+
+    func category(_ id: String) -> JSON {
+        draft["categories"].array.first { $0["id"].string == id } ?? .null
+    }
+
+    func categoryBinding(_ id: String) -> Binding<JSON> {
+        Binding(get: { self.category(id) }, set: { new in
+            var list = self.draft["categories"].array
+            if let i = list.firstIndex(where: { $0["id"].string == id }) {
+                list[i] = new
+                self.draft["categories"] = .array(list)
+            }
+        })
+    }
+
+    func categoryName(_ id: String) -> String {
+        let c = category(id)
+        if let n = c["name"].string, !n.isEmpty { return n }
+        if let p = c["preset"].string, let preset = presets.first(where: { $0["preset"].string == p }) {
+            return preset["name"].string ?? id
+        }
+        return id
+    }
+
+    func presetMatchers(_ preset: String?) -> [JSON] {
+        guard let p = preset else { return [] }
+        return presets.first { $0["preset"].string == p }?["matchers"].array ?? []
+    }
+
+    @discardableResult
+    func addCategory(name: String, preset: String?) -> String {
+        let id = uniqueId(slug(name.isEmpty ? "category" : name), taken: Set(categoryIds))
+        var c: JSON = ["id": .string(id), "matchers": []]
+        if !name.isEmpty { c["name"] = .string(name) }
+        if let p = preset { c["preset"] = .string(p) }
+        draft["categories"] = .array(draft["categories"].array + [c])
+        selectedCategory = id
+        pane = .categories
+        return id
+    }
+
+    func deleteCategory(_ id: String) {
+        draft["categories"] = .array(draft["categories"].array.filter { $0["id"].string != id })
+        if selectedCategory == id { selectedCategory = nil }
+    }
+
+    /// Adds an app or site to a category (from the screen time lists).
+    func add(_ target: JSON, toCategory id: String) {
+        let matcher: JSON
+        if let app = target["app"].string {
+            matcher = ["kind": "app_id", "pattern": .string(app)]
+        } else if let host = target["domain"].string {
+            matcher = ["kind": "domain", "pattern": .string(host)]
+        } else { return }
+        let binding = categoryBinding(id)
+        var c = binding.wrappedValue
+        if !c["matchers"].array.contains(matcher) {
+            c["matchers"] = .array(c["matchers"].array + [matcher])
+            binding.wrappedValue = c
+        }
+    }
+
+    /// Rules whose targets name this category.
+    func rulesUsing(category id: String) -> [String] {
+        draft["rules"].array.filter { r in
+            (r["spec"]["targets"].array + r["spec"]["allow_only"].array).contains { $0["category"].string == id }
+        }.compactMap { $0["id"].string }
+    }
+
+    // MARK: helpers
+
+    /// "“Video, 1 h a day” changed (looser)" from an engine change summary.
+    func describeChange(_ j: JSON) -> String {
+        let summary = j["summary"].string ?? ""
+        let parts = (j["item"].string ?? "").split(separator: " ", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return summary }
+        let (kind, id) = (parts[0], parts[1])
+        let named: (String, String) -> String = { list, id in
+            for b in [self.draft, self.desired, self.current] {
+                if let x = b[list].array.first(where: { $0["id"].string == id }),
+                   let n = x["name"].string, !n.isEmpty { return n }
+            }
+            return list == "categories" ? self.categoryName(id) : id
+        }
+        let what: String
+        switch kind {
+        case "rule": what = "Rule “\(named("rules", id))”"
+        case "category": what = "Category “\(named("categories", id))”"
+        default: what = "Settings"
+        }
+        let verb = summary.hasPrefix("add") ? "added" : summary.hasPrefix("remove") ? "removed" : "changed"
+        let dir = summary.hasSuffix("(tighten)") ? " (stricter)"
+            : summary.hasSuffix("(loosen)") ? " (looser)" : summary.hasSuffix("(no effect)") ? " (no effect on limits)" : ""
+        return "\(what) \(verb)\(dir)"
+    }
+
+    func pending(kind: String, id: String) -> JSON? {
+        pending.first { $0["item"].string == "\(kind) \(id)" }
+    }
+
+    func budget(_ ruleId: String) -> JSON? {
+        status["budgets"].array.first { $0["rule"].string == ruleId }
+    }
+
+    func targetLabel(_ t: JSON) -> String {
+        if let c = t["category"].string { return categoryName(c) }
+        if let a = t["app"].string { return AppCatalog.shared.name(a) }
+        if let d = t["domain"].string { return d }
+        return "?"
+    }
+
+    private func uniqueId(_ base: String, taken: Set<String>) -> String {
+        var n = 1
+        var id = base
+        while taken.contains(id) {
+            n += 1
+            id = "\(base)-\(n)"
+        }
+        return id
+    }
+}
+
+func slug(_ s: String) -> String {
+    let folded = s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+    var out = ""
+    for c in folded.unicodeScalars {
+        if CharacterSet.alphanumerics.contains(c) && c.isASCII { out.unicodeScalars.append(c) }
+        else if !out.hasSuffix("-") { out.append("-") }
+    }
+    let trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    return String(trimmed.prefix(40)).isEmpty ? "item" : String(trimmed.prefix(40))
+}
+
+func dateText(ms: Int) -> String {
+    Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
+}
+
+// MARK: window
+
+final class ControlCenterWindow: NSObject, NSWindowDelegate {
+    let model: ControlCenter
+    private var window: NSWindow?
+    private var timer: Timer?
+
+    init(model: ControlCenter) {
+        self.model = model
+    }
+
+    var isVisible: Bool { window?.isVisible == true }
+
+    func show(_ pane: Pane? = nil) {
+        if window == nil {
+            let host = NSHostingController(rootView: RootView().environmentObject(model))
+            let w = NSWindow(contentViewController: host)
+            w.title = "Clockblock"
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            w.setContentSize(NSSize(width: 1040, height: 700))
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            w.center()
+            w.setFrameAutosaveName("ControlCenter")
+            window = w
+        }
+        if let p = pane { model.pane = p }
+        NSApp.setActivationPolicy(.regular)
+        model.refreshAll()
+        model.refreshLive()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            self?.model.refreshLive()
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        timer?.invalidate()
+        timer = nil
+        NSApp.setActivationPolicy(.accessory)
+    }
+}
+
+/// App and Edit menus, so text fields get copy/paste and ⌘W closes.
+func installMainMenu() {
+    let main = NSMenu()
+    let appItem = NSMenuItem()
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: "Hide Clockblock", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    appMenu.addItem(.separator())
+    appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    appItem.submenu = appMenu
+    main.addItem(appItem)
+
+    let editItem = NSMenuItem()
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    edit.addItem(.separator())
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editItem.submenu = edit
+    main.addItem(editItem)
+    NSApp.mainMenu = main
+}

@@ -1,0 +1,1650 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clockblock walkthrough</title>
+<!-- Generated from docs/walkthrough.md with pandoc (gfm -> html5). Edit the .md, not this file. -->
+<style>
+:root {
+  --bg: #fbfaf8; --fg: #1d1d1f; --muted: #5f6368; --rule: #e3e1dc;
+  --accent: #b4441f; --code-bg: #f1efea; --table-head: #f4f2ee; --link: #1f5fb4;
+  --quote: #6b6b6b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #17181a; --fg: #e6e4df; --muted: #a3a19c; --rule: #33353a;
+    --accent: #f08a5d; --code-bg: #222428; --table-head: #202226; --link: #8ab4f8;
+    --quote: #a8a8a8;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #17181a; --fg: #e6e4df; --muted: #a3a19c; --rule: #33353a;
+  --accent: #f08a5d; --code-bg: #222428; --table-head: #202226; --link: #8ab4f8;
+  --quote: #a8a8a8;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+}
+.layout { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 1240px; margin: 0 auto; }
+main { padding: 32px 16px 96px; max-width: 880px; width: 100%; margin: 0 auto; min-width: 0; }
+nav#TOC { display: none; }
+@media (min-width: 1100px) {
+  .layout { grid-template-columns: 260px minmax(0, 1fr); gap: 24px; }
+  nav#TOC {
+    display: block; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto;
+    padding: 32px 8px 32px 20px; font-size: 13.5px; line-height: 1.45; border-right: 1px solid var(--rule);
+  }
+  nav#TOC > ul > li > a { display: none; }
+  nav#TOC ul { list-style: none; margin: 0; padding: 0; }
+  nav#TOC ul ul { padding-left: 0; }
+  nav#TOC ul ul ul { padding-left: 12px; }
+  nav#TOC li { margin: 3px 0; }
+  nav#TOC a { color: var(--muted); text-decoration: none; }
+  nav#TOC a:hover { color: var(--accent); }
+}
+h1, h2, h3, h4 { line-height: 1.25; scroll-margin-top: 16px; }
+h1 { font-size: 2rem; margin: 0 0 16px; letter-spacing: -0.01em; }
+h2 { font-size: 1.5rem; margin: 48px 0 12px; padding-top: 8px; border-top: 1px solid var(--rule); }
+h3 { font-size: 1.15rem; margin: 28px 0 8px; }
+a { color: var(--link); }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 32px 0; display: none; }
+blockquote { margin: 16px 0; padding: 4px 16px; border-left: 3px solid var(--accent); color: var(--quote); }
+code { font: 0.9em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
+table { display: block; overflow-x: auto; border-collapse: collapse; margin: 16px 0; font-size: 0.93rem; max-width: 100%; }
+th, td { border: 1px solid var(--rule); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--table-head); }
+.mermaid { margin: 20px 0; text-align: center; overflow-x: auto; }
+.mermaid svg { max-width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav id="TOC" aria-label="Contents">
+<ul>
+<li><a href="#clockblock-a-guided-walkthrough"
+id="toc-clockblock-a-guided-walkthrough">clockblock: a guided
+walkthrough</a>
+<ul>
+<li><a href="#1-the-big-picture" id="toc-1-the-big-picture">1. The big
+picture</a>
+<ul>
+<li><a href="#the-four-ports" id="toc-the-four-ports">The four
+ports</a></li>
+<li><a href="#the-enforcement-loop" id="toc-the-enforcement-loop">The
+enforcement loop</a></li>
+</ul></li>
+<li><a href="#2-a-day-in-the-life-alices-shared-social-budget"
+id="toc-2-a-day-in-the-life-alices-shared-social-budget">2. A day in the
+life: Alice's shared social budget</a>
+<ul>
+<li><a href="#morning-to-evening-leases"
+id="toc-morning-to-evening-leases">Morning to evening: leases</a></li>
+<li><a href="#the-next-day-offline-on-a-plane"
+id="toc-the-next-day-offline-on-a-plane">The next day: offline on a
+plane</a></li>
+<li><a href="#monday-2130-the-emergency-bypass"
+id="toc-monday-2130-the-emergency-bypass">Monday 21:30: the emergency
+bypass</a></li>
+</ul></li>
+<li><a href="#3-rules" id="toc-3-rules">3. Rules</a>
+<ul>
+<li><a href="#31-categories-and-matchers"
+id="toc-31-categories-and-matchers">3.1 Categories and matchers</a></li>
+<li><a href="#32-rule-types" id="toc-32-rule-types">3.2 Rule
+types</a></li>
+<li><a href="#33-owner-subject-author"
+id="toc-33-owner-subject-author">3.3 Owner, subject, author</a></li>
+<li><a href="#34-precedence-most-restrictive-wins-exceptions-per-rule"
+id="toc-34-precedence-most-restrictive-wins-exceptions-per-rule">3.4
+Precedence: most restrictive wins, exceptions per rule</a></li>
+<li><a href="#35-identity-versions-enforceability"
+id="toc-35-identity-versions-enforceability">3.5 Identity, versions,
+enforceability</a></li>
+</ul></li>
+<li><a href="#4-change-requests" id="toc-4-change-requests">4. Change
+requests</a></li>
+<li><a href="#5-permissions" id="toc-5-permissions">5. Permissions</a>
+<ul>
+<li><a href="#51-the-permissions" id="toc-51-the-permissions">5.1 The
+permissions</a></li>
+<li><a href="#52-the-self-grant" id="toc-52-the-self-grant">5.2 The
+self-grant</a></li>
+<li><a href="#53-presets" id="toc-53-presets">5.3 Presets</a></li>
+<li><a href="#54-consent-and-leaving-adults"
+id="toc-54-consent-and-leaving-adults">5.4 Consent and leaving
+(adults)</a></li>
+<li><a href="#55-minors-managed-accounts-and-guardians"
+id="toc-55-minors-managed-accounts-and-guardians">5.5 Minors, managed
+accounts and guardians</a></li>
+</ul></li>
+<li><a href="#6-auth-and-devices" id="toc-6-auth-and-devices">6. Auth
+and devices</a></li>
+<li><a href="#7-versioning-and-the-handshake"
+id="toc-7-versioning-and-the-handshake">7. Versioning and the
+handshake</a></li>
+<li><a href="#8-the-code" id="toc-8-the-code">8. The code</a>
+<ul>
+<li><a href="#81-model" id="toc-81-model">8.1
+<code>model/</code></a></li>
+<li><a href="#82-core" id="toc-82-core">8.2 <code>core/</code></a></li>
+<li><a href="#83-what-the-tests-prove"
+id="toc-83-what-the-tests-prove">8.3 What the tests prove</a></li>
+<li><a href="#84-not-built-yet" id="toc-84-not-built-yet">8.4 Not built
+yet</a></li>
+</ul></li>
+<li><a href="#9-deferred-and-open" id="toc-9-deferred-and-open">9.
+Deferred and open</a></li>
+<li><a href="#10-questions" id="toc-10-questions">10. Questions</a>
+<ul>
+<li><a href="#confirmed-in-the-code"
+id="toc-confirmed-in-the-code">Confirmed in the code</a></li>
+<li><a href="#spec-gaps-and-contradictions"
+id="toc-spec-gaps-and-contradictions">Spec gaps and
+contradictions</a></li>
+<li><a href="#nits" id="toc-nits">Nits</a></li>
+</ul></li>
+</ul></li>
+</ul>
+</nav>
+<main>
+<h1 id="clockblock-a-guided-walkthrough">clockblock: a guided
+walkthrough</h1>
+<blockquote>
+<p>Written on 2026-11-07, before the v0 prototype, as a plain-language
+tour of the design and of the code that exists so far. It explains the
+design and changes nothing. If it disagrees with a spec, <strong>the
+spec wins</strong>. Questions and possible contradictions found while
+writing it are collected in <a href="#10-questions">§10</a>.</p>
+</blockquote>
+<p><strong>Contents</strong></p>
+<ol type="1">
+<li><a href="#1-the-big-picture">The big picture</a></li>
+<li><a href="#2-a-day-in-the-life-alices-shared-social-budget">A day in
+the life: Alice's shared social budget</a></li>
+<li><a href="#3-rules">Rules</a></li>
+<li><a href="#4-change-requests">Change requests</a></li>
+<li><a href="#5-permissions">Permissions</a></li>
+<li><a href="#6-auth-and-devices">Auth and devices</a></li>
+<li><a href="#7-versioning-and-the-handshake">Versioning and the
+handshake</a></li>
+<li><a href="#8-the-code">The code</a></li>
+<li><a href="#9-deferred-and-open">Deferred and open</a></li>
+<li><a href="#10-questions">Questions</a></li>
+</ol>
+<p><strong>In one paragraph.</strong> clockblock tracks screen time and
+enforces limits on every device you own, using one set of rules for all
+of them. A self-hosted server holds the truth: who you are, who may do
+what to whom, which rules apply, and how much you have used across
+devices. Every device runs the same Rust <strong>core</strong>, which
+keeps a local copy of that truth and enforces from it, so blocking still
+works on a plane. Small per-platform <strong>adapters</strong> do the
+OS-specific work: they see what is on screen, block it, show
+notifications and wake up on push. Who may set or relax whose limits is
+not built from fixed roles. It is built from <strong>circles</strong> of
+people and explicit <strong>grants</strong>, with consent rules, so
+families, couples and friend groups all use the same model.</p>
+<hr />
+<h2 id="1-the-big-picture">1. The big picture</h2>
+<p>Specs: <a href="design.md">design.md</a>, <a
+href="architecture.md">architecture.md</a>, <a
+href="client.md">client.md</a>. ADRs <a
+href="adr/0001-central-server.md">0001</a>, <a
+href="adr/0003-modular-monolith.md">0003</a>, <a
+href="adr/0013-shared-rust-core.md">0013</a>, <a
+href="adr/0014-declarative-enforcement-capabilities.md">0014</a>.</p>
+<pre class="mermaid"><code>flowchart TB
+  idp[&quot;OIDC provider&lt;br/&gt;(Authentik, Keycloak, Kanidm...)&quot;]
+  subgraph srv[&quot;clockblock server: one Rust binary + PostgreSQL&quot;]
+    mods[&quot;auth · directory · rules · changes&lt;br/&gt;ingest · budgets · sync · push&lt;br/&gt;audit · api · ops&quot;]
+  end
+  web[&quot;Web UI&lt;br/&gt;rules, circles, approvals, audit&quot;]
+  subgraph desk[&quot;Desktop: Linux, macOS&quot;]
+    dcore[&quot;core daemon&lt;br/&gt;(system service, SQLite)&quot;]
+    dad[&quot;adapters&lt;br/&gt;KWin script, overlay...&quot;]
+    dui[&quot;thin UI + clockblockctl&quot;]
+    ext[&quot;browser extension&quot;]
+  end
+  subgraph mob[&quot;Phone: Android&quot;]
+    mcore[&quot;core as a library (UniFFI)&lt;br/&gt;in a foreground service, SQLite&quot;]
+    mad[&quot;adapters (Kotlin)&quot;]
+    mui[&quot;thin UI&quot;]
+  end
+  idp --&gt;|&quot;login + admin claim&quot;| srv
+  web &lt;--&gt;|&quot;HTTPS&quot;| srv
+  dcore &lt;--&gt;|&quot;WebSocket /sync/v1&quot;| srv
+  mcore &lt;--&gt;|&quot;WebSocket, or push wake-up + HTTPS&quot;| srv
+  dui --&gt;|&quot;intents over a local socket&quot;| dcore
+  ext --&gt;|&quot;native messaging&quot;| dcore
+  dcore --&gt; dad
+  mui --&gt;|&quot;intents over FFI&quot;| mcore
+  mcore --&gt; mad</code></pre>
+<p>There are four layers, each with one job:</p>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Job</th>
+<th>Never does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Server</strong></td>
+<td>Source of truth for users, circles, grants, rules, devices and
+combined usage. Validates every change, computes aggregates, hands out
+leases, sends pushes</td>
+<td>Answer "may I open TikTok right now?" (that would break offline
+use)</td>
+</tr>
+<tr>
+<td><strong>Core</strong> (one Rust codebase)</td>
+<td>Holds a local copy (SQLite), counts usage, evaluates rules, manages
+leases, debt and bypass, and computes the <strong>desired
+state</strong></td>
+<td>Platform-specific work</td>
+</tr>
+<tr>
+<td><strong>Adapters</strong></td>
+<td>Observe activity, enforce, notify, receive push</td>
+<td>Decide anything</td>
+</tr>
+<tr>
+<td><strong>UIs</strong></td>
+<td>Show core state, send <strong>intents</strong> ("start bypass", "ask
+for more time")</td>
+<td>Decide anything</td>
+</tr>
+</tbody>
+</table>
+<p>The server is a <strong>modular monolith</strong>: one binary whose
+modules each own their own tables and talk only through Rust interfaces
+and in-process domain events (for example <code>directory</code> emits
+<code>GrantChanged</code>, then <code>rules</code> recomputes which
+exceptions may override what). Self-hosters run one container; a module
+can still be split out later.</p>
+<h3 id="the-four-ports">The four ports</h3>
+<p>The core talks to the platform only through four traits (<a
+href="../core/src/ports.rs"><code>core/src/ports.rs</code></a>):</p>
+<pre class="mermaid"><code>flowchart LR
+  src[&quot;ActivitySource&lt;br/&gt;what is the user doing?&quot;] --&gt;|&quot;ActivityEvent&quot;| core((&quot;core&quot;))
+  core --&gt;|&quot;DesiredState&lt;br/&gt;(declarative)&quot;| enf[&quot;Enforcer&lt;br/&gt;make reality match&quot;]
+  enf --&gt;|&quot;ReconcileReport&lt;br/&gt;(what I could not do)&quot;| core
+  core --&gt;|&quot;Notification&quot;| notif[&quot;Notifier&quot;]
+  notif --&gt;|&quot;user pressed a button&quot;| core
+  push[&quot;PushTransport&quot;] --&gt;|&quot;sync now&quot;| core</code></pre>
+<p>The most important idea here is <strong>declarative
+enforcement</strong>. The core never says "block Steam now". It says
+"here is version 57 of the world: Steam → Block, youtube.com → Warn,
+everything else Allow". The adapter reconciles toward it, and
+re-applying the same version does nothing. This makes enforcement
+restart-safe: on boot, the adapter re-applies the last persisted state
+before the network is even up. Every adapter also <strong>declares its
+capabilities</strong>, so if the Linux enforcer can't do domains, the
+server shows "not enforceable on this device" instead of failing
+silently.</p>
+<h3 id="the-enforcement-loop">The enforcement loop</h3>
+<p>Every few seconds (default 5 s), or when an event arrives, the core
+runs this loop:</p>
+<pre><code>usage  = server aggregate (as of my last acked upload) + my usage since then
+state  = evaluate(rules, usage, schedules, exceptions, bypass, now)
+if state changed: enforcer.reconcile(state)
+notify on threshold crossings (80 % warn, ...)</code></pre>
+<p>(This is the <a href="protocol.md#4-sync-semantics">protocol.md
+§4</a> form; architecture.md still shows an older formula, see <a
+href="#10-questions">§10</a>.)</p>
+<p>Data flows in two directions. <strong>Usage goes up</strong>: events
+go into SQLite and then get uploaded with counter deltas. <strong>Rules
+come down</strong>: a rule change in the UI goes through the server's
+checks, gets a new rule set version, sends <code>sync.now</code> to the
+devices, the core pulls the change, recomputes the desired state and
+reconciles.</p>
+<hr />
+<h2 id="2-a-day-in-the-life-alices-shared-social-budget">2. A day in the
+life: Alice's shared social budget</h2>
+<p>Specs: <a href="budgets.md">budgets.md</a>, <a
+href="protocol.md#4-sync-semantics">protocol.md §4</a>. ADRs <a
+href="adr/0008-configurable-offline-allowance.md">0008</a>, <a
+href="adr/0009-overuse-report-or-debt.md">0009</a>, <a
+href="adr/0012-emergency-bypass.md">0012</a>, <a
+href="adr/0021-precomputed-rollups.md">0021</a>.</p>
+<p><strong>Setup.</strong> Alice is a self-limiter. In her personal
+scope she has one rule: <em>Social: 60 min/day, combined, overuse =
+debt</em>, with the <code>default</code> escalation profile. She has a
+phone and a laptop. The day starts at 04:00 (<code>day_start</code>).
+Lease defaults: <code>lease_max</code> 10 min, <code>lease_min</code> 1
+min, TTL 15 min, renew at 50 % used.</p>
+<h3 id="morning-to-evening-leases">Morning to evening: leases</h3>
+<p>A <strong>lease</strong> is a slice of the remaining budget that one
+device may spend without asking the server. Because of leases, a device
+can check the budget locally every second and still share one hour with
+the other devices.</p>
+<pre class="mermaid"><code>sequenceDiagram
+  autonumber
+  participant P as Phone (core)
+  participant S as Server
+  participant L as Laptop (core)
+  Note over P: 08:00 Alice opens a social app
+  P-&gt;&gt;S: lease.request(social-daily, today, wanted 10 min)
+  S--&gt;&gt;P: lease.grant 10 min (60 left, 1 active device)
+  Note over P: counts locally, no network per check
+  P-&gt;&gt;S: counters.upload + lease.request (renewal at 50 percent used)
+  Note over L: 12:00 Alice opens a social site
+  L-&gt;&gt;S: lease.request(wanted 10 min)
+  S--&gt;&gt;L: lease.grant = min(10, remaining / 2 devices, 10)
+  S--&gt;&gt;P: aggregates: combined total as of your seq N
+  Note over P,L: evening: 52 min used, 8 left, 2 active devices
+  P-&gt;&gt;S: lease.request
+  S--&gt;&gt;P: 4 min
+  L-&gt;&gt;S: lease.request
+  S--&gt;&gt;L: 4 min
+  Note over P,L: at 48 min (80 percent): Warn. At 60: Friction 60 s, one grace minute, then Block</code></pre>
+<p>How the numbers work:</p>
+<ul>
+<li><strong>Grant size</strong> is
+<code>min(wanted, remaining / active_devices, lease_max)</code>. A
+device counts as active if it holds a lease or reported usage for the
+rule within the last lease TTL.</li>
+<li><strong>When less than <code>lease_min</code> is left</strong>, the
+first device to ask gets the remainder and the others get 0. Their local
+lease runs out, so they block.</li>
+<li><strong>While online</strong>, the most the budget can be overshot
+is about the sum of the outstanding leases.</li>
+<li><strong>Combined usage</strong> comes from the server as "the total
+as of <em>your</em> last acknowledged upload <code>seq</code>". The
+device adds only what it recorded after that seq. For example, the
+server says "30 min as of your seq 41", the phone has 3 min recorded
+since then, so its estimate is 33 min. This works for both counting
+modes: <code>count_once</code> (the default) takes the wall-clock union
+across devices, and <code>count_each</code> adds them up.</li>
+<li><strong>Counters</strong> are per-device G-counters: each device's
+value only grows, and merging takes the max per device, then sums.
+Duplicated or reordered uploads give the same result.</li>
+</ul>
+<h3 id="the-next-day-offline-on-a-plane">The next day: offline on a
+plane</h3>
+<table>
+<thead>
+<tr>
+<th>Time</th>
+<th>What happens</th>
+<th>Phone's view</th>
+<th>Server's view</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>09:00</td>
+<td>Phone syncs, then goes into airplane mode</td>
+<td>20 used, 40 left</td>
+<td>20 used</td>
+</tr>
+<tr>
+<td>09:15–09:30</td>
+<td>Alice uses the laptop (online) in the lounge for 15 min</td>
+<td>—</td>
+<td>35 used</td>
+</tr>
+<tr>
+<td>10:00–14:00</td>
+<td>On the plane, the phone spends its offline allowance</td>
+<td><code>full</code> lets it spend the 40 it knew about</td>
+<td>—</td>
+</tr>
+<tr>
+<td>14:30</td>
+<td>Landing, the phone reconnects and uploads</td>
+<td></td>
+<td>20 + 15 + 40 = <strong>75</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>offline_allowance = full</code> (the default) lets a device
+spend the whole remaining budget as of its last sync. Other options are
+<code>fraction(p)</code>, <code>fixed(d)</code> and
+<code>lease_only</code>. The default is generous on purpose, so a strict
+default never locks someone out of something important. ADR 0008 accepts
+the abuse risk.</li>
+<li>Offline time is counted with the <strong>monotonic</strong> clock,
+so changing the wall clock doesn't help. On reconnect the server
+compares the clocks and flags <code>clock_skew_detected</code> if they
+disagree.</li>
+<li><strong>Overuse = 15 min → debt.</strong> It goes to the
+<code>debt_ledger</code> and comes off the next windows, at most
+<code>debt_max_per_window</code> (50 % of the limit = 30 min) per
+window, and it expires after 7 windows. Tomorrow Alice has <strong>45
+min</strong>. With <code>overuse: report</code> instead, the overuse
+would only be shown, and tomorrow would start fresh.</li>
+<li>Forgiving the debt is a <code>loosen</code> change: for her own
+personal rule, it follows her personal loosen policy (24 h delay).</li>
+</ul>
+<h3 id="monday-2130-the-emergency-bypass">Monday 21:30: the emergency
+bypass</h3>
+<p>Social is blocked, but Alice must reach someone through a messaging
+site. From the block page she starts an <strong>emergency
+bypass</strong>:</p>
+<ol type="1">
+<li>She types a reason of at least 10 characters. Optional friction (a
+delay or a phrase to type) can be configured.</li>
+<li>It lasts 15 min by default (the maximum is configurable) and can be
+ended early. It covers one target, a category, or everything, as
+configured.</li>
+<li>It is <strong>never a change request</strong>: nobody approves,
+delays or vetoes it, it works offline, and the enforcer must never block
+the bypass path.</li>
+<li>It is logged in <code>bypasses</code> and in the audit log, and
+pushed to every holder of <code>receive_alerts</code> over her. Alice
+has none, but Léo's parents would get the push (design scenario 3).</li>
+<li>If <code>bypass_counts_as_debt</code> is on (the default is off),
+each budget rule the bypass suppressed is charged the time it actually
+suppressed.</li>
+<li>If <code>bypass_rate_limit</code> is exceeded, the bypass
+<strong>still works</strong>: it only raises an alert.</li>
+</ol>
+<blockquote>
+<p><strong>Built so far:</strong> none of the budget, lease, debt or
+bypass logic exists yet. The code has the pieces they will stand on:
+<code>Level</code> (Allow → Block), the injectable <code>Clock</code>
+with separate wall and monotonic time, and the <code>DesiredState</code>
+/ <code>ActiveBypass</code> types. See <a href="#8-the-code">§8</a>.</p>
+</blockquote>
+<hr />
+<h2 id="3-rules">3. Rules</h2>
+<p>Spec: <a href="rules.md">rules.md</a>. ADRs <a
+href="adr/0010-rule-precedence.md">0010</a>, <a
+href="adr/0018-ui-first-rules.md">0018</a>, <a
+href="adr/0024-rules-owned-by-circles.md">0024</a>.</p>
+<h3 id="31-categories-and-matchers">3.1 Categories and matchers</h3>
+<p>A <strong>category</strong> ("Social", "Games", "Homework") is the
+cross-platform thing that rules talk about. Each category has
+<strong>matchers</strong> per platform: <code>app_id</code> (Android,
+macOS bundle id), <code>exe</code>/<code>desktop_file</code> (desktop),
+<code>domain</code> (subdomains included), <code>title_regex</code>,
+<code>url_regex</code>. Matchers on titles and URLs only work if that
+data is collected at all. The project ships versioned community
+<strong>presets</strong> (<code>clockblock/social@3</code>); users fork
+them to customise, and can import blocklists (hosts files, plain domain
+lists, AdGuard/uBlock domain rules).</p>
+<h3 id="32-rule-types">3.2 Rule types</h3>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>In plain words</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>budget</code></td>
+<td>"60 min/day of Social, shared across devices" (window: day / week /
+month / custom)</td>
+</tr>
+<tr>
+<td><code>schedule</code></td>
+<td>"No Games 21:00–07:00"</td>
+</tr>
+<tr>
+<td><code>focus</code></td>
+<td>"Only Homework apps 17:00–18:00" (an allowlist)</td>
+</tr>
+<tr>
+<td><code>exception</code></td>
+<td>"Allow the school app even when blocked", with a
+<code>priority</code></td>
+</tr>
+<tr>
+<td><code>limit_count</code></td>
+<td>"Open Instagram at most 5 times" (later)</td>
+</tr>
+</tbody>
+</table>
+<p>A budget does not flip straight to "blocked". It
+<strong>escalates</strong>:</p>
+<pre><code>80 %          → Warn (notification)
+100 %         → Friction (wait 60 s), with one &quot;1 more minute&quot; grace
+100 % + grace → Block</code></pre>
+<p>There are three escalation presets: <code>gentle</code> (warn only),
+<code>default</code>, and <code>strict</code> (block at 100 %).</p>
+<h3 id="33-owner-subject-author">3.3 Owner, subject, author</h3>
+<p>Every rule has three "who" fields, and they are deliberately
+different:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Values</th>
+<th>Why it matters</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>owner</strong></td>
+<td>instance, a circle, or a user's personal scope</td>
+<td>Whose policy and whose grants apply to changes. The rule
+<strong>belongs</strong> to it</td>
+</tr>
+<tr>
+<td><strong>subject</strong></td>
+<td>a user, a device, or all members of the owning circle</td>
+<td>Who is limited</td>
+</tr>
+<tr>
+<td><strong>author</strong></td>
+<td>the user who wrote it</td>
+<td>Recorded only. They can always fix or retract it, but they don't own
+it</td>
+</tr>
+</tbody>
+</table>
+<p>So if Bob writes a rule in <em>Family</em> and later leaves
+<em>Family</em>, the rule stays (by default
+<code>on_author_leave = keep</code>). Rule options such as
+<code>day_start</code> or <code>offline_allowance</code> resolve as
+<strong>rule → owner's defaults → instance defaults</strong>. A user in
+five circles therefore never gets ambiguous settings, because each rule
+reads its own owner's defaults.</p>
+<h3 id="34-precedence-most-restrictive-wins-exceptions-per-rule">3.4
+Precedence: most restrictive wins, exceptions per rule</h3>
+<pre class="mermaid"><code>flowchart TD
+  t([&quot;target at time T&lt;br/&gt;e.g. Minecraft at 21:30&quot;]) --&gt; bp{&quot;emergency bypass&lt;br/&gt;active for it?&quot;}
+  bp --&gt;|&quot;yes&quot;| allowb[&quot;Allow (logged)&quot;]
+  bp --&gt;|&quot;no&quot;| each[&quot;for EACH base rule that applies&lt;br/&gt;(budget, schedule, focus)&quot;]
+  each --&gt; lvl[&quot;compute its level&lt;br/&gt;(budgets use usage + leases)&quot;]
+  lvl --&gt; cand{&quot;exceptions whose may_override&lt;br/&gt;lists THIS rule?&quot;}
+  cand --&gt;|&quot;none&quot;| keep[&quot;keep the rule&#39;s level&quot;]
+  cand --&gt;|&quot;some&quot;| win[&quot;pick one: highest priority,&lt;br/&gt;then stricter level, then lowest id&quot;]
+  win --&gt; lax{&quot;winner laxer&lt;br/&gt;than the rule?&quot;}
+  lax --&gt;|&quot;yes&quot;| repl[&quot;this rule&#39;s level := the exception&#39;s level&quot;]
+  lax --&gt;|&quot;no&quot;| keep
+  keep --&gt; mx[&quot;strictest level across all rules wins&quot;]
+  repl --&gt; mx
+  mx --&gt; dec[&quot;Decision: level + because + exceptions&quot;]</code></pre>
+<p>The key rule is that <strong>an exception can only relax a rule its
+author could have loosened</strong>: the author must hold
+<code>loosen_rules</code> over the subject <em>through that rule's
+owner</em>. The client can't check grants itself, so the server ships
+every exception with a precomputed <code>may_override</code> list of
+rule lineages, and recomputes it whenever rules, grants or memberships
+change.</p>
+<p><strong>Worked example</strong> (this mirrors the tests in <a
+href="../model/src/precedence.rs"><code>precedence.rs</code></a>). Léo
+opens Minecraft at 21:30.</p>
+<table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Owner</th>
+<th>Level now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>r1 "No games after 21:00" (by Bob)</td>
+<td>Family</td>
+<td>Block</td>
+</tr>
+<tr>
+<td>r2 "Games: confirm first" (by Maya)</td>
+<td>Study buddies</td>
+<td>Friction (confirm)</td>
+</tr>
+<tr>
+<td>e1 Léo's "Minecraft OK", priority 10</td>
+<td>Léo personal</td>
+<td>may override: Léo's personal rules only</td>
+</tr>
+<tr>
+<td>e2 Bob's "Minecraft OK on Saturdays"</td>
+<td>Family</td>
+<td>may override: r1</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>On a weekday, e1 can't touch r1 or r2, so the result is
+<strong>Block</strong> (because r1). A child's exception never overrides
+a guardian's rule.</li>
+<li>On a Saturday, e2 relaxes r1 to Allow, but Bob isn't in Study
+buddies, so r2 still applies: <strong>Friction (confirm)</strong>,
+because r2. Even a guardian's exception never reaches a rule outside
+their reach.</li>
+</ul>
+<p>Every decision carries a <strong>because chain</strong>, so the block
+page can say <em>"Blocked by Social 1h/day (circle Family, set by Bob).
+0 min left. Resets at 04:00."</em> The same answer comes from
+<code>clockblockctl explain &lt;target&gt;</code> and from
+<code>/api/v1/devices/{id}/explain</code>.</p>
+<h3 id="35-identity-versions-enforceability">3.5 Identity, versions,
+enforceability</h3>
+<ul>
+<li>A rule has a stable <strong>lineage id</strong>. Each edit adds a
+revision, and counters, debt, leases and <code>may_override</code> all
+refer to the lineage. So tightening 60 → 50 min keeps today's
+usage.</li>
+<li>The <strong>rule set version</strong> (one per subject user) bumps
+on any change that affects them. Clients sync deltas from it. Edits
+carry the version they were based on, so a stale edit is rejected
+(optimistic concurrency).</li>
+<li>The server checks each rule against each device's declared
+capabilities and gives one of <code>enforced</code>,
+<code>partially_enforced</code>, <code>not_enforceable</code> (with a
+reason) or <code>pending_client_update</code>. Design scenario 5 is an
+example: "No games after 21:00 cannot be enforced on Léo's tablet".</li>
+<li>Rules are <strong>UI-first</strong>, with versioned export/import
+bundles. Git mode is designed but deferred.</li>
+</ul>
+<hr />
+<h2 id="4-change-requests">4. Change requests</h2>
+<p>Spec: <a href="rules.md#6-change-requests">rules.md §6</a>. ADR <a
+href="adr/0023-change-requests-and-policies.md">0023</a> (supersedes
+0011).</p>
+<p>Every mutation of a <strong>rule, policy or setting</strong> goes
+through one pipeline. The pipeline asks one question: <em>does the
+person asking already hold the permission, through the owner?</em></p>
+<pre class="mermaid"><code>flowchart TD
+  a[&quot;Someone wants to change a rule, policy or setting&quot;] --&gt; dir[&quot;direction, computed structurally:&lt;br/&gt;tighten / loosen / neutral&lt;br/&gt;(mixed or unknown = loosen)&quot;]
+  dir --&gt; neu{&quot;neutral?&lt;br/&gt;(rename, description)&quot;}
+  neu --&gt;|&quot;yes&quot;| now[&quot;applied immediately&quot;]
+  neu --&gt;|&quot;no&quot;| perm{&quot;requester holds the permission&lt;br/&gt;THROUGH THE OWNER?&lt;br/&gt;tighten_rules / loosen_rules /&lt;br/&gt;manage_settings / forgive_debt&quot;}
+  perm --&gt;|&quot;yes&quot;| change[&quot;CHANGE&lt;br/&gt;owner&#39;s policy for that direction:&lt;br/&gt;immediate, delayed(d), approval(1)&quot;]
+  perm --&gt;|&quot;no&quot;| req[&quot;REQUEST&lt;br/&gt;approval(1, 72 h, reject)&lt;br/&gt;by approve_requests holders through the owner&quot;]
+  req --&gt; any{&quot;any eligible approver&lt;br/&gt;(never the requester)?&quot;}
+  any --&gt;|&quot;no&quot;| refused[&quot;refused at once, with the reason&quot;]
+  any --&gt;|&quot;yes&quot;| pend[&quot;pending&quot;]</code></pre>
+<p>The lifecycle of a change request:</p>
+<pre class="mermaid"><code>stateDiagram-v2
+  [*] --&gt; pending: created, policy copied from the owner
+  [*] --&gt; applied: immediate policy, or neutral
+  pending --&gt; applied: delay elapsed, approved, or timeout with on_timeout apply
+  pending --&gt; rejected: rejected, or timeout with on_timeout reject
+  pending --&gt; cancelled: requester cancels
+  pending --&gt; expired: permission gone when applying
+  applied --&gt; [*]
+  rejected --&gt; [*]
+  cancelled --&gt; [*]
+  expired --&gt; [*]</code></pre>
+<p><strong>Direction is structural.</strong> The server does not
+simulate every future decision. It classifies the action: creating a
+rule, raising a level, lowering a limit, adding targets or enabling a
+rule is <code>tighten</code>. Retracting, disabling, lowering a level,
+raising a limit or adding any exception is <code>loosen</code>.</p>
+<p><strong>Policies</strong> (one per owner and direction):
+<code>immediate</code>, <code>delayed(d)</code>,
+<code>approval(k, timeout, on_timeout)</code> (only k = 1 in v1), and
+<code>delayed_unless_vetoed</code> (reserved). Safety bounds that no
+owner can override:</p>
+<ul>
+<li><code>d ≤ policy_delay_max</code> (7 days).</li>
+<li>Every approval has a timeout.</li>
+<li>A policy with nobody able to approve is rejected when saved.</li>
+<li>The <strong>personal scope</strong> only allows
+<code>immediate</code> and <code>delayed</code>, because you can't leave
+yourself, so you must never be stuck waiting on others.</li>
+<li>Editing a policy is itself a change under the <strong>old</strong>
+policy.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Scope</th>
+<th>tighten</th>
+<th>loosen</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Personal</td>
+<td>immediate</td>
+<td>delayed(24 h)</td>
+</tr>
+<tr>
+<td>Family preset</td>
+<td>immediate</td>
+<td>immediate (only guardians hold <code>loosen_rules</code>)</td>
+</tr>
+<tr>
+<td>Requests (any scope)</td>
+<td>—</td>
+<td>approval(1, 72 h, reject)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Who can remove a rule.</strong> Every path goes through the
+owner's <code>loosen</code> policy:</p>
+<ul>
+<li>the <strong>author</strong>, always, even with only
+<code>tighten_rules</code>, so mistakes can be fixed;</li>
+<li>anyone with <code>manage_rules</code> in the owning circle;</li>
+<li>the <strong>subject</strong>, if they hold <code>loosen_rules</code>
+through the owner. Otherwise they send a request, or they leave the
+circle;</li>
+<li>anyone else with <code>loosen_rules</code> through the owner.</li>
+</ul>
+<p><strong>Examples</strong></p>
+<ul>
+<li>Alice loosens her personal limit from 1 h to 2 h. It's a change, and
+the personal loosen policy applies: it stays pending for 24 h and only
+she can cancel it. Tightening it back to 1 h applies immediately.</li>
+<li>Léo asks for 15 more minutes:</li>
+</ul>
+<pre class="mermaid"><code>sequenceDiagram
+  participant L as Léo&#39;s tablet
+  participant S as Server
+  participant B as Bob&#39;s phone
+  L-&gt;&gt;S: request.create(+15 min on &quot;Games 1 h/day&quot;)
+  Note over S: Léo lacks loosen_rules through Family, so this is a REQUEST
+  S-&gt;&gt;B: push: alert with an opaque id
+  B-&gt;&gt;S: fetch details, approve
+  Note over S: re-check that Bob still holds approve_requests through Family
+  S-&gt;&gt;S: create a 15 min exception on behalf of Family
+  S--&gt;&gt;L: request.resolved + new rule set version
+  Note over L: core recomputes the DesiredState, Games allowed for 15 min</code></pre>
+<p>The approved exception carries <strong>the request's
+authority</strong>: its <code>may_override</code> is the owner's rules
+over Léo, not whatever Bob could loosen himself.</p>
+<p><strong>Not change requests</strong>, because they have their own
+fixed flows in <a href="permissions.md">permissions.md</a>: grants,
+invitations, memberships, locks, converting or releasing managed
+accounts, exits, and the emergency bypass.</p>
+<hr />
+<h2 id="5-permissions">5. Permissions</h2>
+<p>Spec: <a href="permissions.md">permissions.md</a>. ADRs <a
+href="adr/0022-circles-and-grants.md">0022</a>, <a
+href="adr/0025-adult-consent-and-revocation.md">0025</a>, <a
+href="adr/0026-guardian-permission-and-minor-accounts.md">0026</a>.</p>
+<p>There are <strong>no roles</strong> in the data model. "Parent",
+"partner" and "accountability buddy" are presets in the UI, built from
+five primitives:</p>
+<pre class="mermaid"><code>erDiagram
+  USER ||--o{ MEMBERSHIP : &quot;is in&quot;
+  CIRCLE ||--o{ MEMBERSHIP : &quot;has&quot;
+  CIRCLE ||--o{ GRANT : &quot;gives&quot;
+  USER ||--o{ GRANT : &quot;holds as grantee&quot;
+  GRANT }o--|| SUBJECT : &quot;is over (user, device or the circle)&quot;
+  GRANT ||--o{ ACCEPTANCE : &quot;consented per subject&quot;
+  CIRCLE ||--o{ RULE : &quot;owns&quot;
+  CIRCLE ||--o{ SELF_GRANT_REDUCTION : &quot;imposes&quot;
+  USER ||--o{ SELF_GRANT_REDUCTION : &quot;accepts&quot;</code></pre>
+<ul>
+<li><strong>User</strong>, with two flags: <code>minor</code> and
+<code>managed</code> (§5.5).</li>
+<li><strong>Circle</strong>: a named group (family, couple, friends, a
+class). It owns rules, grants and settings. Membership is
+many-to-many.</li>
+<li><strong>Membership</strong>: <code>open</code> or
+<code>locked</code>, with a status of <code>invited</code>,
+<code>pending_approval</code>, <code>active</code> or
+<code>leaving</code>.</li>
+<li><strong>Grant</strong>: <em>grantee</em> holds <em>permissions</em>
+over a <em>subject</em>, given inside a circle. It only counts while
+<strong>both</strong> people are effective members (<code>active</code>
+or <code>leaving</code>). A grant over the whole circle covers everyone
+<strong>except the grantee</strong>.</li>
+<li><strong>Personal scope</strong>: everyone's own implicit scope,
+holding their personal rules and their <strong>self-grant</strong>.</li>
+</ul>
+<h3 id="51-the-permissions">5.1 The permissions</h3>
+<table>
+<thead>
+<tr>
+<th>Permission</th>
+<th>Allows</th>
+<th>Checked</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>view_usage</code>, <code>view_details</code></td>
+<td>See durations; see titles/URLs (if collected)</td>
+<td>merged</td>
+</tr>
+<tr>
+<td><code>receive_alerts</code></td>
+<td>Bypass used, device silent, rule not enforceable</td>
+<td>merged</td>
+</tr>
+<tr>
+<td><code>manage_devices</code></td>
+<td>Enroll/revoke the subject's devices</td>
+<td>merged</td>
+</tr>
+<tr>
+<td><code>decide_data_on_removal</code></td>
+<td>Decide what happens to their data</td>
+<td>merged</td>
+</tr>
+<tr>
+<td><code>tighten_rules</code></td>
+<td>Create rules, make them stricter</td>
+<td><strong>through owner</strong></td>
+</tr>
+<tr>
+<td><code>loosen_rules</code></td>
+<td>Relax, add exceptions, remove</td>
+<td><strong>through owner</strong></td>
+</tr>
+<tr>
+<td><code>approve_requests</code></td>
+<td>Approve others' requests</td>
+<td><strong>through owner</strong></td>
+</tr>
+<tr>
+<td><code>forgive_debt</code></td>
+<td>Cancel debt</td>
+<td><strong>through owner</strong></td>
+</tr>
+<tr>
+<td><code>guardian</code></td>
+<td>Guardianship of one child</td>
+<td>managing circles only</td>
+</tr>
+<tr>
+<td><code>manage_rules</code> / <code>_settings</code> /
+<code>_members</code> / <code>_grants</code></td>
+<td>Circle-level administration</td>
+<td>in that circle</td>
+</tr>
+</tbody>
+</table>
+<p><strong>"Merged" and "through owner"</strong> is the most important
+distinction in the design:</p>
+<ul>
+<li><strong>merged</strong> is the union over every circle. It answers
+"can Bob <em>see</em> Léo's usage at all?"</li>
+<li><strong>through owner</strong> only counts grants from the circle
+that <strong>owns the rule</strong>. This is what makes "the friend
+group can loosen what the friend group set, and nothing else" hold.
+Holding <code>loosen_rules</code> over Léo in <em>Study buddies</em>
+gives no power over <em>Family</em>'s rules.</li>
+</ul>
+<pre class="mermaid"><code>flowchart TD
+  q[&quot;Can A loosen rule R over subject S?&quot;] --&gt; own{&quot;who owns R?&quot;}
+  own --&gt;|&quot;instance&quot;| adm{&quot;A is an instance admin?&quot;}
+  adm --&gt;|&quot;yes&quot;| ok0[&quot;yes&quot;]
+  adm --&gt;|&quot;no&quot;| no0[&quot;no&quot;]
+  own --&gt;|&quot;personal scope of U&quot;| me{&quot;A = S = U?&quot;}
+  me --&gt;|&quot;yes&quot;| sg[&quot;yes, via the self-grant&lt;br/&gt;(personal loosen policy, e.g. 24 h)&quot;]
+  me --&gt;|&quot;no&quot;| no1[&quot;no&quot;]
+  own --&gt;|&quot;circle c&quot;| same{&quot;A = S?&quot;}
+  same --&gt;|&quot;yes&quot;| no2[&quot;no: circle grants never cover the grantee&lt;br/&gt;(send a request, or leave)&quot;]
+  same --&gt;|&quot;no&quot;| mem{&quot;A and S both effective&lt;br/&gt;members of c?&quot;}
+  mem --&gt;|&quot;no&quot;| no3[&quot;no&quot;]
+  mem --&gt;|&quot;yes&quot;| gr[&quot;A&#39;s grants in c: active or revoking,&lt;br/&gt;covering S (S, S&#39;s device, or the circle)&quot;]
+  gr --&gt; cons{&quot;S consented to it?&lt;br/&gt;(not needed if S is managed)&quot;}
+  cons --&gt;|&quot;no&quot;| skip[&quot;that grant is ignored&quot;]
+  cons --&gt;|&quot;yes&quot;| cap[&quot;perms ∩ cap(S, c)&lt;br/&gt;cap = everything unless S is a minor not locked in c&quot;]
+  cap --&gt; has{&quot;loosen_rules left?&quot;}
+  has --&gt;|&quot;yes&quot;| chg[&quot;CHANGE under c&#39;s loosen policy&quot;]
+  has --&gt;|&quot;no&quot;| rq[&quot;REQUEST, approved by someone else&quot;]</code></pre>
+<p>A rule's author can also always edit or retract it (§4). That path
+sits outside this check.</p>
+<h3 id="52-the-self-grant">5.2 The self-grant</h3>
+<ul>
+<li><strong>Your personal scope is always yours.</strong> You always
+hold <code>view_usage</code>, <code>view_details</code>,
+<code>tighten_rules</code>, <code>loosen_rules</code> and
+<code>forgive_debt</code> over your personal rules. Loosening is bounded
+by your personal policy (the 24 h delay), but nobody can lock you out of
+your own settings.</li>
+<li><strong>Circle rules are never yours to loosen</strong>, because
+circle grants never cover the grantee. That single rule makes "Mutual
+control" work: Sam can relax Alice's limits, and Alice can only
+ask.</li>
+<li>A circle may <strong>reduce</strong> only three things over
+yourself: <code>manage_devices</code>,
+<code>decide_data_on_removal</code> and <code>receive_alerts</code>. For
+example, a control group can stop you from unenrolling your own laptop.
+Adults must accept a reduction, it only counts while you are in that
+circle, and leaving lifts it.</li>
+</ul>
+<pre><code>self-grant = everything − ⋃ accepted reductions from circles you are in</code></pre>
+<h3 id="53-presets">5.3 Presets</h3>
+<table>
+<thead>
+<tr>
+<th>Preset</th>
+<th>Who holds what</th>
+<th>Default policies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Personal</strong></td>
+<td>only the self-grant</td>
+<td>tighten immediate, loosen 24 h</td>
+</tr>
+<tr>
+<td><strong>Family</strong></td>
+<td>each guardian: a guardianship grant + all user-level permissions
+over each child + circle admin. The child loses
+<code>manage_devices</code> and <code>decide_data_on_removal</code></td>
+<td>everything immediate</td>
+</tr>
+<tr>
+<td><strong>Accountability partners</strong></td>
+<td>each over the others: view, tighten, approve, alerts</td>
+<td>loosen 24 h</td>
+</tr>
+<tr>
+<td><strong>Mutual control</strong></td>
+<td>each over the others: view, tighten, <strong>loosen</strong>,
+approve, alerts</td>
+<td>others' changes immediate; you can only request</td>
+</tr>
+<tr>
+<td><strong>Control group</strong></td>
+<td>members manage everyone except themselves; members lose
+<code>manage_devices</code></td>
+<td>as Mutual control</td>
+</tr>
+</tbody>
+</table>
+<h3 id="54-consent-and-leaving-adults">5.4 Consent and leaving
+(adults)</h3>
+<p>ADR 0025 is the one place where <strong>safety beats
+customisability</strong>. These rules are fixed:</p>
+<ol type="1">
+<li><strong>Consent.</strong> A grant over you applies only after you
+accept it, and the same goes for an increase. Consent is per grant
+<strong>and per subject</strong>, so a circle-wide grant is accepted by
+each member separately.</li>
+<li><strong>Transparency.</strong> You see every grant over you, and
+every use of it.</li>
+<li><strong>Exit.</strong> You can always revoke a grant over you, or
+leave. This takes effect after the circle's <code>revoke_cooldown</code>
+(default 48 h, snapshotted when you start, capped at 7 days). Nobody can
+block it.</li>
+<li><strong>During the cooldown</strong> the circle's rules still apply,
+but no <em>new</em> tightening can be created over you.</li>
+<li>The others are notified.</li>
+</ol>
+<pre class="mermaid"><code>stateDiagram-v2
+  [*] --&gt; invited: invite (manage_members)
+  invited --&gt; pending_approval: a managed child accepts, a guardian must approve
+  invited --&gt; active: accepts, recording consent to the existing grants
+  pending_approval --&gt; active: guardian approves
+  active --&gt; leaving: adult starts the exit, cooldown snapshotted
+  leaving --&gt; [*]: cooldown elapsed
+  active --&gt; [*]: removed, or a child leaves an open circle (immediate)</code></pre>
+<pre class="mermaid"><code>stateDiagram-v2
+  [*] --&gt; proposed: proposed by a manage_grants holder
+  proposed --&gt; active: grantee accepts
+  active --&gt; revoking: self-managed subject revokes, cooldown starts
+  revoking --&gt; revoked: cooldown elapsed
+  active --&gt; revoked: holder gives it up (immediate)</code></pre>
+<p>A grant that is <code>active</code> still only applies to a given
+subject once that subject has accepted it (unless the subject is
+managed), and outside managing circles it is clipped by a minor's
+incoming cap.</p>
+<h3 id="55-minors-managed-accounts-and-guardians">5.5 Minors, managed
+accounts and guardians</h3>
+<p><code>minor</code> is a stored flag: protective defaults everywhere
+except where the user is locked. <code>managed</code> is
+<strong>derived, never stored</strong>: the account has at least one
+guardian, and it implies <code>minor</code> (<a
+href="adr/0027-derived-managed-and-own-guardianship.md">ADR
+0027</a>).</p>
+<pre class="mermaid"><code>stateDiagram-v2
+  [*] --&gt; adult: OIDC login (default)
+  [*] --&gt; minor: OIDC claim marks a minor (off by default)
+  [*] --&gt; managed: guardian creates a child profile (no OIDC account needed)
+  minor --&gt; managed: guardian link, both confirm, admin approves
+  adult --&gt; managed: admin conversion
+  managed --&gt; adult: release by an admin, or by all guardians
+  managed --&gt; minor: the last guardianship ends (exit, giving up, unlock, removal, admin)</code></pre>
+<ul>
+<li><strong><code>guardian</code></strong> is an explicit permission. It
+comes only from a <em>guardianship grant</em> that names <strong>one
+child</strong>, created by the guardianship flows. It counts only in a
+circle where that child is <strong>locked</strong> (a <em>managing
+circle</em>), and only for an adult who accepted it. Locking never
+creates guardianship, and <code>guardian</code> inside an ordinary or
+circle-wide grant is ignored. Both are attack scenarios tested in the
+code.</li>
+<li>A guardian can lock and unlock the child's memberships, remove the
+child from a managing circle, edit the child's incoming cap and
+<code>join_approval</code>, issue enrollment codes, and agree to release
+the child. Co-guardians are added by a grant plus acceptance, and they
+<strong>cannot remove each other</strong> (that needs an admin). They
+also can't end each other's guardianship by unlocking or removing the
+child: only you end your own (ADR 0027).</li>
+<li><strong>Locked vs open.</strong> Grants over a child in a locked
+circle are uncapped. Everywhere else they are clipped by the child's
+<strong>incoming cap</strong> (default: <code>view_usage</code>,
+<code>tighten_rules</code>, <code>receive_alerts</code>). So open
+circles can only make things <em>stricter or more social</em>, never
+laxer or more invasive. That is design scenario 7: Léo's friends can add
+limits but never relax one.</li>
+<li><strong><code>join_approval</code></strong>:
+<code>when_granting</code> (default) means a guardian approves joins
+that would bring grants over the child, and any later new or increased
+grant. <code>always</code> means every join needs approval. Leaving an
+open circle never needs approval.</li>
+<li>A <strong>minor without a guardian</strong> is self-managed: they
+consent themselves and are capped everywhere.
+<code>minor_requires_guardian_below_age</code> can restrict them to
+their personal scope, because the GDPR digital-consent age varies from
+13 to 16 by country.</li>
+</ul>
+<p>The evaluator in one formula (<a
+href="permissions.md#7-effective-permissions">permissions.md
+§7</a>):</p>
+<pre><code>through(A, S, c) = ⋃ strip(g, user_level(g.perms) ∩ cap(S, c))
+                   over A&#39;s effective grants in c that cover S, consented by S,
+                   with A ≠ S and both effective members of c
+merged(A, S)     = through(A, S, personal) ∪ ⋃_c through(A, S, c)</code></pre>
+<hr />
+<h2 id="6-auth-and-devices">6. Auth and devices</h2>
+<p>Spec: <a href="auth.md">auth.md</a>, <a
+href="client.md#8-enrollment">client.md §8</a>, <a
+href="protocol.md#5-rest-for-enrollment">protocol.md §5</a>. ADRs <a
+href="adr/0005-generic-oidc-admin-claim-only.md">0005</a>, <a
+href="adr/0007-device-tokens-and-deprovisioning.md">0007</a>.</p>
+<ul>
+<li><strong>Any OIDC provider</strong>, with no provider-specific code.
+Users are created on their first login, keyed by (<code>iss</code>,
+<code>sub</code>). The email is only for display.</li>
+<li>The provider decides <strong>one thing</strong>: who is an instance
+admin, through a configurable claim (<code>groups</code> contains
+<code>clockblock-admins</code>). It is re-evaluated at every login. Who
+manages whom lives in the app (§5), not in the provider.</li>
+<li><strong>Child profiles</strong> have no IdP account. They exist only
+in the app and use device tokens. An OIDC identity can be linked later
+with a link code.</li>
+<li><strong>Devices</strong> get their own opaque token. The server
+stores only its hash, the token is scoped to that one device, rotated,
+and revocable. It is independent of the OIDC session, so a
+guardian-enrolled tablet keeps working.</li>
+</ul>
+<pre class="mermaid"><code>sequenceDiagram
+  participant B as Bob (web UI)
+  participant S as Server
+  participant T as Léo&#39;s new tablet
+  B-&gt;&gt;S: issue an enrollment code for Léo (needs manage_devices over Léo)
+  S--&gt;&gt;B: one-time code ABCD-1234 + QR, short TTL
+  B-&gt;&gt;T: types or scans the code
+  T-&gt;&gt;S: POST /api/v1/devices/enroll (code, name, platform, capabilities)
+  S--&gt;&gt;T: device_id + device token + sync_url
+  Note over T: token stored in OS secure storage
+  T-&gt;&gt;S: WebSocket /sync/v1 with Bearer token, then hello</code></pre>
+<ul>
+<li><strong>Re-enrolling</strong> a device needs local root/admin, or a
+code from someone with <code>manage_devices</code> over its
+<em>current</em> owner. So a child can't move their tablet to another
+account.</li>
+<li><strong>Revocation</strong>: by the owner, a
+<code>manage_devices</code> holder or an admin. What the device does
+then follows <code>devices.on_revoke</code>. A managed child's devices
+keep the last state and show "contact your guardian".</li>
+<li><strong>Deprovisioning.</strong> OIDC doesn't announce deleted
+users, so clockblock uses three mechanisms: back-channel logout
+(Authentik supports it), periodic refresh-token re-validation (Authelia
+relies on this), and admin action. What happens to the data
+(<code>delete</code> / <code>archive</code> / <code>ask</code>) is an
+admin policy, and GDPR erasure always wins.</li>
+</ul>
+<hr />
+<h2 id="7-versioning-and-the-handshake">7. Versioning and the
+handshake</h2>
+<p>Spec: <a href="versioning.md">versioning.md</a>, <a
+href="protocol.md#2-handshake">protocol.md §2</a>. ADR <a
+href="adr/0015-version-everything-handshake.md">0015</a>.</p>
+<p><strong>Everything that is stored or sent has a version</strong>:
+network and IPC protocols (<code>major.minor</code>), feature flags,
+each rule type's schema, the event format, each message, both DB schemas
+(forward-only migrations), export bundles
+(<code>clockblock.bundle/v1</code>), preset lists
+(<code>social@3</code>), and releases (SemVer). New permissions default
+to <em>not granted</em>, and the model ignores permission names it
+doesn't know.</p>
+<pre class="mermaid"><code>sequenceDiagram
+  participant C as Client core
+  participant S as Server
+  C-&gt;&gt;S: hello: protocol 1.0 to 1.3, features, schemas, capabilities, health, clock, last_ruleset_version
+  alt a common protocol exists and the client is new enough
+    S--&gt;&gt;C: welcome: protocol 1.3, feature intersection, schemas, deprecation notice
+    S--&gt;&gt;C: ruleset delta since version 41, aggregates, leases
+  else no common protocol or client too old
+    S--&gt;&gt;C: reject client_too_old
+    Note over C: keeps enforcing its last state, shows &quot;update required&quot;
+  end</code></pre>
+<ul>
+<li>The server picks the <strong>highest common protocol</strong> and
+the <strong>intersection</strong> of features. Minor bumps are additive,
+and the server supports the current and the previous major.</li>
+<li>A rule that needs a feature the client lacks is marked
+<code>pending_client_update</code> on that device and is <strong>never
+dropped silently</strong>.</li>
+<li>The capabilities sent in <code>hello</code> feed the per-device
+enforceability shown in the UI (§3.5).</li>
+<li>After the handshake, one WebSocket carries everything: uploads
+(events, counters, bypasses, reconcile reports) go up; rule sets,
+aggregates, leases, debt and <code>sync.now</code> come down. Sleeping
+phones get a <strong>push</strong> that only says "wake up and sync"
+(native WebSocket, UnifiedPush/ntfy, and later an APNs relay). Nothing
+sensitive goes through a third party.</li>
+</ul>
+<hr />
+<h2 id="8-the-code">8. The code</h2>
+<p>Two crates, about 2,500 lines, <strong>48 tests</strong> (46 in
+<code>model</code>, 2 in <code>core</code>). <code>cargo fmt</code>,
+<code>clippy -D warnings</code> and <code>cargo test</code> must all
+pass.</p>
+<pre class="mermaid"><code>flowchart LR
+  subgraph model[&quot;clockblock-model (pure: no I/O, no async, no real time)&quot;]
+    ids[&quot;ids.rs&quot;]
+    level[&quot;level.rs&quot;]
+    time[&quot;time.rs&quot;]
+    serde_ms[&quot;serde_ms.rs&quot;]
+    prec[&quot;precedence.rs&quot;]
+    perm[&quot;permissions.rs&quot;]
+  end
+  subgraph core[&quot;clockblock-core&quot;]
+    ports[&quot;ports.rs&quot;]
+    testing[&quot;testing.rs (feature testing)&quot;]
+  end
+  prec --&gt; level
+  prec --&gt; ids
+  perm --&gt; ids
+  ports --&gt; level
+  ports --&gt; time
+  testing --&gt; ports
+  server[&quot;server (future)&quot;] -.-&gt; model
+  core --&gt; model</code></pre>
+<p><code>model</code> is shared by the server and the client core, so a
+permission check or a precedence decision gives <strong>the same answer
+everywhere</strong>.</p>
+<h3 id="81-model">8.1 <code>model/</code></h3>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it contains</th>
+<th>Spec</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../model/src/ids.rs"><code>ids.rs</code></a></td>
+<td>Typed UUID ids: <code>UserId</code>, <code>CircleId</code>,
+<code>DeviceId</code>, <code>GrantId</code>, <code>LineageId</code>.
+Mixing up a user and a circle id is a compile error</td>
+<td>rules.md §6.5</td>
+</tr>
+<tr>
+<td><a href="../model/src/level.rs"><code>level.rs</code></a></td>
+<td><code>Level</code> (Allow &lt; Warn &lt; Friction &lt; Block) and
+<code>FrictionKind</code>. <code>cmp_strictness</code> is a
+<strong>total</strong> order: inside Friction, a longer delay &gt;
+typing a phrase &gt; confirming. <code>strictest()</code> returns Allow
+for an empty list</td>
+<td>rules.md §4</td>
+</tr>
+<tr>
+<td><a href="../model/src/time.rs"><code>time.rs</code></a></td>
+<td><code>Timestamp</code> = wall (<code>UnixMillis</code>) + monotonic
+(<code>MonotonicNanos</code>). <code>Clock</code> trait,
+<code>SystemClock</code>, and <code>FakeClock</code> with
+<code>advance</code> (both clocks) and <code>set_wall</code> (simulates
+the user changing the clock)</td>
+<td>AGENTS "time is injectable", budgets.md §4</td>
+</tr>
+<tr>
+<td><a href="../model/src/serde_ms.rs"><code>serde_ms.rs</code></a></td>
+<td>Sends a <code>Duration</code> as integer milliseconds on the
+wire</td>
+<td>protocol.md</td>
+</tr>
+<tr>
+<td><a
+href="../model/src/precedence.rs"><code>precedence.rs</code></a></td>
+<td><code>resolve(base, exceptions) -&gt; Decision</code>, the §3.4
+flowchart. The caller has already computed each rule's level and each
+exception's <code>may_override</code></td>
+<td>rules.md §4, ADR 0010</td>
+</tr>
+<tr>
+<td><a
+href="../model/src/permissions.rs"><code>permissions.rs</code></a></td>
+<td>The whole permission model as a pure evaluator over a
+<code>Directory</code> snapshot (below)</td>
+<td>permissions.md §2–§7</td>
+</tr>
+</tbody>
+</table>
+<p><strong><code>permissions.rs</code> in detail</strong></p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Permission</code>, <code>PermissionSet</code></td>
+<td>14 permissions in a <code>u16</code> bitset, serialised as a list of
+names. <strong>Unknown names are dropped</strong> on read, so a newer
+server can't crash an older client</td>
+</tr>
+<tr>
+<td><code>default_incoming_cap()</code></td>
+<td><code>view_usage</code>, <code>tighten_rules</code>,
+<code>receive_alerts</code></td>
+</tr>
+<tr>
+<td><code>Account</code> (<code>ADULT</code>, <code>MINOR</code>; only
+<code>minor</code> is stored), <code>Lock</code>,
+<code>MembershipStatus</code>, <code>Membership</code>,
+<code>Subject</code>, <code>GrantStatus</code>, <code>Grant</code>,
+<code>SelfGrantReduction</code></td>
+<td>The primitives from §5. <code>is_effective()</code> = active or
+leaving / active or revoking</td>
+</tr>
+<tr>
+<td><code>Directory</code></td>
+<td>The snapshot the evaluator reads: accounts, memberships, device
+owners, grants, per-subject acceptances, reductions, incoming caps</td>
+</tr>
+<tr>
+<td><code>Owner</code> (<code>Instance</code> / <code>Personal</code> /
+<code>Circle</code>), <code>Source</code>, <code>Effective</code></td>
+<td>Every permission keeps its sources (sorted), so the UI can say "via
+Family"</td>
+</tr>
+<tr>
+<td><code>is_managed</code></td>
+<td><strong>Derived</strong> (ADR 0027): at least one counting
+guardianship grant over the user. Reads only stored flags and locks, so
+it can't recurse</td>
+</tr>
+<tr>
+<td><code>is_locked</code></td>
+<td>A lock only counts on a <strong>managed</strong> account (stale
+locks on adults are ignored)</td>
+</tr>
+<tr>
+<td><code>cap(subject, circle)</code></td>
+<td>Everything, unless the subject is a minor who isn't locked there, in
+which case it's their incoming cap or the default</td>
+</tr>
+<tr>
+<td><code>self_grant(user)</code></td>
+<td>Everything user-level, minus accepted reductions from circles you're
+in (for managed users, from managing circles only), clipped to the three
+reducible permissions, and never <code>guardian</code></td>
+</tr>
+<tr>
+<td><code>through(A, S, owner)</code></td>
+<td><strong>The core check</strong> for tighten, loosen, approve and
+forgive. Personal scope = self-grant only. Circle = A's effective grants
+in c covering S, consented, ∩ cap, with <code>guardian</code> stripped
+unless it is a real guardianship grant</td>
+</tr>
+<tr>
+<td><code>merged(A, S)</code></td>
+<td>Union over the personal scope and every circle of S. For visibility
+and devices</td>
+</tr>
+<tr>
+<td><code>through_device</code>, <code>merged_device</code></td>
+<td>The same, plus grants that name that one device</td>
+</tr>
+<tr>
+<td><code>in_circle(user, circle)</code></td>
+<td>Circle-level <code>manage_*</code> from grants whose subject is the
+circle</td>
+</tr>
+<tr>
+<td><code>guardians_of(child)</code></td>
+<td>Members of managing circles who hold <code>guardian</code> through
+them</td>
+</tr>
+<tr>
+<td><code>can_lock</code>, <code>can_unlock</code>,
+<code>can_remove_member</code>, <code>can_tighten_new</code>,
+<code>can_grant</code>, <code>can_propose_guardian</code></td>
+<td>The fixed directory flows from permissions.md §2, §5 and §6.
+Unlocking and removing a child refuse to end another guardian's
+guardianship</td>
+</tr>
+</tbody>
+</table>
+<h3 id="82-core">8.2 <code>core/</code></h3>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it contains</th>
+<th>Spec</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../core/src/ports.rs"><code>ports.rs</code></a></td>
+<td>The four adapter traits and their types: <code>Target</code>,
+<code>Health</code>, <code>ActivityEvent</code>,
+<code>SourceCapabilities</code>, <code>CollectionPolicy</code>,
+<code>DesiredState { epoch, version, entries, bypass }</code>,
+<code>EnforcerCapabilities</code>, <code>ReconcileReport</code>,
+<code>Notification</code>, <code>PushKind</code>,
+<code>PushMessage</code>. This file is the reference for the signatures
+in client.md</td>
+<td>client.md §4, ADR 0013/0014</td>
+</tr>
+<tr>
+<td><a href="../core/src/testing.rs"><code>testing.rs</code></a></td>
+<td><code>FakeEnforcer</code>: follows the enforcer contract
+(idempotent, ignores stale versions, resets on a new epoch,
+<strong>reports</strong> unsupported entries instead of dropping them,
+honours an active bypass)</td>
+<td>client.md §4 "Guarantees", AGENTS §5</td>
+</tr>
+</tbody>
+</table>
+<h3 id="83-what-the-tests-prove">8.3 What the tests prove</h3>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Tests</th>
+<th>Shows that</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Level order</td>
+<td><code>order</code></td>
+<td>Block &gt; any Friction &gt; Warn &gt; Allow; longer delays are
+stricter</td>
+</tr>
+<tr>
+<td>Clock</td>
+<td><code>wall_change_does_not_affect_monotonic</code></td>
+<td>Moving the wall clock back doesn't change elapsed monotonic
+time</td>
+</tr>
+<tr>
+<td>Precedence</td>
+<td><code>most_restrictive_wins</code>, <code>school_app_allowed</code>,
+<code>exception_never_tightens</code>,
+<code>equal_priority_more_restrictive_exception_wins</code>,
+<code>higher_priority_wins_even_if_laxer</code></td>
+<td>The basic rules of §3.4</td>
+</tr>
+<tr>
+<td>Precedence, safety</td>
+<td><code>exception_relaxes_only_what_it_may_override</code>,
+<code>peer_exception_does_not_lift_guardian_friction</code>,
+<code>two_authorised_exceptions_combine</code></td>
+<td>Exceptions stay within their author's reach</td>
+</tr>
+<tr>
+<td>Precedence, properties</td>
+<td><code>order_independent</code>,
+<code>exceptions_only_relax_within_reach</code></td>
+<td>For random inputs: storage order never matters; exceptions never
+tighten and never go below an untouchable rule</td>
+</tr>
+<tr>
+<td>Permissions basics</td>
+<td><code>both_parents_manage_the_child</code>,
+<code>friends_are_capped_by_incoming_cap</code>,
+<code>checks_through_owner_do_not_leak_between_circles</code>,
+<code>circle_level_permissions_do_not_leak_to_users</code>,
+<code>proposed_grants_do_nothing</code>,
+<code>device_grants_apply_to_that_device_only</code>,
+<code>circle_grant_never_covers_the_grantee</code></td>
+<td>The two-parents + study-buddies example from permissions.md §9</td>
+</tr>
+<tr>
+<td>Consent and self-grant</td>
+<td><code>circle_wide_grant_needs_each_adults_acceptance</code>,
+<code>personal_scope_is_always_yours</code>,
+<code>only_reducible_permissions_can_be_reduced</code>,
+<code>leaving_a_circle_lifts_its_reduction</code>,
+<code>reductions_from_open_circles_dont_bind_managed_children</code></td>
+<td>§5.2 and §5.4</td>
+</tr>
+<tr>
+<td>Guardianship attacks</td>
+<td><code>dormant_guardian_grant_does_not_activate_when_locked</code>,
+<code>circle_wide_guardian_grant_never_counts</code>,
+<code>minors_cannot_be_guardians</code>,
+<code>guardian_is_never_held_over_yourself_or_an_adult</code>,
+<code>stale_lock_on_adult_is_ignored</code></td>
+<td>The final review's attack scenarios: you can't become a guardian by
+side doors</td>
+</tr>
+<tr>
+<td>Directory flows</td>
+<td><code>only_guardians_lock</code>,
+<code>removing_locked_children_and_guardians_is_restricted</code>,
+<code>co_guardian_is_proposed_by_an_existing_guardian</code>,
+<code>can_grant_rules</code>,
+<code>leaving_members_get_no_new_tightenings</code>,
+<code>minor_without_guardian_is_capped_everywhere</code></td>
+<td>The fixed flows of permissions.md</td>
+</tr>
+<tr>
+<td>Derived <code>managed</code> (ADR 0027)</td>
+<td><code>managed_is_derived_from_guardianship</code>,
+<code>losing_the_last_guardian_leaves_no_orphan</code>,
+<code>locks_lose_effect_with_the_last_guardian</code>,
+<code>nobody_ends_a_co_guardians_guardianship</code>,
+<code>co_guardian_anchored_elsewhere_keeps_guardianship</code>,
+<code>unlocking_a_circle_without_guardianship_grants_ends_nothing</code></td>
+<td>No orphaned managed account; one guardian can't end another's
+guardianship</td>
+</tr>
+<tr>
+<td>Permissions, properties</td>
+<td><code>order_independent</code>,
+<code>open_circles_never_exceed_cap</code>,
+<code>invited_users_are_not_bound</code>,
+<code>self_permissions_only_from_self_grant</code>, plus
+<code>unknown_permission_names_are_ignored</code></td>
+<td>For random permission sets: order never matters, caps always hold,
+invitations bind nobody, self permissions only come from the
+self-grant</td>
+</tr>
+<tr>
+<td>Core</td>
+<td><code>contract</code>, <code>wire_names</code></td>
+<td>The enforcer contract, and the JSON names on the wire
+(<code>"unifiedpush"</code>,
+<code>{"status":"degraded","reason":"x"}</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="84-not-built-yet">8.4 Not built yet</h3>
+<p>The server, sync, the SQLite store, rule specs
+(budget/schedule/focus), categories and matchers, budgets, leases, debt,
+bypass, change requests, the daemon, every real adapter, every UI, and
+<code>proto/</code>. The roadmap starts with M0: repo/CI, licence,
+<code>proto/</code> schemas, and fakes for the three remaining
+ports.</p>
+<p>To run the checks:</p>
+<pre class="sh"><code>cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace</code></pre>
+<hr />
+<h2 id="9-deferred-and-open">9. Deferred and open</h2>
+<p><strong>Deferred past v0</strong> (designed for, but each needs an
+ADR before work starts): votes and vetoes (approval with k &gt; 1,
+<code>delayed_unless_vetoed</code>), outgoing caps for children, OIDC
+group → circle mapping, <code>limit_count</code> rules, git mode, CBOR
+encoding. Platforms: iOS needs a feasibility prototype (Family Controls
+entitlement, opaque app tokens, threshold-only usage); Windows comes
+later.</p>
+<p><strong>Decisions waiting for you:</strong></p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Needed by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td><strong>License</strong> (MPL-2.0 throughout / AGPL server / GPL
+clients)</td>
+<td><strong>M0</strong></td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>One reference table of every option's default, with reasons</td>
+<td>M1–M2</td>
+</tr>
+<tr>
+<td>Q7</td>
+<td>Local IPC: JSON-RPC vs gRPC over a Unix socket</td>
+<td>M2</td>
+</tr>
+</tbody>
+</table>
+<p>Other open items (from <a
+href="open-questions.md">open-questions.md</a>): the final name, the
+exact preset reductions and invitation UX, reuse of aw-server-rust, the
+web UI framework, token hashing (argon2id vs SHA-256 + pepper),
+Linux/Android enforcement spikes, <code>count_once</code> cost, and who
+runs the APNs relay. There are also small v0 items: JSON schemas first,
+the matching algorithm, <code>DesiredState.entries</code> as a map,
+capabilities as lists, monotonic time across restarts, the three missing
+fakes, and who gets <code>manage_*</code> in a circle created without a
+preset.</p>
+<hr />
+<h2 id="10-questions">10. Questions</h2>
+<p>These came up while writing this walkthrough. Nothing has been
+changed. The first three were <strong>confirmed by running the model
+code</strong> (a throwaway probe crate, not committed).</p>
+<h3 id="confirmed-in-the-code">Confirmed in the code</h3>
+<ol type="1">
+<li><strong><code>manage_grants</code> can create any circle-level
+permission, including for its holder.</strong>
+<code>can_grant(a, a, Subject::Circle(c), c, {manage_rules, manage_settings, manage_members})</code>
+returns <code>true</code> when <code>a</code> holds only
+<code>manage_grants</code>: the "never more than you hold" bound only
+covers user-level permissions over managed users. Is
+<code>manage_grants</code> meant to be the circle super-admin
+permission? If not, circle-level permissions could be bounded by the
+actor's own <code>in_circle</code> permissions.</li>
+<li><strong>A revoking grant still allows new tightenings.</strong>
+permissions.md §6.4 says no new tightening <em>during the cooldown</em>,
+and item 3 covers both leaving and revoking.
+<code>can_tighten_new</code> only checks the subject's membership
+status, so while Alice revokes Sam's grant (without leaving), Sam can
+still add new rules through it. Should <code>revoking</code> grants be
+excluded from new tightenings too, or does §6.4 mean leaving only?</li>
+<li><del><strong>Unlocking a child's last managing circle leaves an
+orphaned managed account.</strong></del> <strong>Settled 2026-12-14 by
+<a href="adr/0027-derived-managed-and-own-guardianship.md">ADR
+0027</a>.</strong> <code>managed</code> is now derived from
+guardianship, so when the last guardian goes, by any path, the child
+becomes an unguarded minor. Settling it also uncovered that one guardian
+could end a co-guardian's guardianship by unlocking or removing the
+child. Now nobody ends someone else's guardianship.</li>
+</ol>
+<h3 id="spec-gaps-and-contradictions">Spec gaps and contradictions</h3>
+<ol start="4" type="1">
+<li><strong>Release sends grants "back to
+<code>proposed</code>"</strong> (permissions.md §5, Release). In the
+model and in server.md, <code>proposed</code> means <em>the grantee</em>
+hasn't accepted. Subject consent is the separate
+<code>grant_acceptances</code> table. After release the user is no
+longer managed and has no acceptance rows, so their grants already stop
+counting until they accept. Setting them to <code>proposed</code> would
+also make the grantee re-accept. Is that intended?</li>
+<li><strong>What happens to an exception when its author
+leaves?</strong> Rules belong to their owner and survive the author
+(<code>on_author_leave = keep</code>), but an exception's
+<code>may_override</code> is recomputed from <strong>its
+author's</strong> current <code>loosen_rules</code>. So a kept exception
+silently stops working when its author leaves. Should exceptions owned
+by a circle carry the owner's authority, like approved "more time"
+exceptions already do?</li>
+<li><strong>OIDC guardian link (account path 2): which circle becomes
+the managing circle?</strong> Guardianship only counts where the child
+is locked. Child profiles use a family circle, and admin conversion
+names one, but "linking makes the account managed" doesn't say where the
+lock and the guardianship grant are created.</li>
+<li><strong>How does an unguarded <code>minor</code> become an
+adult?</strong> Release is only defined for managed accounts. If the
+minor claim is re-evaluated at every login (like the admin claim), it
+could also clear <code>minor</code> on a <em>managed</em> child, which
+contradicts "release is never automatic".</li>
+<li><strong>architecture.md §2 enforcement loop</strong> says
+<code>usage = local_counters + server_aggregates + unsynced_local</code>.
+That counts already-synced local usage twice. protocol.md §4 ("total as
+of your last acked seq + local usage after it") looks like the current
+rule; architecture.md seems stale.</li>
+<li><strong>budgets.md §8</strong> says "a self-managed user's own
+request follows their personal loosen policy" and "default policy for
+managed users: approval(1)". Per rules.md §6.1, requests are
+<em>always</em> approval(1), and a self-managed user acting on their
+<strong>personal</strong> rule makes a change, not a request. Suggest
+rewording it to the rules.md terms. Related: does an approved request
+apply at once, or then also wait for the owner's loosen policy? In
+<em>Accountability partners</em>, nobody holds
+<code>loosen_rules</code>, so the preset's "loosen 24 h" only ever
+affects author retractions.</li>
+<li><strong><code>ActivityEvent.at</code> is "stamped by the
+core"</strong>, but adapters produce <code>ActivityEvent</code>s and
+must fill it. Is <code>at</code> the start or the end of the activity?
+Should the adapter-facing type drop <code>at</code> and let the core
+wrap it? (This is related to the open item on monotonic time across
+restarts.)</li>
+<li><strong>Push alerts.</strong> push.md sends
+<code>{ "type": "alert", "id": ... }</code>, but
+<code>PushMessage</code> only has <code>SyncNow</code>. Guardian phones
+on UnifiedPush will need an <code>Alert</code> variant.</li>
+<li><strong><code>DesiredState</code> epoch wording.</strong> ports.rs
+says "ignore <code>(epoch, version)</code> not newer than the last
+applied", but the epoch is an install id, so it has no order. The fake
+(correctly, it seems) treats <em>any</em> different epoch as a reset.
+Suggest wording it that way.</li>
+<li><strong>Locking a child uncaps every existing grant in that circle
+at once</strong>, and makes guardianship grants count. That's by design,
+but the lock flow should probably show "locking Léo here gives Maya
+<code>loosen_rules</code> and <code>view_details</code>" before
+confirming.</li>
+</ol>
+<h3 id="nits">Nits</h3>
+<ol start="14" type="1">
+<li>ADR 0006's "Related" link is labelled <code>auth.md</code> but
+points to permissions.md.</li>
+<li><code>PermissionSet</code> is a <code>u16</code> holding 14
+permissions, so two more fit before it needs widening.</li>
+<li>rules.md §3 says "every circle they <strong>actively</strong> belong
+to", but rules still apply during the <code>leaving</code> cooldown, so
+"effectively" matches permissions.md better.</li>
+</ol>
+</main>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
+<script>
+(function () {
+  document.querySelectorAll('pre.mermaid').forEach(function (pre) {
+    var div = document.createElement('div');
+    div.className = 'mermaid';
+    div.textContent = pre.textContent;
+    pre.replaceWith(div);
+  });
+  if (!window.mermaid) return;
+  var dark = document.documentElement.dataset.theme === 'dark' ||
+    (document.documentElement.dataset.theme !== 'light' &&
+     window.matchMedia('(prefers-color-scheme: dark)').matches);
+  mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict' });
+  mermaid.run({ querySelector: 'div.mermaid' }).catch(function (e) { console.error(e); });
+})();
+</script>
+</body>
+</html>

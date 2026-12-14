@@ -5,6 +5,9 @@
 //! the traits in [`ports`]. Runs as a daemon on desktop and as an embedded
 //! library (UniFFI) on mobile. See `docs/client.md`.
 
+pub mod engine;
 pub mod ports;
+pub mod presets;
+pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

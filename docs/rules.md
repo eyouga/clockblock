@@ -9,10 +9,12 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
 |---|---|---|
 | `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically` | Android, iOS (tokens, see platforms.md), macOS bundle id |
 | `exe` / `desktop_file` | `steam`, `org.kde.dolphin.desktop` | Linux, macOS, Windows |
-| `domain` | `youtube.com` (includes subdomains unless `exact`) | Browser, Android, DNS |
+| `domain` | `youtube.com` (always includes subdomains; `exact` later) | Browser, Android, DNS |
 | `title_regex` | `(?i)youtube` | Desktop (if titles collected) |
 | `url_regex` | `^https://www\.reddit\.com/r/.*` | Browser (if URLs collected) |
 
+- v0 implements `app_id` and `domain`. Enforcers apply the most specific
+  domain entry, so a rule on `music.youtube.com` refines one on `youtube.com`.
 - Categories reuse ActivityWatch's category model where possible so history
   and budgets agree.
 - A target can be in several categories.
@@ -35,6 +37,17 @@ All rules have: `id`, `owner` (§3), `subject` (§3), `type`, `spec`,
 | `exception` | `targets`, `when?`, `priority: int`, `overrides: [rule types or rule ids]`, `level: allow|warn` |
 | `limit_count` (later) | number of opens per window |
 
+v0 spec details (`model/src/rules.rs`):
+- `when` is a list of weekly time ranges `{days?: [mon…sun], start: "HH:MM",
+  end: "HH:MM"}`: `days` are the days a range starts on (empty = every day),
+  `end ≤ start` runs past midnight, `start == end` is the whole day. RRULEs
+  later.
+- Budget `window`: `day` or `week` (Monday), both starting at `day_start`;
+  `month`, `custom` and `rollover` later. `limit` reads `30m`, `1h30m`, `45s`.
+- Exception `overrides`: rule types (`budget`) or rules (`{rule: id}`);
+  empty = every rule in reach. `level`: `allow` (default) or `warn`.
+- Schedules and focus default to `level: block`.
+
 ### Escalation profile
 Default for budgets:
 ```
@@ -43,7 +56,9 @@ Default for budgets:
 100% + grace → Block
 ```
 Customisable per rule; presets: `gentle` (warn only), `default`, `strict`
-(block at 100%, no grace).
+(block at 100%, no grace). A custom profile is a list of steps
+`{percent, plus?, level}`: from `percent` of the limit plus `plus`, `level`
+applies; the strictest step reached wins.
 
 ## 3. Ownership, subjects and scopes
 
@@ -304,9 +319,9 @@ format: clockblock.bundle/v1
 owner: { kind: personal, user: alice }
 categories:
   - id: social
-    preset: clockblock/social@3
-    extra_matchers:
-      - { platform: any, kind: domain, pattern: "bsky.app" }
+    preset: clockblock/social@1      # pinned preset version (core/presets/)
+    matchers:                        # added to the preset's
+      - { kind: domain, pattern: "lobste.rs" }
 rules:
   - id: social-daily
     type: budget
@@ -320,3 +335,12 @@ rules:
       overuse: debt
       levels: default
 ```
+
+`settings` (personal scope) is optional: absent means unchanged. A bundle is
+the full desired state of its scope: applying it diffs every setting,
+category and rule against the current state, and each difference is a change
+under the scope's policy (§6). A loosen already waiting with the same value
+keeps its due time; one the bundle no longer asks for is withdrawn. YAML and
+JSON read the same (enums as maps: `loosen: { delayed: 24h }`); unknown
+fields are errors. In standalone mode `subject` is optional and ignored.
+Example: [`desktop/examples/personal.yaml`](../desktop/examples/personal.yaml).

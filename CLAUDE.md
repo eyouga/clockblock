@@ -43,7 +43,8 @@ Started as "ActivityWatch with blocking and sync"; it is now its own design
    a computed **self-grant**. Checks for rule changes go **through the owning
    circle**. Adults consent to every grant and can always leave (bounded
    cooldown). Explicit **`guardian`** permission via guardianship grants;
-   `minor` / `managed` account flags; child profiles need no IdP account.
+   `minor` account flag, `managed` derived from guardianship (ADR 0027:
+   nobody ends someone else's guardianship); child profiles need no IdP account.
 7. Every rule/policy/setting mutation is a **change request**: a *change*
    (requester has the permission; owner's policy: immediate / delayed /
    approval) or a *request* (needs someone else's approval).
@@ -59,17 +60,21 @@ come after Linux, macOS and Android.
 
 | Path | What |
 |---|---|
-| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0026) |
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0032) |
 | `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
 | `docs/open-questions.md` | Open decisions + small v0 items |
-| `model/` | Pure shared logic: clock, levels, permission evaluator, precedence (42 tests incl. property tests) |
-| `core/` | Adapter traits + fake enforcer |
+| `model/` | Pure shared logic: clock, levels, permission evaluator, precedence, rule specs (tests incl. property tests) |
+| `core/` | Adapter traits, SQLite store, standalone engine, category presets |
+| `desktop/` | `clockblockd`, `clockblockctl`, `clockblock-nmh` (JSON-RPC IPC) |
+| `clients/macos/`, `clients/browser/` | Swift menu-bar helper and control center window; Zen/Firefox extension |
 
-Status: design done, first code in `model/` and `core/`. Nothing built yet for
-the server, sync or any platform. Next: the v0 prototype (roadmap M0–M2).
+Status: design done, first code in `model/` and `core/`. Since 2026-12-14 the
+order is **local first** (ADR 0028): M1 standalone core + macOS helper, M2 Zen
+(Firefox-family) extension, M3 Android, then the sync server. The owner wants
+Claude to write all the code (they need the tool to concentrate).
 
-Decisions still open for the owner: license (Q1, needed for M0), option
-defaults (Q4), local IPC protocol (Q7).
+Decisions still open for the owner: license (Q1, before the first public
+release), option defaults (Q4). Q7 (IPC) is proposed in ADR 0029.
 
 ## Working rules
 
@@ -77,7 +82,8 @@ defaults (Q4), local IPC protocol (Q7).
   in the same commit.
 - `cargo fmt --all`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
   `cargo test --workspace` must pass.
-- Commit only when asked.
+- Commit finished, tested pieces freely, in logical commits on a feature branch
+  (owner, 2026-12-14). Ask before pushing or adding a remote.
 
 ## First task for a new session
 

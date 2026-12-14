@@ -1,0 +1,83 @@
+"use strict";
+
+const params = new URLSearchParams(location.search);
+const url = params.get("url") || "";
+const host = params.get("host") || "";
+const mode = params.get("mode") || "block";
+let secs = Number(params.get("secs") || "0");
+
+const $ = (id) => document.getElementById(id);
+$("host").textContent = host;
+document.title = `${host} · clockblock`;
+
+function goBack() {
+  if (url) location.replace(url);
+}
+
+if (mode === "friction") {
+  $("title").textContent = "Pause";
+  $("friction").hidden = false;
+  const btn = $("continue");
+  const tick = () => {
+    if (secs <= 0) {
+      btn.disabled = false;
+      btn.textContent = "Continue";
+      return;
+    }
+    btn.textContent = `Continue (${secs})`;
+    secs -= 1;
+    setTimeout(tick, 1000);
+  };
+  tick();
+  btn.addEventListener("click", async () => {
+    await browser.runtime.sendMessage({ type: "passFriction", host });
+    goBack();
+  });
+}
+
+function reasonText(r) {
+  const d = r.detail || {};
+  if (d.kind === "budget") {
+    return `${r.name}: ${d.used} of ${d.limit} used. Resets in ${Clockblock.dur(d.resets_in_secs)}.`;
+  }
+  if (d.kind === "focus") return `${r.name}: only the sites and apps you chose work now.`;
+  if (d.kind === "schedule") return `${r.name}.`;
+  return r.name;
+}
+
+browser.runtime
+  .sendMessage({ type: "explain", host })
+  .then((e) => {
+    const list = $("reasons");
+    for (const r of e.because || []) {
+      const li = document.createElement("li");
+      li.textContent = reasonText(r);
+      list.appendChild(li);
+    }
+  })
+  .catch(() => {
+    const li = document.createElement("li");
+    li.textContent = "Blocked by your clockblock rules (the daemon is not reachable right now).";
+    $("reasons").appendChild(li);
+  });
+
+$("bypass-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("error").textContent = "";
+  try {
+    await browser.runtime.sendMessage({
+      type: "bypass",
+      reason: $("reason").value,
+      duration: $("duration").value,
+      host: $("everything").checked ? null : host,
+    });
+    goBack();
+  } catch (e) {
+    $("error").textContent = e.message || String(e);
+  }
+});
+
+// Go back on our own when the rules allow the site again (bypass, reset).
+browser.runtime.onMessage.addListener((msg) => {
+  if (msg.type === "state" && Clockblock.decide(msg.state, host).kind === "allow") goBack();
+});

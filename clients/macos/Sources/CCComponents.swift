@@ -1,0 +1,354 @@
+// Building blocks shared by the control center's editors.
+
+import AppKit
+import SwiftUI
+
+extension Binding where Value == JSON {
+    func field(_ key: String) -> Binding<JSON> {
+        Binding<JSON>(get: { wrappedValue[key] }, set: { wrappedValue[key] = $0 })
+    }
+
+    func text(_ key: String, default d: String = "") -> Binding<String> {
+        Binding<String>(get: { wrappedValue[key].string ?? d }, set: { wrappedValue[key] = .string($0) })
+    }
+
+    func flag(_ key: String, default d: Bool) -> Binding<Bool> {
+        Binding<Bool>(get: { wrappedValue[key].bool ?? d }, set: { wrappedValue[key] = .bool($0) })
+    }
+
+    func number(_ key: String, default d: Int) -> Binding<Int> {
+        Binding<Int>(get: { wrappedValue[key].int ?? d }, set: { wrappedValue[key] = .int($0) })
+    }
+
+    /// A duration field ("1h30m") as seconds.
+    func seconds(_ key: String, default d: Int) -> Binding<Int> {
+        Binding<Int>(get: { parseDuration(wrappedValue[key].string ?? "") ?? d },
+                     set: { wrappedValue[key] = .string(durationText($0)) })
+    }
+
+    /// "HH:MM" as a Date today, for DatePicker.
+    func time(_ key: String, default d: String) -> Binding<Date> {
+        Binding<Date>(get: {
+            let parts = (wrappedValue[key].string ?? d).split(separator: ":").compactMap { Int($0) }
+            return Calendar.current.date(bySettingHour: parts.first ?? 0, minute: parts.count > 1 ? parts[1] : 0,
+                                         second: 0, of: Date()) ?? Date()
+        }, set: { date in
+            let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+            wrappedValue[key] = .string(String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0))
+        })
+    }
+}
+
+// MARK: targets
+
+struct TargetView: View {
+    @EnvironmentObject var m: ControlCenter
+    let target: JSON
+
+    var body: some View {
+        if let c = target["category"].string {
+            Label(m.categoryName(c), systemImage: "square.grid.2x2")
+        } else if let a = target["app"].string {
+            AppLabel(id: a)
+        } else if let d = target["domain"].string {
+            Label(d, systemImage: "globe")
+        } else {
+            Text("?")
+        }
+    }
+}
+
+struct AppLabel: View {
+    let id: String
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon = AppCatalog.shared.icon(id) {
+                Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+            } else {
+                Image(systemName: "app").frame(width: 18, height: 18)
+            }
+            Text(AppCatalog.shared.name(id))
+        }
+        .help(id)
+    }
+}
+
+/// A list of `{category}`, `{app}` or `{domain}` targets with add buttons.
+struct TargetsEditor: View {
+    @EnvironmentObject var m: ControlCenter
+    let title: String
+    var footer: String?
+    @Binding var targets: JSON
+    @State private var pickingApp = false
+    @State private var addingSite = false
+
+    var body: some View {
+        Section {
+            if targets.array.isEmpty {
+                Text("Nothing yet: add a category, an app or a website.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(targets.array.enumerated()), id: \.offset) { i, t in
+                HStack {
+                    TargetView(target: t)
+                    Spacer()
+                    Button {
+                        var list = targets.array
+                        list.remove(at: i)
+                        targets = .array(list)
+                    } label: {
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove")
+                }
+            }
+            HStack(spacing: 14) {
+                Menu {
+                    ForEach(m.categoryIds, id: \.self) { id in
+                        Button(m.categoryName(id)) { add(["category": .string(id)]) }
+                    }
+                    if m.categoryIds.isEmpty { Text("No categories yet") }
+                } label: {
+                    Label("Category", systemImage: "plus")
+                }
+                .fixedSize()
+                Button { pickingApp = true } label: { Label("App…", systemImage: "plus") }
+                    .popover(isPresented: $pickingApp) {
+                        AppPicker { id in
+                            add(["app": .string(id)])
+                            pickingApp = false
+                        }
+                    }
+                Button { addingSite = true } label: { Label("Website…", systemImage: "plus") }
+                    .popover(isPresented: $addingSite) {
+                        WebsiteField { host in
+                            add(["domain": .string(host)])
+                            addingSite = false
+                        }
+                    }
+            }
+            .buttonStyle(.borderless)
+        } header: {
+            Text(title)
+        } footer: {
+            if let f = footer { Text(f).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func add(_ t: JSON) {
+        if !targets.array.contains(t) { targets = .array(targets.array + [t]) }
+    }
+}
+
+struct AppPicker: View {
+    let pick: (String) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let q = query.lowercased()
+        let apps = AppCatalog.shared.installed.filter {
+            q.isEmpty || $0.name.lowercased().contains(q) || $0.id.lowercased().contains(q)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search apps or type a bundle id", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    if let first = apps.first { pick(first.id) }
+                    else if query.contains(".") { pick(query.trimmingCharacters(in: .whitespaces)) }
+                }
+            List(apps) { app in
+                Button { pick(app.id) } label: {
+                    AppLabel(id: app.id).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(height: 300)
+        }
+        .padding(12)
+        .frame(width: 340)
+    }
+}
+
+/// "https://www.YouTube.com/watch" → "youtube.com".
+func normalizeSite(_ s: String) -> String {
+    var t = s.trimmingCharacters(in: .whitespaces).lowercased()
+    if let r = t.range(of: "://") { t = String(t[r.upperBound...]) }
+    if let slash = t.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { t = String(t[..<slash]) }
+    if let colon = t.firstIndex(of: ":") { t = String(t[..<colon]) }
+    if t.hasPrefix("www.") { t.removeFirst(4) }
+    while t.hasSuffix(".") { t.removeLast() }
+    return t
+}
+
+struct WebsiteField: View {
+    let add: (String) -> Void
+    @State private var text = ""
+
+    var body: some View {
+        let host = normalizeSite(text)
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("youtube.com", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { if host.contains(".") { add(host) } }
+            Text(host.contains(".") ? "Covers \(host) and its subdomains." : "Type a site, like youtube.com.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Add") { add(host) }.disabled(!host.contains(".")).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+    }
+}
+
+// MARK: time ranges
+
+struct TimeRangesEditor: View {
+    let title: String
+    var emptyMeans = "Always"
+    @Binding var ranges: JSON
+
+    var body: some View {
+        Section {
+            if ranges.array.isEmpty {
+                Text(emptyMeans).foregroundStyle(.secondary)
+            }
+            ForEach(Array(ranges.array.enumerated()), id: \.offset) { i, _ in
+                TimeRangeRow(range: Binding(get: { ranges[i] }, set: { ranges[i] = $0 })) {
+                    var list = ranges.array
+                    list.remove(at: i)
+                    ranges = list.isEmpty ? .null : .array(list)
+                }
+            }
+            Button {
+                let r: JSON = ["days": ["mon", "tue", "wed", "thu", "fri"], "start": "09:00", "end": "17:00"]
+                ranges = .array(ranges.array + [r])
+            } label: {
+                Label("Add time range", systemImage: "plus")
+            }
+            .buttonStyle(.borderless)
+        } header: {
+            Text(title)
+        }
+    }
+}
+
+struct TimeRangeRow: View {
+    @Binding var range: JSON
+    let remove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(Array(weekdays.enumerated()), id: \.offset) { i, day in
+                    let on = isOn(day)
+                    Button(["M", "T", "W", "T", "F", "S", "S"][i]) { toggle(day) }
+                        .buttonStyle(.plain)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(on ? Color.accentColor : Color.secondary.opacity(0.15)))
+                        .foregroundStyle(on ? Color.white : Color.primary)
+                        .help(day.capitalized)
+                }
+                Spacer()
+                DatePicker("From", selection: $range.time("start", default: "09:00"), displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                Text("to")
+                DatePicker("To", selection: $range.time("end", default: "17:00"), displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                Button(action: remove) {
+                    Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Remove this time range")
+            }
+            Text(describe()).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var days: [String] { range["days"].array.compactMap { $0.string } }
+
+    private func isOn(_ d: String) -> Bool { days.isEmpty || days.contains(d) }
+
+    private func toggle(_ d: String) {
+        var set = Set(days.isEmpty ? weekdays : days)
+        if set.contains(d) { set.remove(d) } else { set.insert(d) }
+        let ordered = weekdays.filter { set.contains($0) }
+        // Every day is written as no list; no day at all is not allowed.
+        if ordered.count == 7 { range["days"] = .null }
+        else if !ordered.isEmpty { range["days"] = .array(ordered.map { .string($0) }) }
+    }
+
+    private func describe() -> String {
+        let start = range["start"].string ?? "?", end = range["end"].string ?? "?"
+        let when: String
+        if days.isEmpty { when = "Every day" }
+        else if days == ["mon", "tue", "wed", "thu", "fri"] { when = "Weekdays" }
+        else if days == ["sat", "sun"] { when = "Weekends" }
+        else { when = days.map { $0.capitalized }.joined(separator: ", ") }
+        if start == end { return "\(when), all day" }
+        return end < start ? "\(when), \(start) to \(end) the next day" : "\(when), \(start) to \(end)"
+    }
+}
+
+// MARK: levels
+
+/// Warn / pause / block, as rule specs write them.
+struct LevelPicker: View {
+    let title: String
+    @Binding var level: JSON
+
+    var body: some View {
+        Picker(title, selection: Binding<String>(get: {
+            if level["friction"] != .null { return "pause" }
+            return level.string ?? "block"
+        }, set: { v in
+            switch v {
+            case "pause": level = ["friction": ["kind": "delay", "ms": 60000]]
+            default: level = .string(v)
+            }
+        })) {
+            Text("Warn me").tag("warn")
+            Text("Pause for a minute").tag("pause")
+            Text("Block").tag("block")
+        }
+    }
+}
+
+func levelText(_ l: JSON) -> String {
+    if l["friction"] != .null {
+        let ms = l["friction"]["ms"].int ?? 0
+        return ms > 0 ? "pause \(ms / 1000) s" : "pause"
+    }
+    switch l.string ?? "" {
+    case "block": return "blocked"
+    case "warn": return "warning"
+    default: return "allowed"
+    }
+}
+
+func levelColor(_ l: JSON) -> Color {
+    if l["friction"] != .null { return .orange }
+    switch l.string ?? "" {
+    case "block": return .red
+    case "warn": return .yellow
+    default: return .green
+    }
+}
+
+/// Horizontal bar for lists (time relative to the largest).
+struct ShareBar: View {
+    let fraction: Double
+    var color: Color = .accentColor
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.12))
+                Capsule().fill(color).frame(width: max(3, g.size.width * min(1, fraction)))
+            }
+        }
+        .frame(height: 6)
+    }
+}

@@ -14,7 +14,7 @@ The OIDC provider decides only one thing: who is an **instance admin**
 
 | Primitive | What it is |
 |---|---|
-| **User** | A person. Flags: `minor`, `managed` (§5) |
+| **User** | A person. Flag `minor`; `managed` is derived from guardianship (§5) |
 | **Circle** | A named group of users: a family, a couple, a friend group, a school class. Owns rules, grants and settings |
 | **Membership** | (circle, user) with a lock state (`open` or `locked`) and a status (`invited`, `pending_approval`, `active`, `leaving`) |
 | **Grant** | *Grantee* holds *permissions* over a *subject*, given inside a circle |
@@ -105,14 +105,15 @@ The self-grant is what a user holds over themselves.
 
 ## 5. Minors and managed accounts
 
-[ADR 0026](adr/0026-guardian-permission-and-minor-accounts.md).
+[ADR 0026](adr/0026-guardian-permission-and-minor-accounts.md),
+[ADR 0027](adr/0027-derived-managed-and-own-guardianship.md).
 
-Two independent account flags:
+Two account properties:
 
-| Flag | Meaning |
+| Property | Meaning |
 |---|---|
-| `minor` | Protective defaults: the incoming cap applies in every circle where the user isn't locked; title/URL collection off by default |
-| `managed` | The account has at least one guardian. Implies `minor` in v1 |
+| `minor` | Stored flag. Protective defaults: the incoming cap applies in every circle where the user isn't locked; title/URL collection off by default |
+| `managed` | **Derived, never stored**: the account has at least one guardian (below). Implies `minor` in v1: every path that makes an account managed sets `minor` |
 
 ### The `guardian` permission
 
@@ -126,7 +127,8 @@ only by **guardianship grants**.
   circle-wide grant can never turn into guardianship when a child is locked.
 - **Guardians of a child** = grantees of an effective guardianship grant over
   them, in a circle where the child is **locked** (a **managing circle**).
-  The grantee must be an adult and must have accepted the grant.
+  The grantee must be an adult and must have accepted the grant. The child is
+  `managed` exactly while at least one such grant counts.
 - It allows: locking and unlocking the child's memberships in circles the
   guardian belongs to; removing the child from a managing circle; editing the
   child's incoming cap and `join_approval`; issuing device enrollment codes
@@ -137,9 +139,18 @@ only by **guardianship grants**.
 - Co-guardians can't remove each other's guardianship grant or remove each
   other from a managing circle; only an admin can, or the guardian giving it
   up themself.
-- **Last guardian leaves** (adults can always leave, §6): when that exit takes
-  effect, the child is released to `minor` (no guardian, protective cap,
-  `minor_requires_guardian_below_age` applies) and admins are notified.
+- **Nobody ends someone else's guardianship.** Unlocking the child in a
+  circle, or removing them from it, is refused if another guardian would lose
+  their guardianship (all their counting guardianship grants over the child
+  are in that circle). That guardian gives it up themself, or an admin acts.
+  Ending your own is always possible: give up your grant, unlock, remove the
+  child, or leave. The UI warns first.
+- **Last guardian gone.** When the last guardianship ends, by any path (an
+  exit, giving it up, unlocking, removal, an admin), the child is no longer
+  managed: an unguarded `minor` (protective cap everywhere, consents to
+  grants themself, locks have no effect, `minor_requires_guardian_below_age`
+  applies). Admins are notified. Adults can always leave (§6), so this can't
+  be prevented, only made deliberate.
 
 ### How accounts become minor or managed
 
@@ -172,8 +183,9 @@ the account is limited to its personal scope until a guardian is linked
 
 On request: an admin, or **all** current guardians agreeing. Never automatic;
 if a birthdate is known the app reminds guardians and admins when it passes
-`minor_below_age`. Effects: `managed` and `minor` cleared; all locks
-removed; managing-circle reductions of the self-grant removed; every grant
+`minor_below_age`. Effects: `minor` cleared; guardianship grants ended and
+all locks removed (so the account is no longer managed); managing-circle
+reductions of the self-grant removed; every grant
 over the user from former managing circles goes back to `proposed` and needs
 the now-adult's consent; incoming cap deleted.
 
@@ -248,18 +260,24 @@ Reducing a grant **you hold** over someone else is immediate.
 active(g)     = g.status ∈ {active, revoking}
 member(c, u)  = membership status ∈ {active, leaving}
 
+anchor(g, S)  = g is a guardianship grant with subject User(S), active(g),
+                guardian ∈ g.perms, S flagged minor, g.grantee not flagged minor,
+                member(g.circle, g.grantee), S's stored lock in g.circle = locked
+managed(S)    = ∃ g: anchor(g, S)                    -- derived, never stored
+locked(S, c)  = S's stored lock in c = locked ∧ managed(S)
+guardians(S)  = { g.grantee | anchor(g, S) }
+
 covers(g, S)  = g.subject = User(S)
               ∨ g.subject = Device(d) with owner(d) = S        -- device grants: for that device only
               ∨ g.subject = Circle(g.circle) ∧ S ≠ g.grantee
-consented(g, S) = S is managed ∨ accepted(g, S)
+consented(g, S) = managed(S) ∨ accepted(g, S)
 
 through(A, S, c)   -- c is a circle
   = ⋃ { strip(g, S, user_level(g.perms) ∩ cap(S, c))
         | active(g), g.grantee = A ≠ S, g.circle = c,
           member(c, A), member(c, S), covers(g, S), consented(g, S) }
 
-strip(g, S, P) = P                 if g is a guardianship grant with subject User(S),
-                                      S managed and locked in g.circle, A adult
+strip(g, S, P) = P                 if anchor(g, S)
                = P − {guardian}    otherwise
 
 through(A, S, personal) = self_grant(S) if A = S, else ∅
@@ -267,7 +285,7 @@ through(A, S, personal) = self_grant(S) if A = S, else ∅
 merged(A, S) = through(A, S, personal) ∪ ⋃_c through(A, S, c)
 
 cap(S, c) = ALL                       if S is not minor
-          = ALL                       if S is managed and locked in c
+          = ALL                       if locked(S, c)
           = incoming_cap(S) or instance default otherwise
 ```
 

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>clockblock</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1 id="title">Blocked</h1>
+    <p id="host" class="muted"></p>
+    <ul id="reasons"></ul>
+
+    <section id="friction" hidden>
+      <p>Take a moment to decide if you really want this.</p>
+      <button id="continue" disabled>Continue</button>
+    </section>
+
+    <details id="bypass">
+      <summary>Emergency bypass</summary>
+      <p class="muted">Always possible, always logged. Why do you need it?</p>
+      <form id="bypass-form">
+        <input id="reason" placeholder="Reason" autocomplete="off" required>
+        <select id="duration">
+          <option value="5m">5 minutes</option>
+          <option value="15m" selected>15 minutes</option>
+          <option value="30m">30 minutes</option>
+          <option value="1h">1 hour</option>
+        </select>
+        <label><input type="checkbox" id="everything"> everything, not just this site</label>
+        <button type="submit">Start bypass</button>
+      </form>
+      <p id="error" class="error"></p>
+    </details>
+  </main>
+  <script src="logic.js"></script>
+  <script src="blocked.js"></script>
+</body>
+</html>
