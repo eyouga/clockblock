@@ -516,3 +516,33 @@ fn screen_time_by_app_site_and_category() {
     let yesterday = t.engine.screen_time(today - 1, today - 1).unwrap();
     assert_eq!(yesterday.total_secs, 0);
 }
+
+#[test]
+fn desired_bundle_keeps_waiting_changes() {
+    let mut t = T::with(BUNDLE);
+    let looser = BUNDLE
+        .replace("limit: 30m", "limit: 2h")
+        .replace("\"08:00\", end: \"12:00\"", "\"09:00\", end: \"12:00\"");
+    t.engine.apply_bundle(&looser).unwrap();
+    let pending = t.engine.pending().unwrap();
+    assert_eq!(pending.len(), 2);
+
+    let desired = t.engine.desired_bundle_value().unwrap();
+    assert_eq!(desired["rules"][0]["spec"]["limit"], "2h");
+    assert_eq!(t.engine.bundle_value()["rules"][0]["spec"]["limit"], "30m");
+
+    // An editor saving the desired bundle (here unchanged) keeps both.
+    t.clock.advance(Duration::from_secs(3600));
+    let report = t.engine.apply_bundle(&desired.to_string()).unwrap();
+    assert!(report.applied.is_empty() && report.withdrawn.is_empty());
+    assert_eq!(
+        report.pending,
+        pending
+            .iter()
+            .map(|p| PendingInfo {
+                effective_in_secs: p.effective_in_secs - 3600,
+                ..p.clone()
+            })
+            .collect::<Vec<_>>()
+    );
+}

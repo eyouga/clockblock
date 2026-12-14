@@ -1282,6 +1282,43 @@ impl Engine {
         Ok(())
     }
 
+    /// The bundle as the owner asked for it: the current state with every
+    /// waiting change applied. Applying it again keeps those changes
+    /// waiting with their due times; an editor should start from this, not
+    /// from [`Engine::bundle_value`], or saving would withdraw them.
+    pub fn desired_bundle_value(&self) -> Result<serde_json::Value> {
+        fn overlay(list: &mut serde_json::Value, id: &str, new: Option<serde_json::Value>) {
+            let Some(items) = list.as_array_mut() else {
+                return;
+            };
+            match (items.iter().position(|x| x["id"] == id), new) {
+                (Some(i), Some(v)) => items[i] = v,
+                (Some(i), None) => {
+                    items.remove(i);
+                }
+                (None, Some(v)) => items.push(v),
+                (None, None) => {}
+            }
+        }
+        let mut b = self.bundle_value();
+        for p in self.store.pending()? {
+            let new = p
+                .new_def
+                .as_deref()
+                .and_then(|d| serde_json::from_str(d).ok());
+            match p.kind {
+                ItemKind::Settings => {
+                    if let Some(v) = new {
+                        b["settings"] = v;
+                    }
+                }
+                ItemKind::Category => overlay(&mut b["categories"], &p.item_id, new),
+                ItemKind::Rule => overlay(&mut b["rules"], &p.item_id, new),
+            }
+        }
+        Ok(b)
+    }
+
     /// The current personal scope as a bundle (YAML).
     pub fn export_bundle(&self) -> String {
         // Through JSON values: enums become plain maps (`{ delayed: 24h }`)

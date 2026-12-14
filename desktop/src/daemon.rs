@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use clockblock_core::engine::{ActivityReport, Engine, EngineError};
 use clockblock_core::ports::Target;
+use clockblock_core::presets;
+use clockblock_core::store::ItemKind;
 use clockblock_model::duration_text;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -131,24 +133,62 @@ impl Shared {
                 to_value(&self.engine().explain(&t))
             }
             "bundle.apply" => {
-                let text = params["text"]
-                    .as_str()
-                    .ok_or_else(|| RpcError::new(codes::INVALID_PARAMS, "missing text"))?;
+                let text = bundle_text(&params)?;
                 let mut e = self.engine();
                 let before = e.desired_state().version;
-                let report = e.apply_bundle(text).map_err(engine_err)?;
+                let report = e.apply_bundle(&text).map_err(engine_err)?;
                 if e.desired_state().version != before {
                     self.publish_state(&e);
                 }
+                let _ = self.events.send(notification("rules.changed", json!({})));
                 to_value(&report)
             }
+            "bundle.preview" => {
+                let text = bundle_text(&params)?;
+                to_value(&self.engine().preview_bundle(&text).map_err(engine_err)?)
+            }
             "bundle.export" => Ok(json!({ "text": self.engine().export_bundle() })),
+            "bundle.get" => {
+                let e = self.engine();
+                let desired = e.desired_bundle_value().map_err(engine_err)?;
+                Ok(json!({ "current": e.bundle_value(), "desired": desired }))
+            }
+            "presets.list" => Ok(Value::Array(
+                presets::all()
+                    .iter()
+                    .map(|p| json!({ "preset": p.preset, "name": p.name, "matchers": p.matchers }))
+                    .collect(),
+            )),
+            "history.list" => {
+                let limit = params["limit"].as_u64().unwrap_or(100).min(1000) as u32;
+                let item = match (params["kind"].as_str(), params["id"].as_str()) {
+                    (Some(k), Some(id)) => Some((
+                        serde_json::from_value::<ItemKind>(json!(k)).map_err(bad)?,
+                        id.to_owned(),
+                    )),
+                    _ => None,
+                };
+                let e = self.engine();
+                let rows = e
+                    .history(item.as_ref().map(|(k, id)| (*k, id.as_str())), limit)
+                    .map_err(engine_err)?;
+                to_value(&rows)
+            }
+            "screentime.get" => {
+                let mut e = self.engine();
+                let today = e.today();
+                let day = |k: &str, default: i32| params[k].as_i64().map_or(default, |d| d as i32);
+                let to = day("to", today);
+                let from = day("from", to).min(to).max(to - 366);
+                to_value(&e.screen_time(from, to).map_err(engine_err)?)
+            }
             "pending.list" => to_value(&self.engine().pending().map_err(engine_err)?),
             "pending.cancel" => {
                 let id = params["id"]
                     .as_i64()
                     .ok_or_else(|| RpcError::new(codes::INVALID_PARAMS, "missing id"))?;
                 self.engine().cancel_pending(id).map_err(engine_err)?;
+                let _ = self.events.send(notification("rules.changed", json!({})));
                 Ok(json!({ "cancelled": id }))
             }
             "bypass.start" => {
@@ -236,6 +276,20 @@ mod erased {
         fn value(&self) -> serde_json::Value {
             serde_json::to_value(self).expect("serializable")
         }
+    }
+}
+
+/// A bundle given as `text` (YAML or JSON) or as a `bundle` object.
+fn bundle_text(params: &Value) -> Result<String, RpcError> {
+    if let Some(t) = params["text"].as_str() {
+        return Ok(t.to_owned());
+    }
+    match &params["bundle"] {
+        b @ Value::Object(_) => Ok(b.to_string()), // JSON is YAML
+        _ => Err(RpcError::new(
+            codes::INVALID_PARAMS,
+            "missing text or bundle",
+        )),
     }
 }
 
@@ -389,6 +443,56 @@ mod tests {
             s.handle_line(r#"{"jsonrpc":"2.0","method":"status"}"#, &mut sub)
                 .is_none()
         );
+    }
+
+    fn rpc(s: &Shared, method: &str, params: Value) -> Value {
+        let req = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        let r = call(s, &req.to_string());
+        assert!(r.get("error").is_none(), "{method}: {r}");
+        r["result"].clone()
+    }
+
+    #[test]
+    fn control_center_methods() {
+        let (_, s) = shared();
+        let bundle = json!({
+            "format": "clockblock.bundle/v1",
+            "categories": [{ "id": "video", "name": "Video", "preset": "clockblock/video@1" }],
+            "rules": [{ "id": "v", "type": "budget",
+                        "spec": { "targets": [{ "category": "video" }], "limit": "1h" } }]
+        });
+        let r = rpc(&s, "bundle.apply", json!({ "bundle": bundle }));
+        assert_eq!(r["applied"].as_array().unwrap().len(), 2, "{r}");
+
+        let mut current = rpc(&s, "bundle.get", json!({}))["desired"].clone();
+        assert_eq!(current["rules"][0]["spec"]["limit"], "1h");
+        current["rules"][0]["spec"]["limit"] = json!("2h");
+        let preview = rpc(&s, "bundle.preview", json!({ "bundle": current }));
+        assert_eq!(preview["pending"].as_array().unwrap().len(), 1);
+        assert!(
+            rpc(&s, "pending.list", json!({}))
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let history = rpc(&s, "history.list", json!({ "kind": "rule", "id": "v" }));
+        assert_eq!(history.as_array().unwrap().len(), 1);
+        assert_eq!(history[0]["old"], Value::Null);
+        assert_eq!(history[0]["new"]["spec"]["limit"], "1h");
+
+        let presets = rpc(&s, "presets.list", json!({}));
+        assert!(
+            presets
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["preset"] == "clockblock/video@1")
+        );
+
+        let st = rpc(&s, "screentime.get", json!({}));
+        assert_eq!(st["days"].as_array().unwrap().len(), 1);
+        assert_eq!(st["days"][0]["date"], "2026-12-14");
     }
 
     #[tokio::test]
