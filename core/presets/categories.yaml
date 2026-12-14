@@ -261,7 +261,7 @@
 - preset: clockblock/youtube@1
   group: YouTube
   name: YouTube
-  description: The Android app (and ReVanced) and youtube.com, YouTube Music included.
+  description: The Android app (and ReVanced) and youtube.com. The site covers music.youtube.com too; the YouTube Music app is separate.
   matchers:
     - { kind: domain, pattern: youtube.com }
     - { kind: domain, pattern: youtu.be }

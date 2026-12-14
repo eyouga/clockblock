@@ -144,14 +144,17 @@ fun slug(s: String): String {
     return t.ifEmpty { "item" }
 }
 
-/** "https://www.YouTube.com/watch" → "youtube.com". */
+/** "https://www.YouTube.com/Shorts/?x" → "youtube.com/shorts": the host, with the path when there is one (ADR 0035). */
 fun normalizeSite(s: String): String {
     var t = s.trim().lowercase()
     t.indexOf("://").takeIf { it >= 0 }?.let { t = t.substring(it + 3) }
-    t.indexOfFirst { it == '/' || it == '?' || it == '#' }.takeIf { it >= 0 }?.let { t = t.substring(0, it) }
-    t.indexOf(':').takeIf { it >= 0 }?.let { t = t.substring(0, it) }
-    if (t.startsWith("www.")) t = t.substring(4)
-    return t.trimEnd('.')
+    t.indexOfFirst { it == '?' || it == '#' }.takeIf { it >= 0 }?.let { t = t.substring(0, it) }
+    val slash = t.indexOf('/')
+    var host = if (slash >= 0) t.substring(0, slash) else t
+    val path = if (slash >= 0) t.substring(slash).trimEnd('/') else ""
+    host.indexOf(':').takeIf { it >= 0 }?.let { host = host.substring(0, it) }
+    if (host.startsWith("www.")) host = host.substring(4)
+    return host.trimEnd('.') + path
 }
 
 data class DiffLine(val path: String, val old: String, val new: String)

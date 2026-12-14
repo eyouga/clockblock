@@ -355,23 +355,83 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     fun categoryName(id: String): String {
         val c = category(id)
         c["name"].str?.takeIf { it.isNotEmpty() }?.let { return it }
-        c["preset"].str?.let { p -> presets.firstOrNull { it["preset"].str == p }?.get("name").str?.let { return it } }
+        template(c["template"].str ?: c["preset"].str)?.get("name").str?.let { return it }
         return id
     }
 
-    fun presetName(p: String) = presets.firstOrNull { it["preset"].str == p }?.get("name").str ?: p
+    // MARK: draft: templates and includes (ADR 0035)
 
-    fun presetMatchers(preset: String?): List<JsonElement> =
-        preset?.let { p -> presets.firstOrNull { it["preset"].str == p }?.get("matchers").arr } ?: emptyList()
+    fun template(id: String?): JsonElement? = id?.let { p -> presets.firstOrNull { it["preset"].str == p } }
 
-    fun addCategory(name: String, preset: String?): String {
+    /** Templates grouped, in file order: topics first, then each service. */
+    val templateGroups: List<Pair<String, List<JsonElement>>>
+        get() = presets.groupBy { it["group"].str ?: "Topics" }.toList()
+
+    /** A new category, copied from a template if one is given. */
+    fun addCategory(name: String, template: String?, open: Boolean = true): String {
         val id = uniqueId(slug(name.ifEmpty { "category" }), categoryIds.toSet())
         var c: JsonElement = jobj("id" to id, "matchers" to emptyList<Any>())
         if (name.isNotEmpty()) c = c.with("name", JsonPrimitive(name))
-        if (preset != null) c = c.with("preset", JsonPrimitive(preset))
+        template(template)?.let { t ->
+            c = c.with("template", t["preset"]).with("matchers", t["matchers"])
+            if (t["excludes"].arr.isNotEmpty()) c = c.with("excludes", t["excludes"])
+        }
         draft = draft.with("categories", JsonArray(draft["categories"].arr + c))
-        open(Page.Category(id))
+        if (open) open(Page.Category(id))
         return id
+    }
+
+    /** The draft category copied from this template, if there is one. */
+    fun categoryFromTemplate(id: String): String? =
+        draft["categories"].arr.firstOrNull { it["template"].str == id }?.get("id").str
+
+    /** Adds a template's matchers and excludes to a category, skipping what it has. */
+    fun merge(template: JsonElement, into: String) {
+        val b = categoryBinding(into)
+        var c = b.value
+        for (key in listOf("matchers", "excludes")) {
+            val list = c[key].arr.toMutableList()
+            template[key].arr.forEach { if (it !in list) list += it }
+            if (list.isNotEmpty()) c = c.with(key, JsonArray(list))
+        }
+        if (c["template"].str == null && c["matchers"].arr.size == template["matchers"].arr.size) {
+            c = c.with("template", template["preset"])
+        }
+        b.set(c)
+    }
+
+    /** `id` and every category it includes, directly or not. */
+    fun closure(id: String): Set<String> {
+        val seen = mutableSetOf<String>()
+        val todo = ArrayDeque(listOf(id))
+        while (todo.isNotEmpty()) {
+            val i = todo.removeLast()
+            if (seen.add(i)) todo += category(i)["includes"].arr.mapNotNull { it.str }
+        }
+        return seen
+    }
+
+    /** Categories `id` can include: not itself, nor one that contains it (a loop). */
+    fun includable(by: String): List<String> {
+        val have = category(by)["includes"].arr.mapNotNull { it.str }.toSet()
+        return categoryIds.filter { it != by && it !in have && by !in closure(it) }
+    }
+
+    /** Service templates that contain a target (`{app}` or `{domain}`). */
+    suspend fun suggest(target: JsonElement): List<JsonElement> =
+        call("presets.suggest", jobj("targets" to listOf(target)))?.arr ?: emptyList()
+
+    /** "Instagram Lite, instagram.com and 2 more": a template's items besides `except`. */
+    fun templateSummary(t: JsonElement, except: List<JsonElement> = emptyList()): String {
+        val names = t["matchers"].arr.filter { it !in except }.map { m ->
+            val p = m["pattern"].str ?: ""
+            if (m["kind"].str == "app_id") AppCatalog.name(p) else p
+        }
+        return when {
+            names.size <= 1 -> names.joinToString()
+            names.size <= 3 -> names.dropLast(1).joinToString() + " and " + names.last()
+            else -> names.take(2).joinToString() + " and ${names.size - 2} more"
+        }
     }
 
     fun deleteCategory(id: String) {
