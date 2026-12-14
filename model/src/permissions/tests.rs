@@ -114,7 +114,8 @@ fn family() -> Family {
     );
     let (family, study) = (CircleId::random(), CircleId::random());
     let mut d = Directory::default();
-    d.accounts.insert(leo, Account::MANAGED);
+    // Managed is derived from the lock + guardianship grants below (ADR 0027).
+    d.accounts.insert(leo, Account::MINOR);
     member(&mut d, family, leo, Lock::Locked);
     for p in [bob, carla] {
         member(&mut d, family, p, Lock::Open);
@@ -447,7 +448,10 @@ fn removing_locked_children_and_guardians_is_restricted() {
         !f.d.can_remove_member(tom, f.leo, f.family),
         "Tom isn't Léo's guardian"
     );
-    assert!(f.d.can_remove_member(f.bob, f.leo, f.family));
+    assert!(
+        !f.d.can_remove_member(f.bob, f.leo, f.family),
+        "would end Carla's guardianship too (ADR 0027)"
+    );
     assert!(
         !f.d.can_remove_member(f.bob, f.carla, f.family),
         "co-guardians: admin only"
@@ -542,6 +546,137 @@ fn minor_without_guardian_is_capped_everywhere() {
     assert!(d.guardians_of(kid).is_empty());
     assert!(!d.can_lock(adult, kid, c));
     assert!(d.self_grant(kid).contains(LoosenRules));
+}
+
+// ---------------------------------------------------------------------------
+// Derived `managed` and ending guardianship (ADR 0027, walkthrough Q3)
+// ---------------------------------------------------------------------------
+
+/// The guardian gives up their own guardianship grant(s) over `child`.
+fn give_up_guardianship(d: &mut Directory, guardian: UserId, child: UserId) {
+    for g in d
+        .grants
+        .iter_mut()
+        .filter(|g| g.guardianship && g.grantee == guardian && g.subject == Subject::User(child))
+    {
+        g.status = GrantStatus::Revoked;
+    }
+}
+
+#[test]
+fn managed_is_derived_from_guardianship() {
+    let mut f = family();
+    assert!(f.d.is_managed(f.leo));
+    assert!(!f.d.is_managed(f.maya) && !f.d.is_managed(f.bob));
+    give_up_guardianship(&mut f.d, f.bob, f.leo);
+    assert!(f.d.is_managed(f.leo), "Carla is still a guardian");
+    give_up_guardianship(&mut f.d, f.carla, f.leo);
+    assert!(!f.d.is_managed(f.leo));
+    assert!(f.d.account(f.leo).minor, "an unguarded minor, not an adult");
+}
+
+#[test]
+fn losing_the_last_guardian_leaves_no_orphan() {
+    let mut f = family();
+    // A grant over Léo in the open circle that he never accepted himself:
+    // fine while guardians decide for him.
+    let unaccepted = raw_grant(
+        &mut f.d,
+        f.study,
+        f.maya,
+        Subject::User(f.leo),
+        &[TightenRules],
+        false,
+        false,
+    );
+    let counts = |d: &Directory| {
+        d.through(f.maya, f.leo, Owner::Circle(f.study))
+            .sources
+            .get(&TightenRules)
+            .is_some_and(|s| {
+                s.contains(&Source::Grant {
+                    circle: f.study,
+                    grant: unaccepted,
+                })
+            })
+    };
+    assert!(counts(&f.d));
+
+    f.d.memberships.get_mut(&(f.family, f.leo)).unwrap().lock = Lock::Open;
+
+    assert!(!f.d.is_managed(f.leo));
+    assert!(f.d.guardians_of(f.leo).is_empty());
+    assert!(!counts(&f.d), "an unguarded minor consents himself");
+    let family_now = f.d.through(f.bob, f.leo, Owner::Circle(f.family));
+    assert!(family_now.has(TightenRules) && !family_now.has(LoosenRules));
+    assert_eq!(f.d.cap(f.leo, f.family), default_incoming_cap());
+}
+
+#[test]
+fn locks_lose_effect_with_the_last_guardian() {
+    let mut f = family();
+    give_up_guardianship(&mut f.d, f.bob, f.leo);
+    give_up_guardianship(&mut f.d, f.carla, f.leo);
+    assert!(
+        !f.d.is_locked(f.family, f.leo),
+        "the stored lock stays but has no effect"
+    );
+    assert!(!f.d.can_lock(f.bob, f.leo, f.family));
+    assert_eq!(f.d.cap(f.leo, f.family), default_incoming_cap());
+}
+
+#[test]
+fn nobody_ends_a_co_guardians_guardianship() {
+    let mut f = family();
+    assert!(
+        !f.d.can_unlock(f.bob, f.leo, f.family),
+        "would end Carla's guardianship"
+    );
+    assert!(!f.d.can_remove_member(f.bob, f.leo, f.family));
+
+    give_up_guardianship(&mut f.d, f.carla, f.leo); // her own choice
+    assert!(
+        f.d.can_unlock(f.bob, f.leo, f.family),
+        "ending your own, even as the last guardian, is allowed"
+    );
+    assert!(f.d.can_remove_member(f.bob, f.leo, f.family));
+}
+
+#[test]
+fn co_guardian_anchored_elsewhere_keeps_guardianship() {
+    let mut f = family();
+    let grandparents = CircleId::random();
+    member(&mut f.d, grandparents, f.carla, Lock::Open);
+    member(&mut f.d, grandparents, f.leo, Lock::Locked);
+    guardianship(&mut f.d, grandparents, f.carla, f.leo);
+
+    assert!(
+        f.d.can_unlock(f.bob, f.leo, f.family),
+        "only Bob's own guardianship ends"
+    );
+    f.d.memberships.get_mut(&(f.family, f.leo)).unwrap().lock = Lock::Open;
+    assert_eq!(f.d.guardians_of(f.leo), vec![f.carla]);
+    assert!(f.d.is_managed(f.leo));
+}
+
+#[test]
+fn unlocking_a_circle_without_guardianship_grants_ends_nothing() {
+    let mut f = family();
+    let school = CircleId::random();
+    member(&mut f.d, school, f.bob, Lock::Open);
+    member(&mut f.d, school, f.leo, Lock::Locked);
+    assert!(f.d.is_locked(school, f.leo));
+    assert!(f.d.can_unlock(f.bob, f.leo, school));
+    assert!(
+        !f.d.can_unlock(f.carla, f.leo, school),
+        "Carla isn't a member there"
+    );
+    f.d.memberships.get_mut(&(school, f.leo)).unwrap().lock = Lock::Open;
+    assert!(f.d.is_managed(f.leo), "Family still anchors both guardians");
+    assert!(
+        !f.d.can_unlock(f.bob, f.leo, school),
+        "nothing left to unlock"
+    );
 }
 
 #[test]

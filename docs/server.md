@@ -14,7 +14,7 @@ PostgreSQL only ([ADR 0004](adr/0004-storage.md)).
 | `ingest` | Owns `events`. Receives events and counter deltas, dedups, validates, then calls `budgets` within the same DB transaction | |
 | `budgets` | Owns `counters`, `rollups`, leases, debt ledger, bypass records. Exposes `apply_usage(tx, …)` taking the caller's transaction | [budgets.md](budgets.md) |
 | `sync` | Handshake, WebSocket sessions, feature negotiation | [protocol.md](protocol.md) |
-| `push` | Alert generation from domain events (bypass used, device silent, rule not enforceable, pending requests), push endpoints registry, dispatch (native/UnifiedPush/APNs relay) | [push.md](push.md) |
+| `push` | Alert generation from domain events (bypass used, device silent, rule not enforceable, pending requests, a child's last guardianship ended), push endpoints registry, dispatch (native/UnifiedPush/APNs relay) | [push.md](push.md) |
 | `audit` | Append-only audit log of views and changes | |
 | `api` | REST (OpenAPI), WebSocket, serves web UI | |
 | `ops` | Health, readiness, Prometheus metrics, migrations, retention jobs | |
@@ -32,8 +32,9 @@ Names indicative; final schema in migrations.
 ```
 -- directory
 users(id, oidc_sub NULL, oidc_issuer NULL, display_name, is_admin_cached,
-      is_minor, is_managed, birthdate NULL, timezone, status,
+      is_minor, birthdate NULL, timezone, status,
       created_by, created_at, disabled_at)                  -- oidc_* NULL = child profile without IdP account
+                                                            -- managed is derived from grants + circle_members, never stored (ADR 0027)
 account_links(id, user_id, code_hash, issued_by, kind, expires_at, used_at)  -- kind: link_oidc | link_guardian
 circles(id, name, preset, settings jsonb, created_by, created_at)
 circle_members(circle_id, user_id, lock, locked_by, status,

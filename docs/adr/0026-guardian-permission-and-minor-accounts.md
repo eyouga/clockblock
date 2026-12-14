@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-07
 - Amends: [0022](0022-circles-and-grants.md), [0025](0025-adult-consent-and-revocation.md)
+- Amended by: [0027](0027-derived-managed-and-own-guardianship.md) (`managed` is derived; only you end your own guardianship)
 - Related: [permissions.md §5](../permissions.md#5-minors-and-managed-accounts)
 
 ## Context

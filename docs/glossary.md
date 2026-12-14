@@ -22,7 +22,7 @@
 | **Circle** | Named group of users (family, couple, friends, class). Owns rules and grants |
 | **Grant** | Grantee holds permissions over a subject (user, device, circle), given in a circle |
 | **Guardian** | Holder of the `guardian` permission over a child, effective in a circle where the child is locked |
-| **Minor** | Account flag giving protective defaults (caps everywhere); a minor with guardians is `managed` |
+| **Minor** | Account flag giving protective defaults (caps everywhere); a minor with at least one guardian is `managed` (derived, never stored) |
 | **Incoming cap** | Maximum permissions others can get over a minor outside managing circles |
 | **Managing circle** | Circle where a managed user's membership is locked |
 | **Membership** | A user's place in a circle; `open` (can leave) or `locked` (set by a guardian) |
