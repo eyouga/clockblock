@@ -120,6 +120,15 @@ fun AppRoot(m: ControlCenter) {
             confirmButton = { TextButton({ m.error = null }) { Text("OK") } },
         )
     }
+    if (m.showTest) {
+        TestDialog(
+            onDismiss = { m.showTest = false },
+            start = {
+                m.startTest(it)
+                m.showTest = false
+            },
+        )
+    }
     if (m.showBypass) {
         BypassDialog(
             scopeText = "Lifts every limit for a while. It is logged with your reason.",

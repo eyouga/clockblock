@@ -128,6 +128,9 @@ fun humanDuration(secs: Long): String {
 
 fun humanDuration(secs: Int) = humanDuration(secs.toLong())
 
+/** Time left, rounded up to the minute: a fresh 2 min test reads "2 min". */
+fun leftText(secs: Long): String = humanDuration(if (secs >= 60) (secs + 59) / 60 * 60 else secs)
+
 fun dateText(ms: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
 

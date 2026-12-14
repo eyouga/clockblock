@@ -123,7 +123,10 @@ fun explainText(e: kotlinx.serialization.json.JsonElement): String {
             else -> "$name."
         }
     }
-    return lines.ifEmpty { listOf("Limited by your clockblock rules.") }.joinToString("\n")
+    val test = e["test"].takeUnless { it.isNull }?.let {
+        "Test block: ends in ${leftText(it["left_secs"].long ?: 0)}. End it from Today in Clockblock."
+    }
+    return (listOfNotNull(test) + lines).ifEmpty { listOf("Limited by your clockblock rules.") }.joinToString("\n")
 }
 
 @Composable

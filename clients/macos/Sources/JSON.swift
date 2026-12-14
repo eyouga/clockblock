@@ -140,6 +140,11 @@ func durationText(_ secs: Int) -> String {
 }
 
 /// "1 h 05 min", "12 min", "40 s": for people.
+/// Time left, rounded up to the minute: a fresh 2 min test reads "2 min".
+func leftText(_ secs: Int) -> String {
+    humanDuration(secs >= 60 ? (secs + 59) / 60 * 60 : secs)
+}
+
 func humanDuration(_ secs: Int) -> String {
     let h = secs / 3600, m = secs % 3600 / 60
     if h > 0 { return m > 0 ? String(format: "%d h %02d min", h, m) : "\(h) h" }

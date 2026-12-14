@@ -335,6 +335,9 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return "\(name)."
                 }
             }
+            if let t = o["test"] as? [String: Any] {
+                lines.insert("Test block: ends in \(leftText(t["left_secs"] as? Int ?? 0)). End it from the control center or with clockblockctl test --end.", at: 0)
+            }
             if lines.isEmpty { lines = ["Blocked by your clockblock rules."] }
             done(lines.joined(separator: "\n"))
         }

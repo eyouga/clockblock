@@ -50,6 +50,7 @@ class ClockblockApp : Application() {
                 }
                 "change_applied" -> "A waiting change applied" to (n["summary"].str ?: "")
                 "bypass_ended" -> "Emergency bypass ended" to "Your rules apply again."
+                "test_ended" -> "Test ended" to "Only your rules apply again."
                 else -> return
             }
             post(context, title, text, (n["rule"].str ?: n["kind"].str ?: "x").hashCode())

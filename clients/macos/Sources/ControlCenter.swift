@@ -79,6 +79,7 @@ final class ControlCenter: ObservableObject {
     @Published var errorMessage: String?
     @Published var saving = false
     @Published var showBypass = false
+    @Published var showTest = false
 
     init(client: DaemonClient) {
         self.client = client
@@ -233,6 +234,27 @@ final class ControlCenter: ObservableObject {
 
     func endBypass() {
         client.call("bypass.end") { [weak self] _ in self?.refreshStatus() }
+    }
+
+    /// Test blocking (ADR 0034). `refs` are rule-style (`{app: id}`,
+    /// `{domain: host}`); the core wants its own targets.
+    func startTest(_ refs: [JSON], level: Any, minutes: Int, done: @escaping (String?) -> Void) {
+        let targets: [[String: Any]] = refs.compactMap { r in
+            if let id = r["app"].string { return ["kind": "app", "platform_id": id] }
+            if let h = r["domain"].string { return ["kind": "domain", "host": h] }
+            return nil
+        }
+        client.call("test.start", ["targets": targets, "level": level, "duration": "\(minutes)m"]) { [weak self] r in
+            switch r {
+            case .failure(let e): done(e.description)
+            case .success: done(nil)
+            }
+            self?.refreshStatus()
+        }
+    }
+
+    func endTest() {
+        client.call("test.end") { [weak self] _ in self?.refreshStatus() }
     }
 
     func export(_ done: @escaping (String?) -> Void) {

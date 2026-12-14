@@ -548,6 +548,103 @@ fun levelColor(l: JsonElement): Color = when (levelOf(l)) {
 // MARK: bypass
 
 /** Asks why and for how long; `start` runs `bypass.start` with the params. */
+/** Harmless apps to suggest for a test, the first one installed. */
+private val testApps = listOf(
+    "com.android.calculator2", "com.google.android.calculator",
+    "com.sec.android.app.popupcalculator", "com.miui.calculator",
+)
+
+/**
+ * Test blocking (ADR 0034): limits a few apps for a few minutes without a
+ * rule. Websites are not enforced on Android yet (ADR 0031).
+ */
+@Composable
+fun TestDialog(onDismiss: () -> Unit, start: suspend (JsonElement) -> Unit) {
+    val suggested = remember {
+        val installed = AppCatalog.installed().map { it.id }.toSet()
+        testApps.firstOrNull { it in installed }
+    }
+    var apps by remember { mutableStateOf(listOfNotNull(suggested)) }
+    var level by remember { mutableStateOf("block") }
+    var minutes by remember { mutableStateOf(2L) }
+    var picking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Test blocking") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Limits a few apps for a few minutes without writing a rule, so you can see enforcement " +
+                        "work. It only adds limits, ends on its own, and the emergency bypass lifts it.",
+                )
+                apps.forEach { id ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppLabel(id, Modifier.weight(1f))
+                        RemoveButton { apps = apps - id }
+                    }
+                }
+                TextButton({ picking = true }) {
+                    Icon(Icons.Outlined.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("App…")
+                }
+                Segmented(level, listOf("block" to "Block", "pause" to "Pause", "warn" to "Warn")) { level = it }
+                Text(
+                    when (level) {
+                        "pause" -> "A 10 s pause before the app opens."
+                        "warn" -> "A notification when the app opens."
+                        else -> "The block screen instead of the app."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LabeledRow("For $minutes min") {
+                    IconButton({ minutes = maxOf(1, minutes - 1) }) { Icon(Icons.Outlined.Remove, "Less") }
+                    IconButton({ minutes = minOf(10, minutes + 1) }) { Icon(Icons.Outlined.Add, "More") }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val lvl: Any = when (level) {
+                                "pause" -> jobj("friction" to jobj("kind" to "delay", "ms" to 10_000))
+                                else -> level
+                            }
+                            start(
+                                jobj(
+                                    "targets" to apps.map { jobj("kind" to "app", "platform_id" to it) },
+                                    "level" to lvl,
+                                    "duration" to "${minutes}m",
+                                ),
+                            )
+                        } catch (e: CoreFailure) {
+                            error = e.message
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                enabled = apps.isNotEmpty() && !busy,
+            ) { Text("Start test") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
+    if (picking) {
+        AppPickerDialog(onDismiss = { picking = false }) { id ->
+            if (id !in apps) apps = apps + id
+            picking = false
+        }
+    }
+}
+
 @Composable
 fun BypassDialog(
     scopeText: String,

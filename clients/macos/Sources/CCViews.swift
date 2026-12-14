@@ -32,6 +32,7 @@ struct RootView: View {
         }
         .sheet(item: $m.review) { ReviewSheet(report: $0) }
         .sheet(isPresented: $m.showBypass) { BypassSheet() }
+        .sheet(isPresented: $m.showTest) { TestSheet() }
         .alert("Not saved", isPresented: Binding(get: { m.errorMessage != nil },
                                                  set: { if !$0 { m.errorMessage = nil } })) {
             Button("OK") {}
@@ -210,15 +211,30 @@ struct TodayView: View {
     }
 
     private var bypassCard: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 10) {
+            if !m.status["test"].isNull {
+                let t = m.status["test"]
+                let names = t["targets"].array.map { x in
+                    x["host"].string ?? AppCatalog.shared.name(x["platform_id"].string ?? "")
+                }
+                callout("testtube.2", .blue,
+                        "Test: \(levelText(t["level"])) on \(names.joined(separator: ", ")), \(leftText(t["left_secs"].int ?? 0)) left. Open one to see it enforced.",
+                        action: "End test") { m.endTest() }
+            }
             if !m.status["bypass"].isNull {
                 let b = m.status["bypass"]
                 callout("exclamationmark.shield.fill", .red,
-                        "Emergency bypass: \(humanDuration(b["left_secs"].int ?? 0)) left. “\(b["reason"].string ?? "")”",
+                        "Emergency bypass: \(leftText(b["left_secs"].int ?? 0)) left. “\(b["reason"].string ?? "")”",
                         action: "End now") { m.endBypass() }
-            } else {
-                HStack {
-                    Spacer()
+            }
+            HStack {
+                Spacer()
+                if m.status["test"].isNull {
+                    Button { m.showTest = true } label: {
+                        Label("Test blocking…", systemImage: "testtube.2")
+                    }
+                }
+                if m.status["bypass"].isNull {
                     Button { m.showBypass = true } label: {
                         Label("Emergency bypass…", systemImage: "exclamationmark.shield")
                     }
@@ -349,6 +365,95 @@ struct BypassSheet: View {
         .onAppear {
             minutes = max(5, (parseDuration(bypass["default_duration"].string ?? "15m") ?? 900) / 60)
         }
+    }
+}
+
+/// Test blocking (ADR 0034): limits a few apps or sites for a few minutes
+/// without a rule, to see enforcement work.
+struct TestSheet: View {
+    @EnvironmentObject var m: ControlCenter
+    // Harmless defaults: one app and one site test both enforcers at once.
+    @State private var targets: [JSON] = [["app": .string("com.apple.calculator")], ["domain": .string("example.com")]]
+    @State private var level = "block"
+    @State private var minutes = 2
+    @State private var error: String?
+    @State private var pickingApp = false
+    @State private var addingSite = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Test blocking").font(.title2.bold())
+            Text("Limits a few apps or sites for a few minutes without writing a rule, so you can see enforcement work. It only adds limits, ends on its own, and the emergency bypass lifts it.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                if targets.isEmpty { Text("Add an app or a website.").foregroundStyle(.secondary) }
+                ForEach(Array(targets.enumerated()), id: \.offset) { i, t in
+                    HStack {
+                        TargetView(target: t)
+                        Spacer()
+                        Button { targets.remove(at: i) } label: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .help("Remove")
+                    }
+                }
+                HStack(spacing: 14) {
+                    Button { pickingApp = true } label: { Label("App…", systemImage: "plus") }
+                        .popover(isPresented: $pickingApp) {
+                            AppPicker { id in
+                                add(["app": .string(id)])
+                                pickingApp = false
+                            }
+                        }
+                    Button { addingSite = true } label: { Label("Website…", systemImage: "plus") }
+                        .popover(isPresented: $addingSite) {
+                            WebsiteField { host in
+                                add(["domain": .string(host)])
+                                addingSite = false
+                            }
+                        }
+                }
+            }
+            .buttonStyle(.borderless)
+            Picker("Level", selection: $level) {
+                Text("Block").tag("block")
+                Text("Pause").tag("pause")
+                Text("Warn").tag("warn")
+            }
+            .pickerStyle(.segmented)
+            Text(level == "pause" ? "A 10 s pause before the app or site opens."
+                 : level == "warn" ? "A notification when it opens."
+                 : "The block screen instead of the app or site.")
+                .font(.caption).foregroundStyle(.secondary)
+            Stepper("For \(minutes) min", value: $minutes, in: 1...10)
+            if let e = error { Text(e).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { m.showTest = false }.keyboardShortcut(.cancelAction)
+                Button("Start test") {
+                    m.startTest(targets, level: levelValue, minutes: minutes) { err in
+                        if let err = err { error = err } else { m.showTest = false }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(targets.isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 440)
+    }
+
+    private var levelValue: Any {
+        switch level {
+        case "pause": return ["friction": ["kind": "delay", "ms": 10_000]]
+        case "warn": return "warn"
+        default: return "block"
+        }
+    }
+
+    private func add(_ t: JSON) {
+        if !targets.contains(t) { targets.append(t) }
     }
 }
 

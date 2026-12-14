@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +62,8 @@ import org.clockblock.android.get
 import org.clockblock.android.humanDuration
 import org.clockblock.android.isNull
 import org.clockblock.android.jobj
+import org.clockblock.android.leftText
+import org.clockblock.android.levelText
 import org.clockblock.android.long
 import org.clockblock.android.str
 import java.text.DateFormat
@@ -117,11 +120,22 @@ fun TodayScreen(m: ControlCenter) {
         if (!defaultLevel.isNull && defaultLevel != JsonPrimitive("allow")) {
             Callout(Icons.Outlined.CenterFocusStrong, Purple, "Focus mode is on: only what your focus rule allows works.")
         }
+        val test = m.status["test"]
+        if (!test.isNull) {
+            val names = test["targets"].arr.joinToString(", ") { t ->
+                t["host"].str ?: AppCatalog.name(t["platform_id"].str ?: "")
+            }
+            Callout(
+                Icons.Outlined.Science, Blue,
+                "Test: ${levelText(test["level"])} on $names, ${leftText(test["left_secs"].long ?: 0)} left. Open it to see it enforced.",
+                "End test",
+            ) { m.endTest() }
+        }
         val bypass = m.status["bypass"]
         if (!bypass.isNull) {
             Callout(
                 Icons.Outlined.GppMaybe, Red,
-                "Emergency bypass: ${humanDuration(bypass["left_secs"].long ?: 0)} left. “${bypass["reason"].str ?: ""}”",
+                "Emergency bypass: ${leftText(bypass["left_secs"].long ?: 0)} left. “${bypass["reason"].str ?: ""}”",
                 "End now",
             ) { m.endBypass() }
         }
@@ -184,8 +198,15 @@ fun TodayScreen(m: ControlCenter) {
                 m.open(Page.Changes)
             }
         }
-        if (bypass.isNull) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (test.isNull) {
+                TextButton({ m.showTest = true }) {
+                    Icon(Icons.Outlined.Science, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Test blocking…")
+                }
+            }
+            if (bypass.isNull) {
                 TextButton({ m.showBypass = true }) {
                     Icon(Icons.Outlined.Shield, null)
                     Spacer(Modifier.width(6.dp))

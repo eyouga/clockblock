@@ -49,6 +49,11 @@ browser.runtime
   .sendMessage({ type: "explain", host })
   .then((e) => {
     const list = $("reasons");
+    if (e.test) {
+      const li = document.createElement("li");
+      li.textContent = `Test block: ends in ${Clockblock.dur(e.test.left_secs >= 60 ? Math.ceil(e.test.left_secs / 60) * 60 : e.test.left_secs)}. End it from the control center or with clockblockctl test --end.`;
+      list.appendChild(li);
+    }
     for (const r of e.because || []) {
       const li = document.createElement("li");
       li.textContent = reasonText(r);

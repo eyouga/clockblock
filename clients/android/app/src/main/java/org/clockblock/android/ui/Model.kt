@@ -84,6 +84,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
     var saving by mutableStateOf(false)
     var showBypass by mutableStateOf(false)
+    var showTest by mutableStateOf(false)
     var tracking by mutableStateOf(false)
 
     private var live: Job? = null
@@ -248,6 +249,19 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     fun endBypass() {
         viewModelScope.launch {
             call("bypass.end")
+            refreshStatus()
+        }
+    }
+
+    /** Test blocking (ADR 0034). */
+    suspend fun startTest(params: JsonElement) {
+        withContext(Dispatchers.IO) { host.call("test.start", params) }
+        refreshStatus()
+    }
+
+    fun endTest() {
+        viewModelScope.launch {
+            call("test.end")
             refreshStatus()
         }
     }
