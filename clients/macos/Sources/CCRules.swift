@@ -155,6 +155,13 @@ struct RuleEditor: View {
             }
         }
         .formStyle(.grouped)
+        // A new rule is named after its first target while it still has its
+        // placeholder name ("New schedule" → "Schedule: Chrome").
+        .onChange(of: (rule["spec"]["targets"].array + rule["spec"]["allow_only"].array).first) { old, new in
+            if old == nil, let t = new, ruleTypes.contains(where: { "New \($0.type)" == rule["name"].string }) {
+                rule["name"] = .string("\(type.capitalized): \(m.targetLabel(t))")
+            }
+        }
     }
 }
 
@@ -237,8 +244,7 @@ struct ScheduleFields: View {
 
     var body: some View {
         TargetsEditor(title: "Applies to", targets: $spec.field("targets"))
-        TimeRangesEditor(title: "When", emptyMeans: "Always (add a time range to limit it to some hours)",
-                         ranges: $spec.field("when"))
+        TimeRangesEditor(title: "When", required: true, ranges: $spec.field("when"))
         Section {
             LevelPicker(title: "During these times", level: $spec.field("level"))
         }
@@ -252,7 +258,7 @@ struct FocusFields: View {
         TargetsEditor(title: "Allowed during focus",
                       footer: "Everything else gets the level below. Your browser stays open when the clockblock extension is connected; only the allowed sites work in it.",
                       targets: $spec.field("allow_only"))
-        TimeRangesEditor(title: "When", emptyMeans: "Always", ranges: $spec.field("when"))
+        TimeRangesEditor(title: "When", required: true, ranges: $spec.field("when"))
         Section {
             LevelPicker(title: "Everything else", level: $spec.field("level"))
         }

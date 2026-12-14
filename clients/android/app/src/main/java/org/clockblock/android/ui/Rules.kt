@@ -80,6 +80,9 @@ val ruleTypes = listOf(
     RuleType("exception", "Exception", Icons.Outlined.VerifiedUser, "Lift other rules for some things"),
 )
 
+/** Names new rules get before they have a target (see `ControlCenter.addRule`). */
+val placeholderNames = ruleTypes.map { "New ${it.type}" }.toSet()
+
 fun ruleIcon(type: String?) = ruleTypes.firstOrNull { it.type == type }?.icon ?: Icons.AutoMirrored.Outlined.HelpOutline
 
 @Composable
@@ -197,12 +200,23 @@ fun RuleEditor(m: ControlCenter, id: String) {
             }
             LabeledRow("Id") { Secondary(id) }
         }
-        val spec = rule.field("spec")
+        // A new rule is named after its first target while it still has
+        // its placeholder name ("New schedule" → "Schedule: Chrome").
+        val spec = rule.field("spec").let { raw ->
+            JB({ raw.value }, { new ->
+                val before = raw.value["targets"].arr + raw.value["allow_only"].arr
+                raw.set(new)
+                val first = (new["targets"].arr + new["allow_only"].arr).firstOrNull()
+                if (before.isEmpty() && first != null && rule.text("name") in placeholderNames) {
+                    rule.setText("name", "${type.replaceFirstChar { it.uppercase() }}: ${m.targetLabel(first)}")
+                }
+            })
+        }
         when (type) {
             "budget" -> BudgetFields(m, id, spec)
             "schedule" -> {
                 TargetsEditor(m, "Applies to", spec.field("targets"))
-                TimeRangesEditor("When", spec.field("when"), "Always (add a time range to limit it to some hours)")
+                TimeRangesEditor("When", spec.field("when"), required = true)
                 SectionCard { LevelPicker("During these times", spec.field("level")) }
             }
             "focus" -> {
@@ -210,7 +224,7 @@ fun RuleEditor(m: ControlCenter, id: String) {
                     m, "Allowed during focus", spec.field("allow_only"),
                     footer = "Everything else gets the level below. Essential apps (phone, settings, launcher, keyboard, clockblock) always work.",
                 )
-                TimeRangesEditor("When", spec.field("when"))
+                TimeRangesEditor("When", spec.field("when"), required = true)
                 SectionCard { LevelPicker("Everything else", spec.field("level")) }
             }
             "exception" -> ExceptionFields(m, id, spec)

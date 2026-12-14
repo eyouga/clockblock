@@ -412,15 +412,21 @@ fun DurationField(label: String, seconds: Long, onChange: (Long) -> Unit, step: 
 // MARK: time ranges
 
 @Composable
-fun TimeRangesEditor(title: String, ranges: JB, emptyMeans: String = "Always") {
+/**
+ * Weekly time ranges. `required`: schedules and focus need at least one (the
+ * core refuses none), so the last one can't be removed; "always" is a range
+ * from a time to the same time, every day.
+ */
+fun TimeRangesEditor(title: String, ranges: JB, emptyMeans: String = "Always", required: Boolean = false) {
     val list = ranges.value.arr
-    SectionCard(title) {
-        if (list.isEmpty()) Secondary(emptyMeans)
+    SectionCard(title, footer = if (required) "Same start and end means the whole day." else null) {
+        if (list.isEmpty()) Secondary(if (required) "Add a time range: when this rule applies." else emptyMeans)
         list.forEachIndexed { i, _ ->
-            TimeRangeRow(ranges.index(i)) {
+            val removable = !required || list.size > 1
+            TimeRangeRow(ranges.index(i), if (!removable) null else ({
                 val rest = list.filterIndexed { j, _ -> j != i }
                 ranges.set(if (rest.isEmpty()) JsonNull else JsonArray(rest))
-            }
+            }))
             if (i < list.lastIndex) HorizontalDivider()
         }
         TextButton({
@@ -435,7 +441,7 @@ fun TimeRangesEditor(title: String, ranges: JB, emptyMeans: String = "Always") {
 }
 
 @Composable
-fun TimeRangeRow(range: JB, remove: () -> Unit) {
+fun TimeRangeRow(range: JB, remove: (() -> Unit)?) {
     val days = range.value["days"].arr.mapNotNull { it.str }
     fun isOn(d: String) = days.isEmpty() || d in days
     fun toggle(d: String) {
@@ -469,12 +475,18 @@ fun TimeRangeRow(range: JB, remove: () -> Unit) {
                 }
             }
             Spacer(Modifier.weight(1f))
-            RemoveButton(remove)
+            if (remove != null) RemoveButton(remove)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton({ editing = "start" }) { Text(start, style = MaterialTheme.typography.titleMedium) }
             Text("to")
             TextButton({ editing = "end" }) { Text(end, style = MaterialTheme.typography.titleMedium) }
+            Spacer(Modifier.weight(1f))
+            if (start != end) {
+                TextButton({ range.set(range.value.with("start", JsonPrimitive("00:00")).with("end", JsonPrimitive("00:00"))) }) {
+                    Text("All day")
+                }
+            }
         }
         Secondary(describeRange(days, start, end))
     }
