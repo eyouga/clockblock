@@ -58,6 +58,28 @@ enum Cmd {
         #[arg(long)]
         end: bool,
     },
+    /// Test blocking without writing a rule: block (or pause, or warn)
+    /// some sites or apps for a few minutes. Only ever stricter; ends on
+    /// its own.
+    Test {
+        /// Domains (`example.com`).
+        domain: Vec<String>,
+        /// Apps (`com.apple.Calculator`).
+        #[arg(long)]
+        app: Vec<String>,
+        /// A 10 s pause instead of a block.
+        #[arg(long, conflicts_with = "warn")]
+        pause: bool,
+        /// Only a warning.
+        #[arg(long)]
+        warn: bool,
+        /// How long (default 2m, at most 10m).
+        #[arg(long = "for")]
+        duration: Option<String>,
+        /// End the running test.
+        #[arg(long)]
+        end: bool,
+    },
     /// Recent audit log entries.
     Log {
         #[arg(short, default_value_t = 20)]
@@ -161,6 +183,40 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
                 json!({ "reason": reason, "duration": duration, "targets": targets }),
             )
         }
+        Cmd::Test { end: true, .. } => ("test.end", json!({})),
+        Cmd::Test {
+            domain,
+            app,
+            pause,
+            warn,
+            duration,
+            ..
+        } => {
+            let mut targets: Vec<Value> = domain
+                .iter()
+                .map(|d| json!({ "kind": "domain", "host": host_of(d) }))
+                .collect();
+            targets.extend(
+                app.iter()
+                    .map(|a| json!({ "kind": "app", "platform_id": a })),
+            );
+            if targets.is_empty() {
+                return Err(
+                    "name a site (example.com) or an app (--app com.apple.Calculator)".into(),
+                );
+            }
+            let level = if *pause {
+                json!({ "friction": { "kind": "delay", "ms": 10_000 } })
+            } else if *warn {
+                json!("warn")
+            } else {
+                json!("block")
+            };
+            (
+                "test.start",
+                json!({ "targets": targets, "level": level, "duration": duration }),
+            )
+        }
         Cmd::Log { n } => ("audit.list", json!({ "limit": n })),
         Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall => unreachable!("handled before"),
     };
@@ -183,6 +239,20 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
             } else {
                 "No bypass was active."
             }
+        ),
+        Cmd::Test { end: true, .. } => println!(
+            "{}",
+            if v["ended"] == true {
+                "Test ended."
+            } else {
+                "No test was running."
+            }
+        ),
+        Cmd::Test { .. } => println!(
+            "Test: {} on {} for {}. Open one to see it enforced. End it: clockblockctl test --end",
+            level(&v["level"]),
+            target_list(&v["targets"]),
+            left(v["left_secs"].as_u64().unwrap_or(0))
         ),
         Cmd::Bypass { .. } => {
             let starts = v["starts_in_secs"].as_u64().unwrap_or(0);
@@ -237,6 +307,15 @@ fn host_of(s: &str) -> String {
     let s = s.split(['/', '?', '#']).next().unwrap_or(s);
     let s = s.rsplit_once('@').map_or(s, |(_, h)| h);
     s.split(':').next().unwrap_or(s).to_ascii_lowercase()
+}
+
+/// Time left, rounded up to the minute.
+fn left(secs: u64) -> String {
+    dur(if secs >= 60 {
+        secs.div_ceil(60) * 60
+    } else {
+        secs
+    })
 }
 
 fn dur(secs: u64) -> String {
@@ -328,6 +407,14 @@ fn print_status(v: &Value) {
             b["reason"].as_str().unwrap_or("")
         );
     }
+    if let Some(t) = v["test"].as_object() {
+        println!(
+            "\nTest: {} on {}, {} left (end it: clockblockctl test --end)",
+            level(&t["level"]),
+            target_list(&t["targets"]),
+            left(t["left_secs"].as_u64().unwrap_or(0))
+        );
+    }
     if v["pending"].as_array().is_some_and(|p| !p.is_empty()) {
         println!("\nWaiting changes (withdraw: clockblockctl cancel <id>)");
         print_pending_rows(&v["pending"]);
@@ -338,24 +425,12 @@ fn print_status(v: &Value) {
         println!("  none connected (is the helper or the browser extension running?)");
     }
     for s in sources {
-        let targets: Vec<String> = s["targets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|t| {
-                t["host"]
-                    .as_str()
-                    .or(t["platform_id"].as_str())
-                    .unwrap_or("")
-                    .to_owned()
-            })
-            .collect();
         println!(
             "  {:<10} {:<8} {:<16} {}{}",
             s["source"].as_str().unwrap_or(""),
             s["kind"].as_str().unwrap_or(""),
             s["state"].as_str().unwrap_or(""),
-            targets.join(", "),
+            target_list(&s["targets"]),
             if s["alive"] == true {
                 String::new()
             } else {
@@ -366,6 +441,21 @@ fn print_status(v: &Value) {
             }
         );
     }
+}
+
+/// `example.com, com.apple.Calculator`.
+fn target_list(v: &Value) -> String {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            t["host"]
+                .as_str()
+                .or(t["platform_id"].as_str())
+                .unwrap_or("")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn print_explain(v: &Value) {
@@ -383,6 +473,13 @@ fn print_explain(v: &Value) {
             ""
         }
     );
+    if let Some(t) = v["test"].as_object() {
+        println!(
+            "  test: {} for {} more (clockblockctl test --end)",
+            level(&t["level"]),
+            left(t["left_secs"].as_u64().unwrap_or(0))
+        );
+    }
     let rules = v["rules"].as_array().cloned().unwrap_or_default();
     if rules.is_empty() {
         println!("  no rule applies");

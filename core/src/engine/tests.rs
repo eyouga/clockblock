@@ -315,6 +315,79 @@ fn bypass_needs_a_reason_and_expires() {
 }
 
 #[test]
+fn test_blocks_only_add_strictness_and_end_on_their_own() {
+    let mut t = T::with(BUNDLE);
+    let chrome = Target::app("com.android.chrome");
+    let yt = Target::domain("youtube.com");
+    assert!(matches!(
+        t.engine.start_test(vec![], Level::Block, None),
+        Err(EngineError::Test(_))
+    ));
+    assert!(matches!(
+        t.engine
+            .start_test(vec![chrome.clone()], Level::Allow, None),
+        Err(EngineError::Test(_))
+    ));
+    let pause = Level::Friction(FrictionKind::Delay {
+        delay: Duration::from_secs(10),
+    });
+    let before = t.engine.desired_state().version;
+    let info = t
+        .engine
+        .start_test(
+            vec![chrome.clone(), Target::domain("Example.COM"), yt.clone()],
+            pause.clone(),
+            Some(Duration::from_secs(3600)),
+        )
+        .unwrap();
+    assert_eq!(info.left_secs, 600, "capped at TEST_MAX");
+    assert!(t.engine.desired_state().version > before);
+    assert_eq!(t.level(&Target::app("com.android.Chrome")), pause);
+    assert_eq!(t.level(&Target::domain("www.example.com")), pause);
+    assert_eq!(t.level(&yt), Level::Block, "a test never loosens a rule");
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    let e = t.engine.explain(&chrome);
+    assert!(e.test.is_some());
+    assert_eq!(e.level, pause, "the explanation shows what is enforced");
+    assert_eq!(t.engine.explain(&yt).level, Level::Block);
+    assert!(t.engine.explain(&bsky()).test.is_none());
+    assert!(t.engine.status().test.is_some());
+    // The bypass lifts a test like a rule, so it can be tried too.
+    t.engine
+        .start_bypass(
+            "checking the bypass works",
+            None,
+            Some(vec![chrome.clone()]),
+        )
+        .unwrap();
+    assert!(t.engine.desired_state().bypassed(&chrome));
+    t.engine.end_bypass().unwrap();
+
+    t.clock.advance(Duration::from_secs(600));
+    let out = t.engine.tick().unwrap();
+    assert!(out.notices.contains(&Notice::TestEnded));
+    assert!(out.state_changed);
+    assert_eq!(t.level(&chrome), Level::Allow);
+    assert_eq!(t.level(&yt), Level::Block);
+    assert!(t.engine.status().test.is_none());
+
+    assert!(!t.engine.end_test().unwrap());
+    t.engine
+        .start_test(vec![chrome.clone()], Level::Block, None)
+        .unwrap();
+    assert_eq!(t.engine.status().test.unwrap().left_secs, 120);
+    assert_eq!(t.level(&chrome), Level::Block);
+    assert!(t.engine.end_test().unwrap());
+    assert_eq!(t.level(&chrome), Level::Allow);
+    let log = t.engine.audit_log(30).unwrap();
+    assert_eq!(
+        log.iter().filter(|(_, k, _)| k == "test_started").count(),
+        2
+    );
+    assert_eq!(log.iter().filter(|(_, k, _)| k == "test_ended").count(), 2);
+}
+
+#[test]
 fn budget_notices_fire_once_per_step() {
     let mut t = T::with(BUNDLE);
     let mut notices = Vec::new();

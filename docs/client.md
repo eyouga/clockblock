@@ -32,6 +32,9 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 - Sync and handshake ([protocol.md](protocol.md)).
 - Threshold detection → notifications.
 - Emergency bypass state machine.
+- Test blocks: a few minutes of a stricter level on chosen targets, merged
+  into the desired state, to check enforcement without a rule
+  ([ADR 0034](adr/0034-test-blocks.md)).
 - Capability aggregation from adapters, sent to server.
 - Health aggregation from adapters, sent to server.
 
@@ -205,8 +208,8 @@ Each interface ships a fake implementation in `core/testing` for tests.
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.
 - CLI `clockblockctl status | explain <target> | apply <file> | export |
-  pending | cancel <id> | bypass | log | install | uninstall` (`enroll` with
-  the server).
+  pending | cancel <id> | bypass | test | log | install | uninstall`
+  (`enroll` with the server).
 
 ## 6. Mobile
 

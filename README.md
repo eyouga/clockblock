@@ -29,7 +29,10 @@ your screen time and edits rules, categories and settings in place.
 `clockblockctl` is in `~/Library/Application Support/clockblock/bin/`. Stricter changes apply at once; looser ones wait 24 h
 (`clockblockctl pending`, `clockblockctl cancel <id>`). The emergency bypass
 (`clockblockctl bypass`, the menu bar, or the block page) always works and is
-logged. Uninstall: `clockblockctl uninstall`.
+logged. To check that blocking works without touching your rules, use
+*Test blocking…* on Today or `clockblockctl test example.com --app
+com.apple.calculator`: a few minutes, then it ends on its own. Uninstall:
+`clockblockctl uninstall`.
 
 ## Getting started (Android)
 
@@ -47,7 +50,8 @@ Open Clockblock and follow the card on *Today* to turn on its accessibility
 service (on Android 13+, sideloaded apps first need *Allow restricted
 settings* in the app's info screen). The service only sees which app is in
 front, never what is on screen. Rules are edited in *Rules*; the same
-review, waiting period and emergency bypass apply as on the Mac.
+review, waiting period and emergency bypass apply as on the Mac. *Test
+blocking…* on Today blocks an app for a few minutes to check it all works.
 
 ## What it does
 

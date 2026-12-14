@@ -187,6 +187,30 @@ mod tests {
         .unwrap();
         assert_eq!(level["level"], "block");
 
+        rec.0.lock().unwrap().clear();
+        let calc = json!({ "kind": "app", "platform_id": "com.android.calculator2" });
+        let test: Value = serde_json::from_str(
+            &core
+                .call(
+                    "test.start".into(),
+                    json!({ "targets": [calc], "duration": "1m" }).to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(test["left_secs"], 60);
+        assert_eq!(*rec.0.lock().unwrap(), ["state.changed"]);
+        let level: Value = serde_json::from_str(
+            &core
+                .call("state.level".into(), json!({ "target": calc }).to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(level["level"], "block");
+        let ended: Value =
+            serde_json::from_str(&core.call("test.end".into(), "{}".into()).unwrap()).unwrap();
+        assert_eq!(ended["ended"], true);
+
         let err = core
             .call("bypass.start".into(), r#"{"reason":"short"}"#.into())
             .unwrap_err();

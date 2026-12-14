@@ -14,6 +14,7 @@ use crate::ports::Target;
 use crate::presets;
 use crate::store::ItemKind;
 use clockblock_model::duration_text;
+use clockblock_model::level::Level;
 
 /// Error codes: JSON-RPC's own, then clockblock's.
 pub mod codes {
@@ -54,7 +55,9 @@ impl std::error::Error for ApiError {}
 impl From<EngineError> for ApiError {
     fn from(e: EngineError) -> Self {
         match e {
-            EngineError::Bundle(m) | EngineError::Bypass(m) => ApiError::new(codes::REFUSED, m),
+            EngineError::Bundle(m) | EngineError::Bypass(m) | EngineError::Test(m) => {
+                ApiError::new(codes::REFUSED, m)
+            }
             EngineError::NotFound(m) => ApiError::new(codes::NOT_FOUND, m),
             EngineError::Store(e) => ApiError::new(codes::INTERNAL, e.to_string()),
         }
@@ -258,6 +261,36 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
         }
         "bypass.end" => {
             let ended = engine.end_bypass()?;
+            Reply {
+                result: json!({ "ended": ended }),
+                events: if ended {
+                    vec![Event::state(engine)]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+        "test.start" => {
+            let targets: Vec<Target> =
+                serde_json::from_value(params["targets"].clone()).map_err(bad)?;
+            let level: Level = match params.get("level") {
+                Some(l) if !l.is_null() => serde_json::from_value(l.clone()).map_err(bad)?,
+                _ => Level::Block,
+            };
+            let duration = match params["duration"].as_str() {
+                Some(d) => Some(
+                    duration_text::parse(d).map_err(|e| ApiError::new(codes::INVALID_PARAMS, e))?,
+                ),
+                None => None,
+            };
+            let info = engine.start_test(targets, level, duration)?;
+            Reply {
+                result: to_json(&info),
+                events: vec![Event::state(engine)],
+            }
+        }
+        "test.end" => {
+            let ended = engine.end_test()?;
             Reply {
                 result: json!({ "ended": ended }),
                 events: if ended {
