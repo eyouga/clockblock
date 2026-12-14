@@ -12,13 +12,16 @@ async-trait.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10"
+serde_path_to_error = "0.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [features]
 # In-memory fakes for tests of crates built on the core.
 testing = []
 
 [dev-dependencies]
-serde_json = "1"
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

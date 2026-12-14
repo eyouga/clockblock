@@ -1,0 +1,476 @@
+// clockblock macOS helper (ADR 0030): menu bar, foreground-app activity
+// source, and app enforcer. It decides nothing: levels come from the
+// daemon's desired state.
+
+import AppKit
+
+let helperBundleId = Bundle.main.bundleIdentifier ?? "org.clockblock.helper"
+
+/// Never touched, whatever the state says (the daemon exempts them too).
+let hardExempt: Set<String> = [
+    helperBundleId.lowercased(), "com.apple.finder", "com.apple.loginwindow",
+    "com.apple.systempreferences", "com.apple.dock", "com.apple.securityagent",
+]
+
+let afkAfter: Double = 180
+let rulesFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("clockblock.yaml")
+
+func socketPath() -> String {
+    if let dir = ProcessInfo.processInfo.environment["CLOCKBLOCK_DIR"] {
+        return dir + "/clockblockd.sock"
+    }
+    return FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/clockblock/clockblockd.sock").path
+}
+
+func dur(_ secs: Int) -> String {
+    let h = secs / 3600, m = secs % 3600 / 60
+    if h == 0 && m == 0 { return "\(secs)s" }
+    if h == 0 { return "\(m)m" }
+    return m == 0 ? "\(h)h" : String(format: "%dh%02dm", h, m)
+}
+
+func idleSeconds() -> Double {
+    CGEventSource.secondsSinceLastEventType(.combinedSessionState,
+                                            eventType: CGEventType(rawValue: ~0)!)
+}
+
+final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let client = DaemonClient(path: socketPath())
+    var statusItem: NSStatusItem!
+    var state = DesiredState()
+    var status: [String: Any] = [:]
+    var locked = false
+
+    // Per-app enforcement memory, reset when the state changes.
+    var passedFriction: Set<String> = []
+    var warned: Set<String> = []
+    var blockPanel: NoticePanel?
+    var frictionPanel: NoticePanel?
+    var reactivations: [String: [Date]] = [:]
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.title = "◷"
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(self, selector: #selector(appActivated(_:)),
+                       name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        ws.addObserver(self, selector: #selector(screenSlept),
+                       name: NSWorkspace.screensDidSleepNotification, object: nil)
+        ws.addObserver(self, selector: #selector(screenWoke),
+                       name: NSWorkspace.screensDidWakeNotification, object: nil)
+        let dn = DistributedNotificationCenter.default()
+        dn.addObserver(self, selector: #selector(screenSlept),
+                       name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        dn.addObserver(self, selector: #selector(screenWoke),
+                       name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
+
+        client.onConnected = { [weak self] in self?.connected() }
+        client.onDisconnected = { [weak self] in self?.updateTitle() }
+        client.onNotification = { [weak self] method, params in self?.notification(method, params) }
+        client.start()
+
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            self?.report()
+        }
+        Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            self?.refreshStatus()
+        }
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.enforceFrontmost()
+        }
+    }
+
+    // MARK: daemon
+
+    func connected() {
+        client.call("ipc.hello", ["min": "1.0", "max": "1.0", "client": "macos-helper"])
+        client.call("state.subscribe") { [weak self] r in
+            if case .success(let v) = r, let o = v as? [String: Any] { self?.apply(DesiredState(json: o)) }
+        }
+        report()
+        refreshStatus()
+    }
+
+    func notification(_ method: String, _ params: Any) {
+        switch method {
+        case "state.changed":
+            if let o = params as? [String: Any] { apply(DesiredState(json: o)) }
+        case "notice":
+            if let n = params as? [String: Any] { showNotice(n) }
+        default:
+            break
+        }
+    }
+
+    func apply(_ s: DesiredState) {
+        guard s.isNewer(than: state) else { return }
+        state = s
+        passedFriction.removeAll()
+        warned.removeAll()
+        enforceFrontmost()
+        refreshStatus()
+    }
+
+    func showNotice(_ n: [String: Any]) {
+        let kind = n["kind"] as? String ?? ""
+        switch kind {
+        case "budget":
+            let name = n["name"] as? String ?? "Budget"
+            let left = n["left_secs"] as? Int
+            switch Level(json: n["level"]) {
+            case .warn:
+                Toast.show(name, left.map { "\(dur($0)) left" } ?? "Getting close to the limit")
+            case .friction:
+                Toast.show(name, "Limit reached. A short pause, then one more minute.")
+            case .block:
+                let resets = n["resets_in_secs"] as? Int ?? 0
+                Toast.show(name, "Time is up. Resets in \(dur(resets)).")
+            case .allow:
+                break
+            }
+        case "change_applied":
+            Toast.show("Rule change applied", n["summary"] as? String ?? "")
+        case "bypass_started":
+            Toast.show("Bypass started", "Everything allowed for a while. This is logged.")
+        case "bypass_ended":
+            Toast.show("Bypass ended", "Your rules apply again.")
+        default:
+            break
+        }
+        refreshStatus()
+    }
+
+    func refreshStatus() {
+        client.call("status") { [weak self] r in
+            if case .success(let v) = r, let o = v as? [String: Any] {
+                self?.status = o
+            }
+            self?.updateTitle()
+        }
+    }
+
+    func updateTitle() {
+        guard let button = statusItem.button else { return }
+        guard client.connected else {
+            button.title = "◷ off"
+            return
+        }
+        var title = "◷"
+        let budgets = status["budgets"] as? [[String: Any]] ?? []
+        let counting = budgets.filter { $0["counting"] as? Bool == true }
+        if let tightest = counting.compactMap({ $0["left_secs"] as? Int }).min() {
+            title += " " + dur(tightest)
+        }
+        if status["bypass"] is [String: Any] { title += " ⚑" }
+        if state.defaultLevel != .allow { title += " ◉" }
+        button.title = title
+    }
+
+    // MARK: activity source
+
+    @objc func screenSlept() {
+        locked = true
+        report()
+    }
+
+    @objc func screenWoke() {
+        locked = false
+        report()
+    }
+
+    @objc func appActivated(_ note: Notification) {
+        report()
+        if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            enforce(app)
+        }
+    }
+
+    func report() {
+        guard client.connected else { return }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let afk = locked || idleSeconds() >= afkAfter
+        var targets: [[String: Any]] = []
+        if let id = front { targets.append(["kind": "app", "platform_id": id]) }
+        client.call("activity.report", [
+            "source": "macos", "kind": "app",
+            "state": afk ? "afk" : "active", "targets": targets,
+        ])
+    }
+
+    // MARK: enforcer
+
+    func enforceFrontmost() {
+        if let app = NSWorkspace.shared.frontmostApplication { enforce(app) }
+    }
+
+    func appName(_ app: NSRunningApplication) -> String {
+        app.localizedName ?? app.bundleIdentifier ?? "This app"
+    }
+
+    func enforce(_ app: NSRunningApplication) {
+        guard client.connected || state.version > 0,
+              let id = app.bundleIdentifier, !hardExempt.contains(id.lowercased()) else { return }
+        switch state.level(forApp: id) {
+        case .allow:
+            break
+        case .warn:
+            if !warned.contains(id) {
+                warned.insert(id)
+                Toast.show(appName(app), "Close to its limit, or outside its time. Use it with intent.")
+            }
+        case .friction(let secs, _):
+            if !passedFriction.contains(id) { friction(app, id: id, seconds: secs) }
+        case .block:
+            block(app, id: id)
+        }
+    }
+
+    func block(_ app: NSRunningApplication, id: String) {
+        app.hide()
+        // An app that keeps coming back (or refuses to hide) is quit.
+        var times = (reactivations[id] ?? []).filter { $0.timeIntervalSinceNow > -30 }
+        times.append(Date())
+        reactivations[id] = times
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            if app.isActive && !app.isHidden || times.count >= 4 { app.terminate() }
+        }
+        showBlock(appName(app), id: id)
+    }
+
+    func showBlock(_ name: String, id: String) {
+        if let p = blockPanel, p.isVisible { return }
+        let panel = NoticePanel(
+            title: "\(name) is blocked",
+            body: "Checking why…",
+            buttons: [
+                ("Emergency bypass…", { [weak self] in
+                    self?.blockPanel?.close()
+                    self?.startBypass(app: id, name: name)
+                }),
+                ("OK", { [weak self] in self?.blockPanel?.close() }),
+            ])
+        blockPanel = panel
+        panel.show()
+        explain(app: id) { text in panel.setBody(text) }
+    }
+
+    func friction(_ app: NSRunningApplication, id: String, seconds: Int) {
+        if let p = frictionPanel, p.isVisible { return }
+        app.hide()
+        var left = max(seconds, 1)
+        let name = appName(app)
+        let panel = NoticePanel(
+            title: "Pause before \(name)",
+            body: "Take \(left) seconds to decide if you really want this.",
+            buttons: [
+                ("Not now", { [weak self] in self?.frictionPanel?.close() }),
+                ("Continue (\(left))", { [weak self] in
+                    guard let self = self else { return }
+                    self.passedFriction.insert(id)
+                    self.frictionPanel?.close()
+                    app.unhide()
+                    app.activate()
+                }),
+            ])
+        panel.setEnabled(false, button: 1)
+        frictionPanel = panel
+        panel.show()
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
+            left -= 1
+            if left <= 0 {
+                t.invalidate()
+                panel.setTitle("Continue", button: 1)
+                panel.setEnabled(true, button: 1)
+            } else {
+                panel.setTitle("Continue (\(left))", button: 1)
+            }
+        }
+    }
+
+    func explain(app id: String, _ done: @escaping (String) -> Void) {
+        client.call("explain", ["target": ["kind": "app", "platform_id": id]]) { r in
+            guard case .success(let v) = r, let o = v as? [String: Any] else {
+                done("Blocked by your clockblock rules.")
+                return
+            }
+            let because = o["because"] as? [[String: Any]] ?? []
+            var lines: [String] = because.map { b in
+                let name = b["name"] as? String ?? "a rule"
+                let d = b["detail"] as? [String: Any] ?? [:]
+                switch d["kind"] as? String {
+                case "budget":
+                    let resets = d["resets_in_secs"] as? Int ?? 0
+                    return "\(name): \(d["used"] as? String ?? "") of \(d["limit"] as? String ?? "") used. Resets in \(dur(resets))."
+                case "focus":
+                    return "\(name): only the apps and sites you chose work now."
+                default:
+                    return "\(name)."
+                }
+            }
+            if lines.isEmpty { lines = ["Blocked by your clockblock rules."] }
+            done(lines.joined(separator: "\n"))
+        }
+    }
+
+    // MARK: actions
+
+    func startBypass(app id: String?, name: String?) {
+        let settingsMin = 10
+        let scope = name.map { "\($0) will be allowed for the time you choose." }
+            ?? "Everything will be allowed for the time you choose."
+        guard let (reason, duration) = askBypass(scopeText: scope, minReason: settingsMin) else { return }
+        var params: [String: Any] = ["reason": reason, "duration": duration]
+        if let id = id { params["targets"] = [["kind": "app", "platform_id": id]] }
+        client.call("bypass.start", params) { [weak self] r in
+            switch r {
+            case .success:
+                if let id = id {
+                    NSWorkspace.shared.runningApplications
+                        .first { $0.bundleIdentifier == id }?.unhide()
+                }
+            case .failure(let e):
+                showError("Bypass not started", e.description)
+            }
+            self?.refreshStatus()
+        }
+    }
+
+    @objc func bypassAll() { startBypass(app: nil, name: nil) }
+
+    @objc func endBypass() {
+        client.call("bypass.end") { [weak self] _ in self?.refreshStatus() }
+    }
+
+    @objc func editRules() {
+        if FileManager.default.fileExists(atPath: rulesFile.path) {
+            openInEditor()
+            return
+        }
+        client.call("bundle.export") { [weak self] r in
+            guard case .success(let v) = r, let text = (v as? [String: Any])?["text"] as? String else {
+                showError("Cannot read the rules", "Is clockblockd running?")
+                return
+            }
+            let header = "# clockblock rules. Save, then use \"Apply rules file\" in the menu.\n"
+                + "# Stricter changes apply now; looser ones wait 24 h.\n"
+            try? (header + text).write(to: rulesFile, atomically: true, encoding: .utf8)
+            self?.openInEditor()
+        }
+    }
+
+    func openInEditor() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-t", rulesFile.path]
+        try? p.run()
+    }
+
+    @objc func applyRules() {
+        guard let text = try? String(contentsOf: rulesFile, encoding: .utf8) else {
+            showError("No rules file", "Use \"Edit rules…\" first (\(rulesFile.path)).")
+            return
+        }
+        client.call("bundle.apply", ["text": text]) { [weak self] r in
+            switch r {
+            case .failure(let e):
+                showError("Rules not applied", e.description)
+            case .success(let v):
+                let o = v as? [String: Any] ?? [:]
+                let applied = (o["applied"] as? [[String: Any]] ?? []).compactMap { $0["summary"] as? String }
+                let pending = (o["pending"] as? [[String: Any]] ?? []).map {
+                    "\($0["summary"] as? String ?? "") — in \(dur($0["effective_in_secs"] as? Int ?? 0))"
+                }
+                var msg = applied.isEmpty ? "Nothing applied now." : "Applied now:\n" + applied.joined(separator: "\n")
+                if !pending.isEmpty { msg += "\n\nWaiting:\n" + pending.joined(separator: "\n") }
+                let a = NSAlert()
+                a.messageText = "Rules file applied"
+                a.informativeText = msg
+                NSApp.activate(ignoringOtherApps: true)
+                a.runModal()
+            }
+            self?.refreshStatus()
+        }
+    }
+
+    @objc func cancelPending(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? Int else { return }
+        guard confirm("Withdraw this change?", sender.title, ok: "Withdraw") else { return }
+        client.call("pending.cancel", ["id": id]) { [weak self] _ in self?.refreshStatus() }
+    }
+
+    @objc func openLog() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/clockblock/logs")
+        NSWorkspace.shared.open(dir)
+    }
+
+    // MARK: menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func info(_ t: String) {
+            let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+            i.isEnabled = false
+            menu.addItem(i)
+        }
+        func action(_ t: String, _ sel: Selector) {
+            let i = NSMenuItem(title: t, action: sel, keyEquivalent: "")
+            i.target = self
+            menu.addItem(i)
+        }
+        guard client.connected else {
+            info("clockblockd is not running")
+            info("Start it: clockblockctl install")
+            return
+        }
+        if state.defaultLevel != .allow { info("Focus mode on") }
+        let budgets = status["budgets"] as? [[String: Any]] ?? []
+        for b in budgets {
+            let used = b["used_secs"] as? Int ?? 0, limit = b["limit_secs"] as? Int ?? 0
+            let name = b["name"] as? String ?? ""
+            let dot = b["counting"] as? Bool == true ? "● " : ""
+            info("\(dot)\(name): \(dur(used)) of \(dur(limit))")
+        }
+        for a in status["active"] as? [[String: Any]] ?? [] {
+            info("\(a["name"] as? String ?? ""): \(Level(json: a["level"]).label)")
+        }
+        if budgets.isEmpty && (status["active"] as? [Any] ?? []).isEmpty { info("No rules yet") }
+        menu.addItem(.separator())
+        if let b = status["bypass"] as? [String: Any] {
+            info("Bypass: \(dur(b["left_secs"] as? Int ?? 0)) left")
+            action("End bypass", #selector(endBypass))
+        } else {
+            action("Emergency bypass…", #selector(bypassAll))
+        }
+        menu.addItem(.separator())
+        action("Edit rules…", #selector(editRules))
+        action("Apply rules file", #selector(applyRules))
+        let pending = status["pending"] as? [[String: Any]] ?? []
+        if !pending.isEmpty {
+            let sub = NSMenu()
+            for p in pending {
+                let i = NSMenuItem(
+                    title: "\(p["summary"] as? String ?? "") — in \(dur(p["effective_in_secs"] as? Int ?? 0))",
+                    action: #selector(cancelPending(_:)), keyEquivalent: "")
+                i.target = self
+                i.representedObject = p["id"] as? Int
+                sub.addItem(i)
+            }
+            let item = NSMenuItem(title: "Waiting changes (\(pending.count))", action: nil, keyEquivalent: "")
+            item.submenu = sub
+            menu.addItem(item)
+        }
+        action("Open logs", #selector(openLog))
+    }
+}
+
+let app = NSApplication.shared
+let helper = Helper()
+app.delegate = helper
+app.setActivationPolicy(.accessory)
+app.run()

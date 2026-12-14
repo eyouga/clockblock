@@ -46,10 +46,15 @@ Read in this order:
 | [0017](adr/0017-mechanisms-at-implementation-time.md) | Enforcement mechanisms chosen per platform when implemented |
 | [0018](adr/0018-ui-first-rules.md) | UI-first rules with export/import and git mode (git mode deferred) |
 | [0019](adr/0019-privacy-admin-configurable.md) | Visibility is admin/user-configurable; audit everything |
-| [0020](adr/0020-platform-scope.md) | Platform scope and order |
+| [0020](adr/0020-platform-scope.md) | ~~Platform scope and order~~ (order superseded by 0028) |
 | [0021](adr/0021-precomputed-rollups.md) | Budget checks read rollups, not raw events |
 | [0022](adr/0022-circles-and-grants.md) | Circles and grants instead of fixed roles |
 | [0023](adr/0023-change-requests-and-policies.md) | Every change is a change request with a policy |
 | [0024](adr/0024-rules-owned-by-circles.md) | Rules are owned by their circle, not their author |
 | [0025](adr/0025-adult-consent-and-revocation.md) | Adults consent to grants and can always leave |
 | [0026](adr/0026-guardian-permission-and-minor-accounts.md) | Explicit `guardian` permission and minor accounts |
+| [0027](adr/0027-derived-managed-and-own-guardianship.md) | `managed` is derived; only you end your own guardianship |
+| [0028](adr/0028-local-first-standalone-mode.md) | Local first: standalone mode, Mac + Zen and Android before the server |
+| [0029](adr/0029-local-ipc-json-rpc.md) | Local IPC: JSON-RPC 2.0 over a Unix socket (proposed) |
+| [0030](adr/0030-macos-and-firefox-mechanisms.md) | macOS helper and Firefox-family extension mechanisms (proposed) |
+| [0031](adr/0031-android-mechanism.md) | Android: AccessibilityService for the foreground app (proposed) |

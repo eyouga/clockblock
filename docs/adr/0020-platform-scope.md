@@ -1,6 +1,6 @@
 # 0020 — Platform scope and order
 
-- Status: Accepted
+- Status: Superseded by [0028](0028-local-first-standalone-mode.md) (order only; scope unchanged)
 - Date: 2026-11-06
 - Related: [platforms.md](../platforms.md), [roadmap.md](../roadmap.md)
 

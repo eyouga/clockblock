@@ -1,30 +1,34 @@
-# First task: guided walkthrough of the whole project
+# Handoff
 
-The owner wants a detailed explanation of everything in this repo, with
-visuals, before building the v0 prototype.
+## State (2026-12-14)
 
-1. Read everything: `README.md`, `AGENTS.md`, `CLAUDE.md`, every file in
-   `docs/` (specs and all ADRs), and all code in `model/` and `core/`.
-   Run `cargo test --workspace` to confirm the state.
-2. Write `docs/walkthrough.md`: a guided explanation for the owner, in plain
-   language, of what every part does and why. Suggested order:
-   1. The big picture: server, clients, adapters, UI, sync.
-   2. A day in the life: Alice's phone and laptop sharing a 1 h social budget
-      (leases, offline, debt, bypass).
-   3. Rules: categories, budgets, schedules, precedence with exceptions.
-   4. Change requests: change vs request, policies, who can remove a rule.
-   5. Permissions: circles, memberships, grants, self-grant, per-owner
-      checks, presets, guardians and minor accounts, consent and leaving.
-   6. Auth and devices: OIDC, device tokens, enrollment, child profiles.
-   7. Versioning and the handshake.
-   8. The code: what each module/function in `model/` and `core/` does,
-      and which spec section it implements; what the tests prove.
-   9. What is deferred and what is still open.
-3. Visuals: use Mermaid diagrams in the markdown (architecture, sequence
-   diagrams for sync/leases/change requests, state diagrams for memberships,
-   grants and change requests, a flowchart for precedence and for "can X do
-   Y"). Then render the whole walkthrough to a self-contained
-   `docs/walkthrough.html` (Mermaid via a pinned CDN version) and open it.
-4. While explaining, flag anything that looks contradictory or unclear,
-   in a short "Questions" section at the end; don't change the design.
-5. Don't commit; show the result and let the owner ask questions.
+The walkthrough (`docs/walkthrough.md`) is done. ADR 0027 settled the
+orphaned managed account. ADR 0028 switched to **local first**. The first
+usable slice exists on macOS, standalone:
+
+- `model/`: rule specs (budget, schedule, focus, exception), local time and
+  windows, escalation, change direction, bundles and settings.
+- `core/`: SQLite store, `Engine` (activity → usage, bundles as local change
+  requests, bypass, desired state, explain, audit), category presets.
+- `desktop/`: `clockblockd`, `clockblockctl`, `clockblock-nmh`.
+- `clients/macos/`: Swift menu-bar helper (`build.sh`, no Xcode needed).
+- `clients/browser/`: Zen/Firefox extension (`build.sh` → unsigned .xpi).
+- `scripts/install-macos.sh`: build and install for the current user.
+
+Tooling on the owner's Mac: no global `cargo`. Use
+`nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#cargo nixpkgs#rustc nixpkgs#clippy nixpkgs#rustfmt -c cargo …`.
+Extension tests: `node --test clients/browser/logic.test.js`.
+
+## Next
+
+1. Help the owner install and dogfood on the Mac (script + the two Zen steps
+   it prints); fix what comes up. Proposed ADRs 0029–0031 become Accepted
+   once used.
+2. M3 Android ([ADR 0031](docs/adr/0031-android-mechanism.md)): UniFFI
+   bindings for `core`, Kotlin app with a foreground service, the
+   AccessibilityService (window-state events only), block activity, built
+   with a Nix Android SDK, sideloaded with `adb`.
+3. M4 sync server ([roadmap](docs/roadmap.md)).
+
+Small open items for v0 are in [docs/open-questions.md](docs/open-questions.md)
+(debt ledger, wall-clock trust, extension signing).

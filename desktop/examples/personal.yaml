@@ -1,0 +1,81 @@
+# clockblock personal rules (format clockblock.bundle/v1).
+#
+# Apply with:   clockblockctl apply ~/clockblock.yaml
+# See effect:   clockblockctl status    /    clockblockctl explain youtube.com
+#
+# How changes apply (docs/rules.md §6):
+#   - anything STRICTER (lower limit, new rule, more sites, enabling a rule)
+#     applies immediately;
+#   - anything LOOSER (higher limit, removing or disabling a rule, an
+#     exception) waits 24 h. `clockblockctl pending` lists what waits and
+#     `clockblockctl cancel <id>` withdraws it.
+# So start gentle: tightening later is instant, loosening is not.
+#
+# Emergency: `clockblockctl bypass -r "why I need it"` (or the menu bar,
+# or the block page) allows everything for 15 min. It is always possible
+# and always logged.
+
+format: clockblock.bundle/v1
+owner: { kind: personal }
+
+settings:
+  # Daily budgets reset at this time (weekly ones on Monday at this time).
+  day_start: "04:00"
+
+categories:
+  # Presets are maintained lists of sites and apps (core/presets/).
+  # Add your own matchers next to a preset, or define a category from scratch.
+  - id: social
+    preset: clockblock/social@1
+  - id: video
+    preset: clockblock/video@1
+    matchers:
+      - { kind: domain, pattern: nebula.tv }
+  - id: games
+    preset: clockblock/games@1
+
+rules:
+  - id: social-daily
+    name: Social media, 30 min a day
+    type: budget
+    spec:
+      targets: [ { category: social } ]
+      limit: 30m
+      # default: warn at 80 %, a 60 s pause at 100 % then one more minute,
+      # then block. Other presets: gentle (warn only), strict (block at 100 %).
+      levels: default
+
+  - id: video-daily
+    name: Video, 1 h a day
+    type: budget
+    spec:
+      targets: [ { category: video } ]
+      limit: 1h
+
+  - id: games-evening-only
+    name: No games before 18:00 on weekdays
+    type: schedule
+    spec:
+      targets: [ { category: games } ]
+      when:
+        - { days: [mon, tue, wed, thu, fri], start: "04:00", end: "18:00" }
+      level: block
+
+  # Focus: only the listed sites and apps work during these hours.
+  # Disabled here; set `enabled: true` to switch it on (that is a stricter
+  # change, so it applies immediately).
+  - id: study-focus
+    name: Study focus, weekday mornings
+    type: focus
+    enabled: false
+    spec:
+      allow_only:
+        - { domain: docs.rs }
+        - { domain: doc.rust-lang.org }
+        - { domain: github.com }
+        - { domain: wikipedia.org }
+        - { app: com.microsoft.VSCode }
+        - { app: com.apple.Terminal }
+      when:
+        - { days: [mon, tue, wed, thu, fri], start: "09:00", end: "12:00" }
+      level: block

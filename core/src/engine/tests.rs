@@ -1,0 +1,518 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use clockblock_model::level::{FrictionKind, Level};
+use clockblock_model::time::{FakeClock, UnixMillis};
+
+use super::*;
+use crate::store::ItemKind;
+
+/// 2026-12-14 (Monday) 10:00 in Paris (UTC+1).
+const START: i64 = 1_797_238_800_000;
+const PARIS: i32 = 3600;
+const MIN: Duration = Duration::from_secs(60);
+
+const BUNDLE: &str = r#"
+format: clockblock.bundle/v1
+owner: { kind: personal }
+categories:
+  - id: social
+    preset: clockblock/social@1
+  - id: video
+    matchers:
+      - { kind: domain, pattern: youtube.com }
+rules:
+  - id: social-daily
+    name: Social 30 min/day
+    type: budget
+    spec:
+      targets: [ { category: social } ]
+      limit: 30m
+      levels: strict
+  - id: no-video-mornings
+    type: schedule
+    spec:
+      targets: [ { category: video } ]
+      when: [ { start: "08:00", end: "12:00" } ]
+"#;
+
+struct T {
+    clock: Arc<FakeClock>,
+    engine: Engine,
+}
+
+fn config() -> EngineConfig {
+    EngineConfig {
+        essentials: vec!["com.apple.finder".into(), "org.clockblock.helper".into()],
+        ..EngineConfig::default()
+    }
+}
+
+fn open(store: Store, clock: &Arc<FakeClock>) -> Engine {
+    let c: Arc<dyn Clock> = clock.clone();
+    Engine::open(store, c, Box::new(|_| PARIS), config()).unwrap()
+}
+
+impl T {
+    fn new() -> Self {
+        let clock = Arc::new(FakeClock::new(UnixMillis(START)));
+        let engine = open(Store::in_memory().unwrap(), &clock);
+        T { clock, engine }
+    }
+
+    fn with(bundle: &str) -> Self {
+        let mut t = T::new();
+        t.engine.apply_bundle(bundle).unwrap();
+        t
+    }
+
+    /// Advances in 1 s ticks while `source` keeps reporting `targets`.
+    fn spend(&mut self, d: Duration, kind: SourceKind, targets: &[Target]) {
+        let report = ActivityReport {
+            source: format!("{kind:?}"),
+            kind,
+            state: ActivityState::Active,
+            targets: targets.to_vec(),
+        };
+        self.engine.report_activity(report.clone()).unwrap();
+        for i in 0..d.as_secs() {
+            self.clock.advance(Duration::from_secs(1));
+            if i % 5 == 0 {
+                self.engine.report_activity(report.clone()).unwrap();
+            }
+            self.engine.tick().unwrap();
+        }
+    }
+
+    fn level(&self, t: &Target) -> Level {
+        self.engine.desired_state().level_for(t)
+    }
+}
+
+fn bsky() -> Target {
+    Target::domain("bsky.app")
+}
+
+#[test]
+fn budgets_count_usage_and_block_at_the_limit() {
+    let mut t = T::with(BUNDLE);
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    t.spend(23 * MIN, SourceKind::Browser, &[bsky()]);
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    t.spend(MIN, SourceKind::Browser, &[bsky()]);
+    assert_eq!(t.level(&bsky()), Level::Warn); // 24 min = 80 %
+    // Other sites don't count.
+    t.spend(10 * MIN, SourceKind::Browser, &[Target::domain("docs.rs")]);
+    assert_eq!(t.engine.status().budgets[0].used_secs, 24 * 60);
+    t.spend(
+        6 * MIN,
+        SourceKind::Browser,
+        &[Target::domain("m.bsky.app")],
+    );
+    assert_eq!(t.level(&bsky()), Level::Block);
+    assert_eq!(t.level(&Target::domain("www.reddit.com")), Level::Block);
+    let e = t.engine.explain(&Target::domain("old.reddit.com"));
+    assert_eq!(e.level, Level::Block);
+    assert_eq!(e.because[0].rule, "social-daily");
+    // Resets at 04:00 the next day.
+    t.clock.advance(Duration::from_secs(18 * 3600));
+    t.engine.tick().unwrap();
+    assert_eq!(t.level(&bsky()), Level::Allow);
+}
+
+#[test]
+fn afk_and_stale_sources_do_not_count() {
+    let mut t = T::with(BUNDLE);
+    t.engine
+        .report_activity(ActivityReport {
+            source: "mac".into(),
+            kind: SourceKind::App,
+            state: ActivityState::Afk,
+            targets: vec![Target::app("com.hnc.Discord")],
+        })
+        .unwrap();
+    for _ in 0..120 {
+        t.clock.advance(Duration::from_secs(1));
+        t.engine.tick().unwrap();
+    }
+    t.engine
+        .report_activity(ActivityReport {
+            source: "mac".into(),
+            kind: SourceKind::App,
+            state: ActivityState::Active,
+            targets: vec![Target::app("com.hnc.Discord")],
+        })
+        .unwrap();
+    // No heartbeat: only the source timeout (20 s) is charged.
+    for _ in 0..120 {
+        t.clock.advance(Duration::from_secs(1));
+        t.engine.tick().unwrap();
+    }
+    assert_eq!(t.engine.status().budgets[0].used_secs, 20);
+}
+
+#[test]
+fn schedules_follow_the_clock() {
+    let mut t = T::with(BUNDLE);
+    let yt = Target::domain("www.youtube.com");
+    assert_eq!(t.level(&yt), Level::Block);
+    let version = t.engine.desired_state().version;
+    t.clock.advance(2 * 3600 * Duration::from_secs(1)); // 12:00
+    assert!(t.engine.tick().unwrap().state_changed);
+    assert_eq!(t.level(&yt), Level::Allow);
+    assert!(t.engine.desired_state().version > version);
+    assert!(!t.engine.tick().unwrap().state_changed);
+}
+
+#[test]
+fn loosening_waits_and_tightening_does_not() {
+    let mut t = T::with(BUNDLE);
+    let looser = BUNDLE.replace("limit: 30m", "limit: 2h");
+    let r = t.engine.apply_bundle(&looser).unwrap();
+    assert!(r.applied.is_empty());
+    assert_eq!(r.pending.len(), 1);
+    assert_eq!(r.pending[0].effective_in_secs, 24 * 3600);
+    assert_eq!(t.engine.status().budgets[0].limit_secs, 30 * 60);
+
+    // Re-applying the same bundle keeps the original due time.
+    t.clock.advance(Duration::from_secs(3600));
+    let r = t.engine.apply_bundle(&looser).unwrap();
+    assert_eq!(r.pending[0].effective_in_secs, 23 * 3600);
+
+    // Applying the original again withdraws the request.
+    let r = t.engine.apply_bundle(BUNDLE).unwrap();
+    assert!(r.pending.is_empty());
+    assert_eq!(r.withdrawn.len(), 1);
+
+    // Tightening while a loosen waits: applied now, the request dropped.
+    t.engine.apply_bundle(&looser).unwrap();
+    let tighter = BUNDLE.replace("limit: 30m", "limit: 20m");
+    let r = t.engine.apply_bundle(&tighter).unwrap();
+    assert_eq!(r.applied.len(), 1);
+    assert_eq!(r.applied[0].direction, Direction::Tighten);
+    assert!(r.pending.is_empty());
+    assert_eq!(t.engine.status().budgets[0].limit_secs, 20 * 60);
+
+    // A loosen applies once due, with a notice.
+    t.engine.apply_bundle(&looser).unwrap();
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    let out = t.engine.tick().unwrap();
+    assert!(matches!(&out.notices[..], [Notice::ChangeApplied { .. }]));
+    assert_eq!(t.engine.status().budgets[0].limit_secs, 2 * 3600);
+}
+
+#[test]
+fn removing_a_rule_or_adding_an_exception_is_a_loosen() {
+    let mut t = T::with(BUNDLE);
+    let without = BUNDLE.replace(
+        "  - id: no-video-mornings",
+        "  - id: no-video-mornings\n    enabled: false",
+    );
+    let r = t.engine.apply_bundle(&without).unwrap();
+    assert_eq!(r.pending.len(), 1);
+    assert!(
+        r.pending[0]
+            .summary
+            .contains("disable rule no-video-mornings")
+    );
+
+    let with_exception = format!(
+        "{BUNDLE}  - id: arte-ok\n    type: exception\n    spec:\n      targets: [ {{ domain: arte.tv }} ]\n"
+    );
+    let r = t.engine.apply_bundle(&with_exception).unwrap();
+    // The disable request was withdrawn (the rule is back as it is now).
+    assert_eq!(r.withdrawn.len(), 1);
+    assert_eq!(r.pending.len(), 1);
+    assert!(r.pending[0].summary.contains("add exception rule arte-ok"));
+    // Cancelling it removes it.
+    let id = r.pending[0].id;
+    t.engine.cancel_pending(id).unwrap();
+    assert!(t.engine.pending().unwrap().is_empty());
+    assert!(t.engine.cancel_pending(id).is_err());
+}
+
+#[test]
+fn adding_to_a_restricting_category_is_immediate() {
+    let mut t = T::with(BUNDLE);
+    let more = BUNDLE.replace(
+        "      - { kind: domain, pattern: youtube.com }",
+        "      - { kind: domain, pattern: youtube.com }\n      - { kind: domain, pattern: twitch.tv }",
+    );
+    let r = t.engine.apply_bundle(&more).unwrap();
+    assert_eq!(r.applied.len(), 1);
+    assert_eq!(t.level(&Target::domain("twitch.tv")), Level::Block);
+    let r = t.engine.apply_bundle(BUNDLE).unwrap();
+    assert_eq!(r.pending.len(), 1, "removing a matcher loosens");
+}
+
+const FOCUS: &str = r#"
+format: clockblock.bundle/v1
+rules:
+  - id: deep-work
+    type: focus
+    spec:
+      allow_only: [ { domain: docs.rs }, { app: com.microsoft.VSCode } ]
+      when: [ { start: "09:00", end: "12:00" } ]
+"#;
+
+#[test]
+fn focus_blocks_by_default_and_spares_essentials_and_connected_browsers() {
+    let mut t = T::with(FOCUS);
+    let s = t.engine.desired_state().clone();
+    assert_eq!(s.default, Level::Block);
+    assert_eq!(s.level_for(&Target::domain("docs.rs")), Level::Allow);
+    assert_eq!(s.level_for(&Target::domain("bsky.app")), Level::Block);
+    assert_eq!(
+        s.level_for(&Target::app("com.microsoft.vscode")),
+        Level::Allow
+    );
+    assert_eq!(s.level_for(&Target::app("com.apple.finder")), Level::Allow);
+    // Without its extension, the browser is just another app.
+    let zen = Target::app("app.zen-browser.zen");
+    assert_eq!(s.level_for(&zen), Level::Block);
+    t.spend(
+        Duration::from_secs(2),
+        SourceKind::Browser,
+        &[Target::domain("docs.rs")],
+    );
+    assert_eq!(t.level(&zen), Level::Allow);
+    // The extension goes silent: the browser is blocked again.
+    for _ in 0..30 {
+        t.clock.advance(Duration::from_secs(1));
+        t.engine.tick().unwrap();
+    }
+    assert_eq!(t.level(&zen), Level::Block);
+}
+
+#[test]
+fn bypass_needs_a_reason_and_expires() {
+    let mut t = T::with(BUNDLE);
+    let yt = Target::domain("youtube.com");
+    assert!(matches!(
+        t.engine.start_bypass("short", None, None),
+        Err(EngineError::Bypass(_))
+    ));
+    let b = t
+        .engine
+        .start_bypass(
+            "exam schedule is on youtube",
+            Some(Duration::from_secs(10 * 3600)),
+            Some(vec![yt.clone()]),
+        )
+        .unwrap();
+    assert_eq!(b.left_secs, 3600, "capped at max_duration");
+    let s = t.engine.desired_state();
+    assert!(s.bypassed(&Target::domain("www.youtube.com")));
+    assert!(!s.bypassed(&bsky()));
+    assert_eq!(s.level_for(&yt), Level::Block, "rules still say block");
+    t.clock.advance(Duration::from_secs(3600));
+    let out = t.engine.tick().unwrap();
+    assert!(out.notices.contains(&Notice::BypassEnded));
+    assert!(!t.engine.desired_state().bypassed(&yt));
+    let log = t.engine.audit_log(20).unwrap();
+    assert!(log.iter().any(|(_, k, _)| k == "bypass_started"));
+    assert!(log.iter().any(|(_, k, _)| k == "bypass_expired"));
+}
+
+#[test]
+fn budget_notices_fire_once_per_step() {
+    let mut t = T::with(BUNDLE);
+    let mut notices = Vec::new();
+    let report = ActivityReport {
+        source: "zen".into(),
+        kind: SourceKind::Browser,
+        state: ActivityState::Active,
+        targets: vec![bsky()],
+    };
+    for _ in 0..(31 * 60) {
+        t.clock.advance(Duration::from_secs(1));
+        t.engine.report_activity(report.clone()).unwrap();
+        notices.extend(t.engine.tick().unwrap().notices);
+    }
+    let levels: Vec<Level> = notices
+        .iter()
+        .filter_map(|n| match n {
+            Notice::Budget { level, .. } => Some(level.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(levels, [Level::Warn, Level::Block]);
+}
+
+#[test]
+fn state_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("clockblock-test-{}", LineageId::random().0));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("core.sqlite");
+    let clock = Arc::new(FakeClock::new(UnixMillis(START)));
+    let (epoch, version) = {
+        let mut t = T {
+            engine: open(Store::open(&path).unwrap(), &clock),
+            clock: clock.clone(),
+        };
+        t.engine.apply_bundle(BUNDLE).unwrap();
+        t.engine
+            .apply_bundle(&BUNDLE.replace("limit: 30m", "limit: 1h"))
+            .unwrap();
+        t.spend(5 * MIN, SourceKind::Browser, &[bsky()]);
+        let s = t.engine.desired_state();
+        (s.epoch, s.version)
+    }; // dropped: usage flushed
+    let e = open(Store::open(&path).unwrap(), &clock);
+    assert_eq!(e.desired_state().epoch, epoch);
+    assert!(e.desired_state().version > version);
+    assert_eq!(e.status().budgets[0].used_secs, 5 * 60);
+    assert_eq!(e.pending().unwrap().len(), 1);
+    assert_eq!(
+        e.desired_state().level_for(&Target::domain("youtube.com")),
+        Level::Block
+    );
+    drop(e);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn export_round_trips() {
+    let mut t = T::with(BUNDLE);
+    let exported = t.engine.export_bundle();
+    let r = t.engine.apply_bundle(&exported).unwrap();
+    assert!(r.applied.is_empty() && r.pending.is_empty(), "{r:?}");
+    assert!(exported.contains("clockblock/social@1"));
+    assert!(!exported.contains("instagram.com"), "presets stay folded");
+    assert!(!exported.contains('!'), "no YAML tags: {exported}");
+}
+
+#[test]
+fn bad_bundles_change_nothing() {
+    let mut t = T::with(BUNDLE);
+    let v = t.engine.desired_state().version;
+    for bad in [
+        BUNDLE.replace("limit: 30m", "limit: soon"),
+        BUNDLE.replace("clockblock/social@1", "clockblock/social@7"),
+        BUNDLE.replace("{ category: video }", "{ category: games }"),
+        "format: clockblock.bundle/v2\n".to_owned(),
+    ] {
+        assert!(
+            matches!(t.engine.apply_bundle(&bad), Err(EngineError::Bundle(_))),
+            "{bad}"
+        );
+    }
+    assert_eq!(t.engine.desired_state().version, v);
+    let err = t
+        .engine
+        .apply_bundle(&BUNDLE.replace("limit: 30m", "limt: 30m"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("rules[0]") && err.contains("limt"), "{err}");
+    // Friction levels parse in YAML too.
+    let friction = BUNDLE.replace(
+        "      when: [ { start: \"08:00\", end: \"12:00\" } ]",
+        "      when: [ { start: \"08:00\", end: \"12:00\" } ]\n      level: { friction: { kind: delay, ms: 30000 } }",
+    );
+    t.engine.apply_bundle(&friction).unwrap();
+    assert!(t.engine.pending().unwrap()[0].summary.contains("loosen"));
+    let _ = FrictionKind::Confirm;
+}
+
+#[test]
+fn history_keeps_every_version() {
+    let mut t = T::with(BUNDLE);
+    t.engine
+        .apply_bundle(&BUNDLE.replace("limit: 30m", "limit: 20m"))
+        .unwrap();
+    t.engine
+        .apply_bundle(&BUNDLE.replace("limit: 30m", "limit: 2h"))
+        .unwrap();
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    t.engine.tick().unwrap();
+
+    let h = t
+        .engine
+        .history(Some((ItemKind::Rule, "social-daily")), 10)
+        .unwrap();
+    let limits: Vec<(String, String, bool)> = h
+        .iter()
+        .map(|e| {
+            (
+                e.old["spec"]["limit"].as_str().unwrap_or("-").to_owned(),
+                e.new["spec"]["limit"].as_str().unwrap_or("-").to_owned(),
+                e.delayed,
+            )
+        })
+        .collect();
+    assert_eq!(
+        limits,
+        [
+            ("20m".to_owned(), "2h".to_owned(), true),
+            ("30m".to_owned(), "20m".to_owned(), false),
+            ("-".to_owned(), "30m".to_owned(), false),
+        ]
+    );
+    assert_eq!(h[0].direction, Direction::Loosen);
+    assert_eq!(h[1].direction, Direction::Tighten);
+    assert!(t.engine.history(None, 100).unwrap().len() >= 5);
+}
+
+#[test]
+fn preview_matches_apply_and_changes_nothing() {
+    let mut t = T::with(BUNDLE);
+    let next = BUNDLE
+        .replace("limit: 30m", "limit: 2h")
+        .replace("\"08:00\", end: \"12:00\"", "\"07:00\", end: \"12:00\"");
+    let version = t.engine.desired_state().version;
+    let history = t.engine.history(None, 100).unwrap().len();
+    let preview = t.engine.preview_bundle(&next).unwrap();
+    assert_eq!(t.engine.desired_state().version, version);
+    assert_eq!(t.engine.history(None, 100).unwrap().len(), history);
+    assert!(t.engine.pending().unwrap().is_empty());
+    assert_eq!(preview.applied.len(), 1); // wider schedule: now
+    assert_eq!(preview.pending.len(), 1); // higher limit: waits
+
+    let real = t.engine.apply_bundle(&next).unwrap();
+    assert_eq!(real.applied, preview.applied);
+    assert_eq!(real.pending.len(), 1);
+    assert_eq!(real.pending[0].summary, preview.pending[0].summary);
+    assert_eq!(
+        real.pending[0].effective_ms,
+        preview.pending[0].effective_ms
+    );
+    assert!(t.engine.bundle_value()["rules"].as_array().unwrap().len() == 2);
+}
+
+#[test]
+fn screen_time_by_app_site_and_category() {
+    let mut t = T::with(BUNDLE);
+    t.clock.advance(Duration::from_secs(3 * 3600)); // 13:00, after the video schedule
+    let terminal = Target::app("com.apple.Terminal");
+    let youtube = Target::domain("www.youtube.com");
+    t.spend(3 * MIN, SourceKind::App, std::slice::from_ref(&terminal));
+    t.spend(2 * MIN, SourceKind::Browser, std::slice::from_ref(&youtube));
+
+    let today = t.engine.today();
+    let st = t.engine.screen_time(today - 6, today).unwrap();
+    assert_eq!(st.days.len(), 7);
+    assert_eq!(st.days[6].date, "2026-12-14");
+    assert_eq!(st.days[6].secs, st.total_secs);
+    // The app source stays alive up to 20 s after its last report.
+    assert_eq!(st.apps[0].target, terminal);
+    assert!(
+        (180..=200).contains(&st.apps[0].secs),
+        "{}",
+        st.apps[0].secs
+    );
+    assert_eq!(st.domains[0].target, youtube);
+    assert_eq!(st.domains[0].secs, 120);
+    assert_eq!(st.domains[0].categories, ["video"]);
+    // Overlapping sources count once in the total.
+    assert_eq!(st.total_secs, 300);
+    assert_eq!(st.hours[13], 300);
+    assert_eq!(st.categories.len(), 1);
+    assert_eq!(
+        (st.categories[0].id.as_str(), st.categories[0].secs),
+        ("video", 120)
+    );
+
+    // Other days are empty.
+    let yesterday = t.engine.screen_time(today - 1, today - 1).unwrap();
+    assert_eq!(yesterday.total_secs, 0);
+}

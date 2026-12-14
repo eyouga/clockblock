@@ -1,0 +1,33 @@
+{
+  "manifest_version": 2,
+  "name": "clockblock",
+  "version": "0.0.1",
+  "description": "Enforces your clockblock rules in the browser and reports which site is in use. Needs the clockblock daemon.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "clockblock@clockblock.invalid",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "idle",
+    "storage",
+    "notifications",
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["logic.js", "background.js"],
+    "persistent": true
+  },
+  "browser_action": {
+    "default_title": "clockblock",
+    "default_icon": "icon.svg",
+    "default_popup": "popup.html"
+  },
+  "icons": { "48": "icon.svg", "96": "icon.svg" },
+  "web_accessible_resources": ["blocked.html", "blocked.js", "style.css", "logic.js"]
+}

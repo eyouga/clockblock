@@ -10,10 +10,10 @@ Resolve each with an ADR when decided.
 | Q4 | Defaults for every option | Collect all options into one reference table with defaults and justification. | M1–M2 |
 | Q5 | Reuse vs rewrite of aw-server-rust | Which crates to reuse (models, query language, datastore) vs new code. | M1 |
 | Q6 | Web UI framework | aw-webui is Vue; reuse or start fresh. | M5 (minimal UI earlier) |
-| Q7 | Local IPC protocol | JSON-RPC vs gRPC over Unix socket. | M2 |
+| Q7 | ~~Local IPC protocol~~ | Proposed: JSON-RPC 2.0 over a Unix socket ([ADR 0029](adr/0029-local-ipc-json-rpc.md)). | — |
 | Q8 | Device token hashing | argon2id vs SHA-256 + pepper (tokens are high-entropy). | M1 |
 | Q9 | Linux enforcement mechanism | Spike on KWin scripting + process control. | M2 |
-| Q10 | Android enforcement mechanism | Spike on AccessibilityService vs UsageStats polling + overlay; Play policy. | M4 |
+| Q10 | ~~Android enforcement mechanism~~ | Proposed for v0: AccessibilityService, window-state events only ([ADR 0031](adr/0031-android-mechanism.md)). Domains on Android still open. | — |
 | Q11 | iOS feasibility | Entitlement approval, threshold reporting precision, token mapping UX. | Later |
 | Q12 | `count_once` exactness | Interval union server-side cost; acceptable client approximation error. | M1 |
 | Q13 | Push relay ownership | Who runs the APNs relay; funding; self-host option. | iOS |
@@ -26,14 +26,17 @@ Small items to settle while building M0–M2. None changes the design.
 | Item | Where | Notes |
 |---|---|---|
 | Write JSON schemas for `ruleset` (and its delta), `aggregates`, `lease.*`, budget/schedule `spec` | `proto/`, first M0 task | rules.md examples are indicative until then |
-| Category matching algorithm | rules.md §1 | Subdomains, exe vs desktop file vs app id; add `kind` to `Target::App` |
-| `DesiredState.entries` as a map; how domain entries match subdomains | client.md §4 | Avoid duplicate targets |
+| Category matching algorithm | rules.md §1 | v0: `app_id` exact (case-insensitive), `domain` with subdomains. Still open: exe vs desktop file, `kind` on `Target::App` |
+| ~~`DesiredState.entries` as a map; how domain entries match subdomains~~ | client.md §4 | Done: `{target, level}` entries plus `default`; most specific domain wins |
+| Wall clock trust in standalone mode | core/src/engine.rs | Windows follow the wall clock; moving it forward resets budgets. Needs a sleep-inclusive monotonic clock (`mach_continuous_time`, CLOCK_BOOTTIME) or the server's time |
+| Debt and `bypass_counts_as_debt` in the core | budgets.md §5, §7 | Parsed (`overuse`) but no ledger yet; standalone has no lease or offline overuse |
+| Sign the extension for stock Firefox | ADR 0030 | Zen accepts unsigned add-ons with `xpinstall.signatures.required = false` |
 | Capabilities as lists of kinds (incl. friction kinds) instead of booleans | core/src/ports.rs, protocol.md | Match the handshake |
-| Monotonic time across restarts and suspend | model/src/time.rs | CLOCK_BOOTTIME + boot id; the core stamps events |
+| Monotonic time across restarts and suspend | model/src/time.rs | CLOCK_BOOTTIME + boot id; the core stamps events. `Instant` on macOS stops during sleep |
 | Fakes for `ActivitySource`, `Notifier`, `PushTransport` | core/src/testing.rs | Only `FakeEnforcer` exists |
 | Circle created without a preset: who gets `manage_*` | permissions.md §8 | Proposed: the creator gets all circle-level permissions |
 | `decide_data_on_removal` scope | permissions.md §2 vs auth.md | Proposed: managing circles only for managed users, self otherwise |
-| Index directory lookups by (circle, grantee) | model/src/permissions.rs | Before the server evaluates a full directory |
+| Index directory lookups by (circle, grantee), and guardianship grants by subject | model/src/permissions.rs | Before the server evaluates a full directory; `is_managed` scans grants ([ADR 0027](adr/0027-derived-managed-and-own-guardianship.md)) |
 
 ## Deferred ideas
 

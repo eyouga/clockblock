@@ -114,7 +114,22 @@ POST /api/v1/devices/enroll
 
 ## 6. Local IPC (desktop)
 
-Same message shapes where applicable, plus UI intents:
-`status.get`, `explain`, `bypass.start`, `bypass.end`, `request.create`,
-`notification.action`, `enroll`. Versioned with its own `ipc` protocol
-version and handshake (same pattern).
+JSON-RPC 2.0, one object per line, over a Unix socket
+([ADR 0029](adr/0029-local-ipc-json-rpc.md)). `ipc 1.0` methods:
+
+| Method | Params → result |
+|---|---|
+| `ipc.hello` | `{min, max, client}` → `{version, daemon}` |
+| `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed}` |
+| `state.get`, `state.subscribe` | → `DesiredState`; subscribers then get `state.changed` and `notice` notifications |
+| `status` | → budgets, rules in effect, pending changes, bypass, sources |
+| `explain` | `{target}` → level, rules behind it, every applicable rule |
+| `bundle.apply`, `bundle.export` | `{text}` → applied / pending / withdrawn; `{text}` |
+| `pending.list`, `pending.cancel` | `{id}` |
+| `bypass.start`, `bypass.end` | `{reason, duration?, targets?}` → bypass info |
+| `audit.list` | `{limit}` → latest entries |
+
+Later: `request.create`, `notification.action`, `enroll`. Errors use JSON-RPC
+codes plus `1` refused (bad bundle, short reason), `2` not found, `3`
+unsupported version. The browser reaches the socket through the
+native-messaging host `clockblock-nmh`, which relays without deciding.

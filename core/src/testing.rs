@@ -27,20 +27,11 @@ impl FakeEnforcer {
     /// Level the fake currently applies to a target.
     pub fn level_of(&self, target: &Target) -> Level {
         let guard = self.applied.lock().expect("poisoned");
-        let Some((state, _)) = guard.as_ref() else {
-            return Level::Allow;
-        };
-        if let Some(b) = &state.bypass {
-            if b.targets.as_ref().is_none_or(|ts| ts.contains(target)) {
-                return Level::Allow;
-            }
+        match guard.as_ref() {
+            None => Level::Allow,
+            Some((state, _)) if state.bypassed(target) => Level::Allow,
+            Some((state, _)) => state.level_for(target),
         }
-        state
-            .entries
-            .iter()
-            .find(|(t, _)| t == target)
-            .map(|(_, l)| l.clone())
-            .unwrap_or(Level::Allow)
     }
 
     fn supports(&self, target: &Target, level: &Level) -> std::result::Result<(), String> {
@@ -79,10 +70,10 @@ impl Enforcer for FakeEnforcer {
         }
         let mut kept = Vec::new();
         let mut unenforced = Vec::new();
-        for (t, l) in &state.entries {
-            match self.supports(t, l) {
-                Ok(()) => kept.push((t.clone(), l.clone())),
-                Err(reason) => unenforced.push((t.clone(), l.clone(), reason)),
+        for e in &state.entries {
+            match self.supports(&e.target, &e.level) {
+                Ok(()) => kept.push(e.clone()),
+                Err(reason) => unenforced.push((e.target.clone(), e.level.clone(), reason)),
             }
         }
         let report = ReconcileReport {
@@ -90,10 +81,8 @@ impl Enforcer for FakeEnforcer {
             unenforced,
         };
         let new_state = DesiredState {
-            epoch: state.epoch,
-            version: state.version,
             entries: kept,
-            bypass: state.bypass.clone(),
+            ..state.clone()
         };
         *applied = Some((new_state, report.clone()));
         Ok(report)
@@ -127,11 +116,41 @@ mod tests {
 
     fn state(epoch: u64, version: u64, entries: Vec<(Target, Level)>) -> DesiredState {
         DesiredState {
-            epoch,
+            entries: entries
+                .into_iter()
+                .map(|(target, level)| Entry { target, level })
+                .collect(),
             version,
-            entries,
-            bypass: None,
+            ..DesiredState::empty(epoch)
         }
+    }
+
+    #[test]
+    fn most_specific_domain_entry_wins() {
+        let s = state(
+            1,
+            1,
+            vec![
+                (Target::domain("youtube.com"), Level::Block),
+                (Target::domain("music.youtube.com"), Level::Allow),
+                (app("com.valvesoftware.steam"), Level::Warn),
+            ],
+        );
+        assert_eq!(
+            s.level_for(&Target::domain("www.youtube.com")),
+            Level::Block
+        );
+        assert_eq!(
+            s.level_for(&Target::domain("a.music.youtube.com")),
+            Level::Allow
+        );
+        assert_eq!(s.level_for(&Target::domain("notyoutube.com")), Level::Allow);
+        assert_eq!(s.level_for(&app("com.ValveSoftware.Steam")), Level::Warn);
+        let focus = DesiredState {
+            default: Level::Block,
+            ..s
+        };
+        assert_eq!(focus.level_for(&Target::domain("docs.rs")), Level::Block);
     }
 
     #[tokio::test]

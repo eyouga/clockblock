@@ -100,7 +100,9 @@ pub trait ActivitySource: Send + Sync {
 pub struct DesiredState {
     pub epoch: u64,                       // core install id; a new epoch resets the comparison
     pub version: u64,                     // persisted local counter; adapter ignores (epoch, version) ≤ last applied
-    pub entries: Vec<(Target, Level)>,    // anything absent = Allow
+    pub default: Level,                   // level of anything no entry covers (Allow, stricter in focus mode)
+    pub entries: Vec<Entry>,              // { target, level }: apps match their id (case-insensitive),
+                                          // domains cover subdomains and the most specific entry wins
     pub bypass: Option<ActiveBypass>,     // active emergency bypass overrides blocks
 }
 
@@ -178,12 +180,25 @@ Each interface ships a fake implementation in `core/testing` for tests.
 
 ## 5. Desktop daemon
 
-- Runs as a system service (systemd unit / launchd daemon), separate system
-  user, config and DB not writable by the logged-in user.
+- Target: runs as a system service (systemd unit / launchd daemon), separate
+  system user, config and DB not writable by the logged-in user.
+- v0 on macOS ([ADR 0030](adr/0030-macos-and-firefox-mechanisms.md)):
+  `clockblockd` and the menu-bar helper are user LaunchAgents, strength
+  `UserKillable`; data in `~/Library/Application Support/clockblock/`.
+- Activity reports: each source (helper, extension) sends its current
+  targets and state (`active`, `afk`, `background_media`) on every change and
+  at least every 5 s. The core charges elapsed time to every budget whose
+  targets match a target of a live source in `active` or `background_media`
+  (each budget once per tick). A source silent for 20 s is gone; gaps longer
+  than 5 s between ticks are not charged.
+- In standalone mode the core trusts the wall clock for windows (see
+  [open-questions.md](open-questions.md)).
 - Per-session helper (user agent) for things that need the user session
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.
-- CLI `clockblockctl status | explain <target> | bypass | enroll`.
+- CLI `clockblockctl status | explain <target> | apply <file> | export |
+  pending | cancel <id> | bypass | log | install | uninstall` (`enroll` with
+  the server).
 
 ## 6. Mobile
 
@@ -195,7 +210,11 @@ Each interface ships a fake implementation in `core/testing` for tests.
 
 - Activity source: active tab domain (and URL/title if policy allows).
 - Enforcer: redirect blocked domains to an extension block page with
-  explanation + bypass entry point.
+  explanation + bypass entry point. Friction is the same page with a
+  countdown; passing it holds until the state changes.
+- Focus mode judges a browser's tabs, not the browser app, while its
+  extension is connected (settings `browsers`); without the extension the
+  browser is an app like any other.
 - Talks to the local core via native messaging (desktop) — never directly to
   the server. On Android, browser coverage comes from the Android adapter.
 - Capabilities declared like any adapter, attached to the device it runs on.
