@@ -123,12 +123,14 @@ fun AppRoot(m: ControlCenter) {
     if (m.showTest) {
         TestDialog(
             onDismiss = { m.showTest = false },
+            maxMinutes = if (m.devOn) 24 * 60 else 10,
             start = {
                 m.startTest(it)
                 m.showTest = false
             },
         )
     }
+    if (m.showRaw) RawStateDialog(m)
     if (m.showBypass) {
         BypassDialog(
             scopeText = "Lifts every limit for a while. It is logged with your reason.",

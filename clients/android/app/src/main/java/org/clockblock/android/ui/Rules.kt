@@ -258,8 +258,8 @@ fun WaitingCallout(m: ControlCenter, p: JsonElement) {
     Callout(
         Icons.Outlined.HourglassTop, Orange,
         "Waiting: ${m.describeChange(p)}. Applies ${dateText(p["effective_ms"].long ?: 0)}; until then the previous version is enforced.",
-        "Withdraw",
-    ) { m.cancelPending(p["id"].long ?: 0) }
+        if (m.devOn) "Apply now" else "Withdraw",
+    ) { if (m.devOn) m.applyPending(p["id"].long ?: 0) else m.cancelPending(p["id"].long ?: 0) }
 }
 
 @Composable

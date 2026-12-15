@@ -70,6 +70,7 @@ fun ChangesScreen(m: ControlCenter) {
                                 "Applies ${dateText(p["effective_ms"].long ?: 0)} (in ${humanDuration(p["effective_in_secs"].long ?: 0)})",
                             )
                         }
+                        if (m.devOn) TextButton({ m.applyPending(p["id"].long ?: 0) }) { Text("Apply now") }
                         TextButton({ m.cancelPending(p["id"].long ?: 0) }) { Text("Withdraw") }
                     }
                 }

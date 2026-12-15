@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bolt
@@ -119,6 +121,12 @@ fun TodayScreen(m: ControlCenter) {
         val defaultLevel = m.status["default_level"]
         if (!defaultLevel.isNull && defaultLevel != JsonPrimitive("allow")) {
             Callout(Icons.Outlined.CenterFocusStrong, Purple, "Focus mode is on: only what your focus rule allows works.")
+        }
+        if (m.devOn) {
+            Callout(
+                Icons.Outlined.Build, Orange,
+                "Dev mode is on: every change applies at once. Turn it off in More → Settings → Developer.",
+            )
         }
         val test = m.status["test"]
         if (!test.isNull) {
@@ -249,6 +257,11 @@ fun BudgetRow(m: ControlCenter, b: JsonElement) {
             }
             Text(b["name"].str ?: "", Modifier.weight(1f), fontWeight = FontWeight.Medium)
             Text("${humanDuration(used)} of ${humanDuration(limit)}")
+            if (m.devOn && used > 0) {
+                androidx.compose.material3.IconButton({ m.resetUsage(b["rule"].str) }, Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Replay, "Dev mode: put this budget back to zero", Modifier.size(18.dp))
+                }
+            }
         }
         val color = when {
             used >= limit -> Red

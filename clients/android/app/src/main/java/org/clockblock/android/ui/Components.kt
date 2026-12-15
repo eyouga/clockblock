@@ -610,7 +610,7 @@ private val testApps = listOf(
  * rule. Websites are not enforced on Android yet (ADR 0031).
  */
 @Composable
-fun TestDialog(onDismiss: () -> Unit, start: suspend (JsonElement) -> Unit) {
+fun TestDialog(onDismiss: () -> Unit, maxMinutes: Long = 10, start: suspend (JsonElement) -> Unit) {
     val suggested = remember {
         val installed = AppCatalog.installed().map { it.id }.toSet()
         testApps.firstOrNull { it in installed }
@@ -652,9 +652,17 @@ fun TestDialog(onDismiss: () -> Unit, start: suspend (JsonElement) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                LabeledRow("For $minutes min") {
-                    IconButton({ minutes = maxOf(1, minutes - 1) }) { Icon(Icons.Outlined.Remove, "Less") }
-                    IconButton({ minutes = minOf(10, minutes + 1) }) { Icon(Icons.Outlined.Add, "More") }
+                // Longer in dev mode (ADR 0036): bigger steps past 10 min and an hour.
+                val step = when {
+                    minutes < 10 -> 1L
+                    minutes < 60 -> 5L
+                    else -> 30L
+                }
+                LabeledRow("For ${humanDuration(minutes * 60)}") {
+                    IconButton({ minutes = maxOf(1, minutes - (if (minutes <= 10) 1 else if (minutes <= 60) 5 else 30)) }) {
+                        Icon(Icons.Outlined.Remove, "Less")
+                    }
+                    IconButton({ minutes = minOf(maxMinutes, minutes + step) }) { Icon(Icons.Outlined.Add, "More") }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
