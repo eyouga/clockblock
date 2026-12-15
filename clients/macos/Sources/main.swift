@@ -30,6 +30,31 @@ func dur(_ secs: Int) -> String {
     return m == 0 ? "\(h)h" : String(format: "%dh%02dm", h, m)
 }
 
+/// Asks the running helper to show the control center.
+let showControlCenter = Notification.Name("org.clockblock.helper.show")
+
+/// One helper at a time. The LaunchAgent's copy runs in the background, but
+/// launchd starts it without Launch Services, so opening Clockblock
+/// (Spotlight, Finder, `open`) would start a second copy with a second
+/// menu-bar icon. A copy opened by hand hands over to the running one, which
+/// shows its window (ADR 0032); the agent's copy replaces any other.
+/// Returns whether this copy should quit.
+func handOverToRunningCopy() -> Bool {
+    let me = NSRunningApplication.current.processIdentifier
+    let others = NSRunningApplication.runningApplications(withBundleIdentifier: helperBundleId)
+        .filter { $0.processIdentifier != me && !$0.isTerminated }
+    guard let other = others.first else { return false }
+    // launchd names its jobs' environment after their label.
+    if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == helperBundleId {
+        for o in others where !o.terminate() { o.forceTerminate() }
+        return false
+    }
+    NSApp.yieldActivation(to: other)
+    DistributedNotificationCenter.default().postNotificationName(
+        showControlCenter, object: nil, userInfo: nil, deliverImmediately: true)
+    return true
+}
+
 func idleSeconds() -> Double {
     CGEventSource.secondsSinceLastEventType(.combinedSessionState,
                                             eventType: CGEventType(rawValue: ~0)!)
@@ -51,6 +76,7 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var reactivations: [String: [Date]] = [:]
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        if handOverToRunningCopy() { exit(0) }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "◷"
         let menu = NSMenu()
@@ -69,6 +95,7 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
                        name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
         dn.addObserver(self, selector: #selector(screenWoke),
                        name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
+        dn.addObserver(self, selector: #selector(openControlCenter), name: showControlCenter, object: nil)
 
         installMainMenu()
         client.onConnected = { [weak self] in

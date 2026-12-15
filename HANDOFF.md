@@ -1,10 +1,16 @@
 # Handoff
 
-## State (2026-12-14)
+## State (2026-12-16): working prototype
 
-The walkthrough (`docs/walkthrough.md`) is done. ADR 0027 settled the
-orphaned managed account. ADR 0028 switched to **local first**. Usable
-standalone clients exist on macOS and Android:
+ADR 0028 switched to **local first**. Usable standalone clients exist on
+macOS (with the Zen/Firefox extension) and Android, and the owner runs them
+daily. Everything is merged into `main`; there is no remote yet.
+
+Since the first clients: test blocks (ADR 0034), categories with includes,
+exceptions, site sections and premade templates (ADR 0035, one file per
+topic or service in `core/presets/categories/`), dev mode (ADR 0036, only in
+developer builds), and an app picker that adds several apps at once and
+offers premade categories.
 
 - `model/`: rule specs (budget, schedule, focus, exception), local time and
   windows, escalation, change direction, bundles and settings.
@@ -12,6 +18,7 @@ standalone clients exist on macOS and Android:
   requests, bypass, desired state, explain, audit), category presets,
   change history, hourly screen time per app and site. `core::api` holds
   the JSON methods shared by the desktop socket and the mobile bindings.
+
 - `desktop/`: `clockblockd`, `clockblockctl`, `clockblock-nmh`.
 - `clients/macos/`: Swift menu-bar helper with the control center window
   (screen time, rules editor, change history; ADR 0032). `build.sh`, no
@@ -25,7 +32,8 @@ standalone clients exist on macOS and Android:
   service hosts the loop and enforces (block screen, pause countdown,
   warn notification); the UI mirrors the Mac control center.
 
-macOS and Zen work is merged into `main`; Android is on branch `android`.
+The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
+until dev mode's tools are no longer needed.
 
 Tooling on the owner's Mac: no global `cargo`. `flake.nix` has a dev shell
 with Rust (plus the Android targets), cargo-ndk, JDK 17, Gradle and node:
@@ -37,9 +45,14 @@ the NDK (27.2.12479018) is in `~/Library/Android/sdk`. Use that SDK's
 
 ## Next
 
-1. The owner is dogfooding on the Mac and the phone. Fix what comes up.
+1. Mac control center UI rework: the owner is writing a list of how it
+   should work (too many steps, unpolished, hard to understand).
+2. The owner is dogfooding on the Mac and the phone. Fix what comes up.
    Proposed ADRs 0029–0031 and 0033–0036 become Accepted once used.
-2. M4 sync server ([roadmap](docs/roadmap.md)).
+3. M4 sync server ([roadmap](docs/roadmap.md)).
+
+`docs/walkthrough.md` explains the design (written before the prototype;
+the specs win where they differ).
 
 Small open items for v0 are in [docs/open-questions.md](docs/open-questions.md)
 (debt ledger, wall-clock trust, extension signing).
