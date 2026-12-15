@@ -13,7 +13,8 @@ the same path as real enforcement.
 
 ## Decision
 - A **test block** is a level (block, a 10 s pause, or warn) on a few apps
-  or sites for a few minutes: 2 min by default, at most 10 min. The core
+  or sites for a few minutes: 2 min by default, at most 10 min (24 h in
+  dev mode, [ADR 0036](0036-dev-mode.md)). The core
   holds at most one; starting another replaces it.
 - The core **merges it into the desired state**: each test target gets an
   entry at the stricter of its rules' level and the test's level. Enforcers

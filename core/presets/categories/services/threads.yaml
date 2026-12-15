@@ -1,0 +1,8 @@
+- preset: clockblock/threads@1
+  group: Threads
+  name: Threads
+  description: The Android app, threads.net and threads.com.
+  matchers:
+    - { kind: domain, pattern: threads.net }
+    - { kind: domain, pattern: threads.com }
+    - { kind: app_id, pattern: com.instagram.barcelona }

@@ -43,8 +43,10 @@ Three problems came up while using M1–M3:
   limits "Social", which includes it.
 
 ### Premade categories are templates, copied
-- The built-in lists (`core/presets/categories.yaml`) become **templates**:
-  picking one copies its matchers (and excludes) into an ordinary category
+- The built-in lists become **templates**, one file per topic or service
+  in `core/presets/categories/` (joined at build time; a README there
+  guides contributors); pickers offer the latest version of each. Picking
+  one copies its matchers (and excludes) into an ordinary category
   the user edits freely. Nothing stays linked. The category records
   `template: clockblock/instagram@1` only as provenance, so a client can
   later suggest what a newer version adds; nothing ever changes on its

@@ -1,0 +1,20 @@
+- preset: clockblock/news@1
+  group: Topics
+  name: News
+  description: "News sites and aggregators, French and English: Le Monde, BBC, NYT, Hacker News, Google News…"
+  matchers:
+    - { kind: domain, pattern: news.ycombinator.com }
+    - { kind: domain, pattern: news.google.com }
+    - { kind: domain, pattern: lemonde.fr }
+    - { kind: domain, pattern: lefigaro.fr }
+    - { kind: domain, pattern: liberation.fr }
+    - { kind: domain, pattern: francetvinfo.fr }
+    - { kind: domain, pattern: bfmtv.com }
+    - { kind: domain, pattern: 20minutes.fr }
+    - { kind: domain, pattern: ouest-france.fr }
+    - { kind: domain, pattern: mediapart.fr }
+    - { kind: domain, pattern: bbc.com }
+    - { kind: domain, pattern: bbc.co.uk }
+    - { kind: domain, pattern: cnn.com }
+    - { kind: domain, pattern: nytimes.com }
+    - { kind: domain, pattern: theguardian.com }

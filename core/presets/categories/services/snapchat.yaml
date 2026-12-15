@@ -1,0 +1,7 @@
+- preset: clockblock/snapchat@1
+  group: Snapchat
+  name: Snapchat
+  description: The Android app and snapchat.com.
+  matchers:
+    - { kind: domain, pattern: snapchat.com }
+    - { kind: app_id, pattern: com.snapchat.android }

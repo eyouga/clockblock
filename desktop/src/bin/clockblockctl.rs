@@ -74,13 +74,24 @@ enum Cmd {
         /// Only a warning.
         #[arg(long)]
         warn: bool,
-        /// How long (default 2m, at most 10m).
+        /// How long (default 2m, at most 10m; 24h in dev mode).
         #[arg(long = "for")]
         duration: Option<String>,
         /// End the running test.
         #[arg(long)]
         end: bool,
     },
+    /// Dev mode (alpha): changes apply at once, and the tools below work.
+    /// `clockblockctl dev on`, `dev off`, or `dev` for its state.
+    Dev {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
+    /// Dev mode: apply a waiting change now.
+    ApplyNow { id: i64 },
+    /// Dev mode: put budgets' time back to zero for their current day or
+    /// week (all budgets, or one). Screen time is kept.
+    ResetUsage { rule: Option<String> },
     /// Recent audit log entries.
     Log {
         #[arg(short, default_value_t = 20)]
@@ -219,6 +230,10 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
             )
         }
         Cmd::Log { n } => ("audit.list", json!({ "limit": n })),
+        Cmd::Dev { state: None } => ("dev.get", json!({})),
+        Cmd::Dev { state: Some(s) } => ("dev.set", json!({ "on": s == "on" })),
+        Cmd::ApplyNow { id } => ("pending.apply", json!({ "id": id })),
+        Cmd::ResetUsage { rule } => ("usage.reset", json!({ "rule": rule })),
         Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall => unreachable!("handled before"),
     };
     let v = c.call(method, params)?;
@@ -233,6 +248,23 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::Export => print!("{}", v["text"].as_str().unwrap_or("")),
         Cmd::Pending => print_pending(&v),
         Cmd::Cancel { id } => println!("Withdrawn: pending change #{id}."),
+        Cmd::Dev { .. } => println!(
+            "{}",
+            match (v["available"] == true, v["on"] == true) {
+                (false, _) => "This build has no dev mode.",
+                (true, true) =>
+                    "Dev mode is on: changes apply at once. Turn it off: clockblockctl dev off",
+                (true, false) => "Dev mode is off.",
+            }
+        ),
+        Cmd::ApplyNow { .. } => println!("Applied: {}", v["applied"].as_str().unwrap_or("")),
+        Cmd::ResetUsage { .. } => {
+            let n = v["reset"].as_array().map_or(0, |a| a.len());
+            println!(
+                "Usage reset for {n} budget{}.",
+                if n == 1 { "" } else { "s" }
+            );
+        }
         Cmd::Bypass { end: true, .. } => println!(
             "{}",
             if v["ended"] == true {
@@ -363,9 +395,14 @@ fn print_pending_rows(rows: &Value) {
 fn print_status(v: &Value) {
     let focus = v["default_level"] != "allow";
     println!(
-        "clockblock — state v{}{}",
+        "clockblock — state v{}{}{}",
         v["state_version"],
-        if focus { ", focus mode on" } else { "" }
+        if focus { ", focus mode on" } else { "" },
+        if v["dev_mode"] == true {
+            ", dev mode on"
+        } else {
+            ""
+        }
     );
     let budgets = v["budgets"].as_array().cloned().unwrap_or_default();
     if budgets.is_empty() {

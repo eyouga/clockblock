@@ -1,0 +1,9 @@
+- preset: clockblock/whatsapp@1
+  group: WhatsApp
+  name: WhatsApp
+  description: The macOS and Android apps (WhatsApp Business too) and web.whatsapp.com.
+  matchers:
+    - { kind: domain, pattern: web.whatsapp.com }
+    - { kind: app_id, pattern: net.whatsapp.WhatsApp }
+    - { kind: app_id, pattern: com.whatsapp }
+    - { kind: app_id, pattern: com.whatsapp.w4b }

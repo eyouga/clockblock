@@ -1,0 +1,26 @@
+- preset: clockblock/instagram@1
+  group: Instagram
+  name: Instagram
+  description: The Android apps (Instagram, Instagram Lite) and instagram.com.
+  matchers:
+    - { kind: domain, pattern: instagram.com }
+    - { kind: app_id, pattern: com.instagram.android }
+    - { kind: app_id, pattern: com.instagram.lite }
+
+- preset: clockblock/instagram-except-messages@1
+  group: Instagram
+  name: Instagram, except messages
+  description: Messages on instagram.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: instagram.com }
+    - { kind: app_id, pattern: com.instagram.android }
+    - { kind: app_id, pattern: com.instagram.lite }
+  excludes:
+    - { kind: domain, pattern: instagram.com/direct }
+
+- preset: clockblock/instagram-messages@1
+  group: Instagram
+  name: Instagram messages
+  description: Messages on instagram.com.
+  matchers:
+    - { kind: domain, pattern: instagram.com/direct }

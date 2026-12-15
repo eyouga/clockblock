@@ -1,0 +1,16 @@
+- preset: clockblock/spotify@1
+  group: Spotify
+  name: Spotify
+  description: The macOS and Android apps and spotify.com (the web player is open.spotify.com).
+  matchers:
+    - { kind: domain, pattern: spotify.com }
+    - { kind: app_id, pattern: com.spotify.client }
+    - { kind: app_id, pattern: com.spotify.music }
+
+- preset: clockblock/spotify-podcasts@1
+  group: Spotify
+  name: Spotify podcasts
+  description: Podcasts on the web player. The apps count as a whole.
+  matchers:
+    - { kind: domain, pattern: open.spotify.com/show }
+    - { kind: domain, pattern: open.spotify.com/episode }

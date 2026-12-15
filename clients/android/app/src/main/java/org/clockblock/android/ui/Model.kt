@@ -31,6 +31,7 @@ import org.clockblock.android.get
 import org.clockblock.android.int
 import org.clockblock.android.isNull
 import org.clockblock.android.jobj
+import org.clockblock.android.bool
 import org.clockblock.android.long
 import org.clockblock.android.slug
 import org.clockblock.android.str
@@ -85,6 +86,11 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     var saving by mutableStateOf(false)
     var showBypass by mutableStateOf(false)
     var showTest by mutableStateOf(false)
+    var showRaw by mutableStateOf(false)
+
+    /** `dev.get`: whether this build has dev mode (ADR 0036). */
+    var devAvailable by mutableStateOf(false)
+    val devOn: Boolean get() = status["dev_mode"].bool == true
     var tracking by mutableStateOf(false)
 
     private var live: Job? = null
@@ -143,6 +149,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             refreshHistory()
             refreshScreen()
             if (presets.isEmpty()) call("presets.list")?.let { presets = it.arr }
+            call("dev.get")?.let { devAvailable = it["available"].bool == true }
         }
     }
 
@@ -254,6 +261,39 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     }
 
     /** Test blocking (ADR 0034). */
+    // MARK: dev mode (ADR 0036)
+
+    fun setDev(on: Boolean) {
+        viewModelScope.launch {
+            call("dev.set", jobj("on" to on))
+            refreshAll()
+        }
+    }
+
+    fun applyPending(id: Long) {
+        viewModelScope.launch {
+            call("pending.apply", jobj("id" to id))
+            refreshStatus()
+            refreshBundle(force = !dirty)
+            refreshHistory()
+        }
+    }
+
+    /** All budgets, or the one `rule` names, back to zero for their current window. */
+    fun resetUsage(rule: String? = null) {
+        viewModelScope.launch {
+            call("usage.reset", jobj("rule" to rule))
+            refreshStatus()
+        }
+    }
+
+    /** The desired state and status as pretty JSON, to debug enforcement. */
+    suspend fun rawState(): String {
+        val pretty = kotlinx.serialization.json.Json { prettyPrint = true }
+        fun text(v: JsonElement?) = v?.let { pretty.encodeToString(JsonElement.serializer(), it) } ?: "—"
+        return "// state.get\n${text(call("state.get"))}\n\n// status\n${text(call("status"))}"
+    }
+
     suspend fun startTest(params: JsonElement) {
         withContext(Dispatchers.IO) { host.call("test.start", params) }
         refreshStatus()
@@ -364,8 +404,12 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     fun template(id: String?): JsonElement? = id?.let { p -> presets.firstOrNull { it["preset"].str == p } }
 
     /** Templates grouped, in file order: topics first, then each service. */
+    /** Templates pickers offer: the latest version of each. */
+    val offeredTemplates: List<JsonElement>
+        get() = presets.filter { it["superseded"].bool != true }
+
     val templateGroups: List<Pair<String, List<JsonElement>>>
-        get() = presets.groupBy { it["group"].str ?: "Topics" }.toList()
+        get() = offeredTemplates.groupBy { it["group"].str ?: "Topics" }.toList()
 
     /** A new category, copied from a template if one is given. */
     fun addCategory(name: String, template: String?, open: Boolean = true): String {
@@ -417,9 +461,14 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         return categoryIds.filter { it != by && it !in have && by !in closure(it) }
     }
 
-    /** Service templates that contain a target (`{app}` or `{domain}`). */
-    suspend fun suggest(target: JsonElement): List<JsonElement> =
-        call("presets.suggest", jobj("targets" to listOf(target)))?.arr ?: emptyList()
+    /** Service templates that contain one of the targets (`{app}` or `{domain}`). */
+    suspend fun suggest(targets: List<JsonElement>): List<JsonElement> =
+        call("presets.suggest", jobj("targets" to targets))?.arr ?: emptyList()
+
+    /** Names of the draft's categories that list this app themselves. */
+    fun categoriesListing(app: String): List<String> = categoryIds.filter { cid ->
+        category(cid)["matchers"].arr.any { it["kind"].str == "app_id" && it["pattern"].str.equals(app, ignoreCase = true) }
+    }.map { categoryName(it) }
 
     /** "Instagram Lite, instagram.com and 2 more": a template's items besides `except`. */
     fun templateSummary(t: JsonElement, except: List<JsonElement> = emptyList()): String {

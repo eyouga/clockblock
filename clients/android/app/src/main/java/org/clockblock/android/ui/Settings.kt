@@ -146,6 +146,7 @@ fun SettingsScreen(m: ControlCenter) {
             "Focus mode never blocks", s.field("focus_exempt_apps"),
             "The phone, settings, the launcher, keyboards and clockblock are always left alone.",
         )
+        if (m.devAvailable) DevSection(m)
         SectionCard("Rules file", footer = "The same rules as a YAML file, for backups or editing by hand. Importing shows what changes before saving.") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ exportLauncher.launch("clockblock.yaml") }) { Text("Export…") }
@@ -199,8 +200,8 @@ private fun AppListSection(title: String, apps: JB, footer: String) {
         }
     }
     if (picking) {
-        AppPickerDialog({ picking = false }) { id ->
-            if (list.none { it.str == id }) apps.set(JsonArray(list + JsonPrimitive(id)))
+        AppPickerDialog({ picking = false }, taken = list.mapNotNull { it.str }.toSet()) { ids ->
+            apps.set(JsonArray(list + ids.filter { id -> list.none { it.str == id } }.map { JsonPrimitive(it) }))
             picking = false
         }
     }

@@ -1,0 +1,15 @@
+- preset: clockblock/dating@1
+  group: Topics
+  name: Dating
+  description: "Dating apps and sites: Tinder, Bumble, Hinge, happn, OkCupid."
+  matchers:
+    - { kind: domain, pattern: tinder.com }
+    - { kind: domain, pattern: bumble.com }
+    - { kind: domain, pattern: hinge.co }
+    - { kind: domain, pattern: happn.com }
+    - { kind: domain, pattern: okcupid.com }
+    - { kind: app_id, pattern: com.tinder }
+    - { kind: app_id, pattern: com.bumble.app }
+    - { kind: app_id, pattern: co.hinge.app }
+    - { kind: app_id, pattern: com.ftw_and_co.happn }
+    - { kind: app_id, pattern: com.okcupid.okcupid }

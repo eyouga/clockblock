@@ -1,0 +1,19 @@
+- preset: clockblock/streaming@1
+  group: Topics
+  name: Streaming
+  description: "Films and series: Netflix, Prime Video, Disney+, Max, Canal+, Crunchyroll, arte.tv, france.tv."
+  matchers:
+    - { kind: domain, pattern: netflix.com }
+    - { kind: domain, pattern: primevideo.com }
+    - { kind: domain, pattern: disneyplus.com }
+    - { kind: domain, pattern: max.com }
+    - { kind: domain, pattern: canalplus.com }
+    - { kind: domain, pattern: crunchyroll.com }
+    - { kind: domain, pattern: arte.tv }
+    - { kind: domain, pattern: france.tv }
+    - { kind: app_id, pattern: com.netflix.mediaclient }
+    - { kind: app_id, pattern: com.amazon.avod.thirdpartyclient }
+    - { kind: app_id, pattern: com.disney.disneyplus }
+    - { kind: app_id, pattern: com.canal.android.canal }
+    - { kind: app_id, pattern: com.canalplusdistrib.mycanal.prod }
+    - { kind: app_id, pattern: com.crunchyroll.crunchyroid }

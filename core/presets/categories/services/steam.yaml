@@ -1,0 +1,9 @@
+- preset: clockblock/steam@1
+  group: Steam
+  name: Steam
+  description: The macOS app, the Android app and the Steam store and community sites.
+  matchers:
+    - { kind: domain, pattern: store.steampowered.com }
+    - { kind: domain, pattern: steamcommunity.com }
+    - { kind: app_id, pattern: com.valvesoftware.steam }
+    - { kind: app_id, pattern: com.valvesoftware.android.steam.community }

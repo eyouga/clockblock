@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -67,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -274,7 +276,7 @@ fun TargetsEditor(m: ControlCenter, title: String, targets: JB, footer: String? 
     var pickingApp by remember { mutableStateOf(false) }
     var addingSite by remember { mutableStateOf(false) }
     var pickingCategory by remember { mutableStateOf(false) }
-    var offer by remember { mutableStateOf<Pair<JsonElement, List<JsonElement>>?>(null) }
+    var offer by remember { mutableStateOf<Pair<List<JsonElement>, List<JsonElement>>?>(null) }
     val scope = rememberCoroutineScope()
     val list = targets.value.arr
     fun add(t: JsonElement) {
@@ -282,15 +284,25 @@ fun TargetsEditor(m: ControlCenter, title: String, targets: JB, footer: String? 
         if (t !in cur) targets.set(JsonArray(cur + t))
     }
 
-    /** Adds an app or site, unless premade categories contain it: then asks. */
-    fun addSuggesting(t: JsonElement) {
+    /** Adds apps or a site, unless premade categories contain one: then asks. */
+    fun addSuggesting(ts: List<JsonElement>) {
+        if (ts.isEmpty()) return
         scope.launch {
             val named = targets.value.arr.mapNotNull { it["category"].str }.toSet()
-            val fresh = m.suggest(t).filter { tpl ->
+            val fresh = m.suggest(ts).filter { tpl ->
                 m.categoryFromTemplate(tpl["preset"].str ?: "")?.let { it !in named } ?: true
             }
-            if (fresh.isEmpty()) add(t) else offer = t to fresh
+            if (fresh.isEmpty()) ts.forEach { add(it) } else offer = ts to fresh
         }
+    }
+
+    /** The template's category (copied now if needed), plus picked apps it does not cover. */
+    fun use(tpl: JsonElement, picked: List<JsonElement> = emptyList()) {
+        val pid = tpl["preset"].str ?: ""
+        val cid = m.categoryFromTemplate(pid) ?: m.addCategory(tpl["name"].str ?: "", pid, open = false)
+        add(jobj("category" to cid))
+        val apps = tpl["matchers"].arr.filter { it["kind"].str == "app_id" }.mapNotNull { it["pattern"].str?.lowercase() }.toSet()
+        picked.filter { it["domain"].str == null && it["app"].str?.lowercase() !in apps }.forEach { add(it) }
     }
     SectionCard(title, footer = footer) {
         if (list.isEmpty()) Secondary("Nothing yet: add a category, an app or a website.")
@@ -318,28 +330,39 @@ fun TargetsEditor(m: ControlCenter, title: String, targets: JB, footer: String? 
         }
     }
     if (pickingApp) {
-        AppPickerDialog({ pickingApp = false }) {
+        AppPickerDialog(
+            { pickingApp = false },
+            taken = list.mapNotNull { it["app"].str }.toSet(),
+            note = { id -> m.categoriesListing(id).takeIf { it.isNotEmpty() }?.let { "In " + it.joinToString() } },
+            templates = m.offeredTemplates,
+            pickTemplate = {
+                pickingApp = false
+                use(it)
+            },
+        ) { ids ->
             pickingApp = false
-            addSuggesting(jobj("app" to it))
+            addSuggesting(ids.map { jobj("app" to it) })
         }
     }
     if (addingSite) {
         WebsiteDialog({ addingSite = false }) {
             addingSite = false
-            addSuggesting(jobj("domain" to it))
+            addSuggesting(listOf(jobj("domain" to it)))
         }
     }
-    offer?.let { (target, templates) ->
+    offer?.let { (picked, templates) ->
         val first = templates[0]
-        val matcher = target["app"].str?.let { jobj("kind" to "app_id", "pattern" to it) }
-            ?: jobj("kind" to "domain", "pattern" to target["domain"].str)
+        val matchers = picked.map { t ->
+            t["app"].str?.let { jobj("kind" to "app_id", "pattern" to it) }
+                ?: jobj("kind" to "domain", "pattern" to t["domain"].str)
+        }
         AlertDialog(
             onDismissRequest = { offer = null },
             title = { Text("${first["name"].str} is a premade category") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "${first["name"].str} also covers ${m.templateSummary(first, listOf(matcher))}. " +
+                        "${first["name"].str} also covers ${m.templateSummary(first, matchers)}. " +
                             "One category covers the app and the site everywhere.",
                     )
                     Spacer(Modifier.size(8.dp))
@@ -347,8 +370,7 @@ fun TargetsEditor(m: ControlCenter, title: String, targets: JB, footer: String? 
                         val pid = tpl["preset"].str ?: ""
                         val existing = m.categoryFromTemplate(pid)
                         TextButton({
-                            val cid = existing ?: m.addCategory(tpl["name"].str ?: "", pid, open = false)
-                            add(jobj("category" to cid))
+                            use(tpl, picked)
                             offer = null
                         }) {
                             Text(if (existing != null) "Use your “${m.categoryName(existing)}” category" else "Use “${tpl["name"].str}”")
@@ -359,49 +381,103 @@ fun TargetsEditor(m: ControlCenter, title: String, targets: JB, footer: String? 
             confirmButton = {},
             dismissButton = {
                 TextButton({
-                    add(target)
+                    picked.forEach { add(it) }
                     offer = null
-                }) { Text("Just ${m.targetLabel(target)}") }
+                }) { Text(if (picked.size == 1) "Just ${m.targetLabel(picked[0])}" else "Just these ${picked.size} apps") }
             },
         )
     }
 }
 
 @Composable
-fun AppPickerDialog(onDismiss: () -> Unit, pick: (String) -> Unit) {
+fun AppPickerDialog(
+    onDismiss: () -> Unit,
+    taken: Set<String> = emptySet(),
+    note: (String) -> String? = { null },
+    templates: List<JsonElement> = emptyList(),
+    pickTemplate: ((JsonElement) -> Unit)? = null,
+    pick: (List<String>) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(listOf<String>()) }
     val all = remember { AppCatalog.installed() }
     val q = query.trim().lowercase()
     val apps = all.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.id.lowercase().contains(q) }
+    val typedId = q.takeIf { it.contains('.') && ' ' !in it && apps.none { a -> a.id.lowercase() == it } }
+    // From two letters: one would list most of them.
+    val shown = if (pickTemplate == null || q.length < 2) {
+        emptyList()
+    } else {
+        templates.filter { (it["name"].str ?: "").lowercase().contains(q) || (it["group"].str ?: "").lowercase().contains(q) }.take(4)
+    }
+    fun toggle(id: String) {
+        selected = if (id in selected) selected - id else selected + id
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Choose an app") },
+        title = { Text("Choose apps") },
         text = {
             Column {
                 OutlinedTextField(
                     query, { query = it }, Modifier.fillMaxWidth(),
-                    placeholder = { Text("Search, or type a package name") }, singleLine = true,
+                    placeholder = { Text("Search apps or premade categories") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
-                        apps.firstOrNull()?.let { pick(it.id) } ?: if (q.contains('.')) pick(q) else Unit
+                        when {
+                            selected.isNotEmpty() -> pick(selected)
+                            else -> apps.firstOrNull { it.id !in taken }?.let { pick(listOf(it.id)) }
+                                ?: typedId?.let { pick(listOf(it)) }
+                        }
                     }),
                 )
                 Spacer(Modifier.size(8.dp))
                 LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                    items(apps, key = { it.id }) { app ->
-                        AppLabel(app.id, Modifier.fillMaxWidth().clickable { pick(app.id) }.padding(vertical = 10.dp))
-                    }
-                    if (apps.isEmpty() && q.contains('.')) {
-                        item {
-                            TextButton({ pick(q) }) { Text("Use “$q”") }
+                    if (shown.isNotEmpty()) {
+                        item { Secondary("Premade categories", Modifier.padding(top = 4.dp)) }
+                        items(shown, key = { "t-" + (it["preset"].str ?: "") }) { t ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { pickTemplate?.invoke(t) }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.Category, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(t["name"].str ?: "?")
+                                    t["description"].str?.let { Secondary(it) }
+                                }
+                            }
                         }
+                        item { Secondary("Apps", Modifier.padding(top = 8.dp)) }
+                    }
+                    typedId?.let { id -> item(key = "typed") { AppRow(id, id in selected, false, null) { toggle(id) } } }
+                    items(apps, key = { it.id }) { app ->
+                        val here = app.id in taken
+                        AppRow(app.id, here || app.id in selected, here, if (here) "Already here" else note(app.id)) { toggle(app.id) }
                     }
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton({ pick(selected) }, enabled = selected.isNotEmpty()) {
+                Text(if (selected.size > 1) "Add ${selected.size} apps" else "Add")
+            }
+        },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun AppRow(id: String, checked: Boolean, disabled: Boolean, note: String?, toggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = !disabled, onClick = toggle).alpha(if (disabled) 0.5f else 1f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked, { toggle() }, enabled = !disabled)
+        Column(Modifier.weight(1f)) {
+            AppLabel(id)
+            note?.let { Secondary(it, Modifier.padding(start = 34.dp)) }
+        }
+    }
 }
 
 @Composable
@@ -610,7 +686,7 @@ private val testApps = listOf(
  * rule. Websites are not enforced on Android yet (ADR 0031).
  */
 @Composable
-fun TestDialog(onDismiss: () -> Unit, start: suspend (JsonElement) -> Unit) {
+fun TestDialog(onDismiss: () -> Unit, maxMinutes: Long = 10, start: suspend (JsonElement) -> Unit) {
     val suggested = remember {
         val installed = AppCatalog.installed().map { it.id }.toSet()
         testApps.firstOrNull { it in installed }
@@ -652,9 +728,17 @@ fun TestDialog(onDismiss: () -> Unit, start: suspend (JsonElement) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                LabeledRow("For $minutes min") {
-                    IconButton({ minutes = maxOf(1, minutes - 1) }) { Icon(Icons.Outlined.Remove, "Less") }
-                    IconButton({ minutes = minOf(10, minutes + 1) }) { Icon(Icons.Outlined.Add, "More") }
+                // Longer in dev mode (ADR 0036): bigger steps past 10 min and an hour.
+                val step = when {
+                    minutes < 10 -> 1L
+                    minutes < 60 -> 5L
+                    else -> 30L
+                }
+                LabeledRow("For ${humanDuration(minutes * 60)}") {
+                    IconButton({ minutes = maxOf(1, minutes - (if (minutes <= 10) 1 else if (minutes <= 60) 5 else 30)) }) {
+                        Icon(Icons.Outlined.Remove, "Less")
+                    }
+                    IconButton({ minutes = minOf(maxMinutes, minutes + step) }) { Icon(Icons.Outlined.Add, "More") }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -689,8 +773,8 @@ fun TestDialog(onDismiss: () -> Unit, start: suspend (JsonElement) -> Unit) {
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
     if (picking) {
-        AppPickerDialog(onDismiss = { picking = false }) { id ->
-            if (id !in apps) apps = apps + id
+        AppPickerDialog(onDismiss = { picking = false }, taken = apps.toSet()) { ids ->
+            apps = apps + ids.filter { it !in apps }
             picking = false
         }
     }

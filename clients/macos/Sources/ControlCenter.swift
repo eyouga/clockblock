@@ -80,12 +80,16 @@ final class ControlCenter: ObservableObject {
     @Published var saving = false
     @Published var showBypass = false
     @Published var showTest = false
+    @Published var showRaw = false
+    /// `dev.get`: whether this build has dev mode (ADR 0036).
+    @Published var devAvailable = false
 
     init(client: DaemonClient) {
         self.client = client
     }
 
     var dirty: Bool { !draft.isNull && draft != desired }
+    var devOn: Bool { status["dev_mode"].bool == true }
     var pending: [JSON] { status["pending"].array }
     var today: Int? { todayScreen["today"].int ?? screen["today"].int }
 
@@ -97,6 +101,9 @@ final class ControlCenter: ObservableObject {
         refreshBundle()
         refreshHistory()
         refreshScreen()
+        client.call("dev.get") { [weak self] r in
+            if case .success(let v) = r { self?.devAvailable = JSON(v)["available"].bool == true }
+        }
         if presets.isEmpty {
             client.call("presets.list") { [weak self] r in
                 if case .success(let v) = r { self?.presets = JSON(v).array }
@@ -219,6 +226,48 @@ final class ControlCenter: ObservableObject {
         client.call("pending.cancel", ["id": id]) { [weak self] r in
             if case .failure(let e) = r { self?.errorMessage = e.description }
             self?.refreshAll()
+        }
+    }
+
+    // MARK: dev mode (ADR 0036)
+
+    func setDev(_ on: Bool) {
+        client.call("dev.set", ["on": on]) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshAll()
+        }
+    }
+
+    func applyPending(_ id: Int) {
+        client.call("pending.apply", ["id": id]) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshBundle(force: !(self?.dirty ?? false))
+            self?.refreshAll()
+        }
+    }
+
+    /// All budgets, or the one `rule` names, back to zero for their current window.
+    func resetUsage(rule: String? = nil) {
+        client.call("usage.reset", rule.map { ["rule": $0] } ?? [:]) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshStatus()
+        }
+    }
+
+    /// The desired state and status as pretty JSON, to debug enforcement.
+    func rawState(_ done: @escaping (String) -> Void) {
+        client.call("state.get") { [weak self] a in
+            self?.client.call("status") { b in
+                func text(_ r: Result<Any, RPCError>) -> String {
+                    switch r {
+                    case .success(let v):
+                        let d = (try? JSONSerialization.data(withJSONObject: v, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+                        return String(data: d, encoding: .utf8) ?? ""
+                    case .failure(let e): return e.description
+                    }
+                }
+                done("// state.get\n" + text(a) + "\n\n// status\n" + text(b))
+            }
         }
     }
 
@@ -360,11 +409,14 @@ final class ControlCenter: ObservableObject {
         return presets.first { $0["preset"].string == id }
     }
 
+    /// Templates pickers offer: the latest version of each.
+    var offeredTemplates: [JSON] { presets.filter { $0["superseded"].bool != true } }
+
     /// Templates for menus, grouped: topics first, then each service.
     var templateGroups: [(name: String, templates: [JSON])] {
         var order: [String] = []
         var by: [String: [JSON]] = [:]
-        for p in presets {
+        for p in offeredTemplates {
             let g = p["group"].string ?? "Topics"
             if by[g] == nil { order.append(g) }
             by[g, default: []].append(p)
@@ -432,10 +484,19 @@ final class ControlCenter: ObservableObject {
 
     /// Asks the core which service templates contain a target (`{app}` or
     /// `{domain}`); calls back with none when it can't answer.
-    func suggest(_ target: JSON, _ done: @escaping ([JSON]) -> Void) {
-        client.call("presets.suggest", ["targets": [target.any]]) { r in
+    func suggest(_ targets: [JSON], _ done: @escaping ([JSON]) -> Void) {
+        client.call("presets.suggest", ["targets": targets.map(\.any)]) { r in
             if case .success(let v) = r { done(JSON(v).array) } else { done([]) }
         }
+    }
+
+    /// Names of the draft's categories that list this app themselves.
+    func categoriesListing(app id: String) -> [String] {
+        categoryIds.filter { cid in
+            category(cid)["matchers"].array.contains {
+                $0["kind"].string == "app_id" && $0["pattern"].string?.lowercased() == id.lowercased()
+            }
+        }.map { categoryName($0) }
     }
 
     /// "Instagram Lite, instagram.com and 2 more": what a template has

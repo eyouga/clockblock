@@ -312,14 +312,20 @@ mod tests {
         assert_eq!(history[0]["old"], Value::Null);
         assert_eq!(history[0]["new"]["spec"]["limit"], "1h");
 
+        // Older versions are listed, marked superseded.
         let presets = rpc(&s, "presets.list", json!({}));
-        assert!(
+        let find = |id: &str| {
             presets
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|p| p["preset"] == "clockblock/video@1" && p["group"] == "Topics")
-        );
+                .find(|p| p["preset"] == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(find("clockblock/video@2")["group"], "Topics");
+        assert!(find("clockblock/video@2").get("superseded").is_none());
+        assert_eq!(find("clockblock/video@1")["superseded"], true);
         let suggested = rpc(
             &s,
             "presets.suggest",

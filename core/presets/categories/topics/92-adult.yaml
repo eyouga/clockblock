@@ -1,0 +1,11 @@
+- preset: clockblock/adult@1
+  group: Topics
+  name: Adult
+  description: Adult sites. A short list of the largest; add the ones you need.
+  matchers:
+    - { kind: domain, pattern: pornhub.com }
+    - { kind: domain, pattern: xvideos.com }
+    - { kind: domain, pattern: xnxx.com }
+    - { kind: domain, pattern: xhamster.com }
+    - { kind: domain, pattern: onlyfans.com }
+    - { kind: domain, pattern: chaturbate.com }

@@ -1,0 +1,14 @@
+- preset: clockblock/gambling@1
+  group: Topics
+  name: Gambling
+  description: Betting, poker and casino sites, French and international. Sites only for now.
+  matchers:
+    - { kind: domain, pattern: betclic.fr }
+    - { kind: domain, pattern: winamax.fr }
+    - { kind: domain, pattern: unibet.fr }
+    - { kind: domain, pattern: parionssport.fdj.fr }
+    - { kind: domain, pattern: pmu.fr }
+    - { kind: domain, pattern: pokerstars.com }
+    - { kind: domain, pattern: pokerstars.fr }
+    - { kind: domain, pattern: bet365.com }
+    - { kind: domain, pattern: stake.com }

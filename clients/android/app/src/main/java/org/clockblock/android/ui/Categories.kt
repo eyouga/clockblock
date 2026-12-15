@@ -193,15 +193,15 @@ fun CategoryEditor(m: ControlCenter, id: String) {
     var offer by remember { mutableStateOf<JsonElement?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun add(key: String, matcher: JsonElement, target: JsonElement) {
+    fun add(key: String, matchers: List<JsonElement>, targets: List<JsonElement>) {
         val cur = category.value
         val list = cur[key].arr
-        if (matcher !in list) category.set(cur.with(key, JsonArray(list + matcher)))
+        category.set(cur.with(key, JsonArray(list + matchers.filter { it !in list })))
         if (key != "matchers") return
         scope.launch {
             val have = m.category(id)["matchers"].arr
             // The whole service, not a section, and only if it adds something.
-            offer = m.suggest(target).firstOrNull { t ->
+            offer = m.suggest(targets).firstOrNull { t ->
                 t["excludes"].arr.isEmpty() && t["matchers"].arr.any { it !in have }
             }
         }
@@ -285,14 +285,30 @@ fun CategoryEditor(m: ControlCenter, id: String) {
     adding?.let { what ->
         val key = what.substringBefore('.')
         if (what.endsWith(".app")) {
-            AppPickerDialog({ adding = null }) {
+            AppPickerDialog(
+                { adding = null },
+                taken = c[key].arr.filter { it["kind"].str == "app_id" }.mapNotNull { it["pattern"].str }.toSet(),
+                note = { app ->
+                    m.categoriesListing(app).filter { it != m.categoryName(id) }.takeIf { it.isNotEmpty() }
+                        ?.let { "In " + it.joinToString() }
+                },
+                templates = m.offeredTemplates,
+                pickTemplate = if (key == "matchers") {
+                    { t ->
+                        adding = null
+                        m.merge(t, id)
+                    }
+                } else {
+                    null
+                },
+            ) { apps ->
                 adding = null
-                add(key, jobj("kind" to "app_id", "pattern" to it), jobj("app" to it))
+                add(key, apps.map { jobj("kind" to "app_id", "pattern" to it) }, apps.map { jobj("app" to it) })
             }
         } else {
             WebsiteDialog({ adding = null }) {
                 adding = null
-                add(key, jobj("kind" to "domain", "pattern" to it), jobj("domain" to it))
+                add(key, listOf(jobj("kind" to "domain", "pattern" to it)), listOf(jobj("domain" to it)))
             }
         }
     }

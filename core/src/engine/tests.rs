@@ -793,3 +793,105 @@ fn stored_presets_become_copies_on_open() {
             .any(|(_, kind, _)| kind == "category_converted")
     );
 }
+
+#[test]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "dev-mode")),
+    ignore = "this build has no dev mode"
+)]
+fn dev_mode_applies_at_once_and_resets_usage() {
+    let mut t = T::with(BUNDLE);
+    let looser = BUNDLE.replace("limit: 30m", "limit: 2h");
+    // Off: a loosen waits, and the tools refuse.
+    let r = t.engine.apply_bundle(&looser).unwrap();
+    let id = r.pending[0].id;
+    assert!(matches!(
+        t.engine.apply_pending_now(id),
+        Err(EngineError::Dev(_))
+    ));
+    assert!(matches!(
+        t.engine.reset_usage(None),
+        Err(EngineError::Dev(_))
+    ));
+
+    t.engine.set_dev_mode(true).unwrap();
+    assert!(t.engine.status().dev_mode);
+    // A waiting change applies on request.
+    t.engine.apply_pending_now(id).unwrap();
+    assert!(t.engine.pending().unwrap().is_empty());
+    assert_eq!(t.engine.status().budgets[0].limit_secs, 2 * 3600);
+    // Loosening applies at once, deleting a rule too.
+    let r = t
+        .engine
+        .apply_bundle(BUNDLE.replace("limit: 30m", "limit: 3h").as_str())
+        .unwrap();
+    assert_eq!(r.applied.len(), 1);
+    assert!(r.pending.is_empty());
+    let r = t.engine.apply_bundle(BUNDLE).unwrap();
+    assert_eq!(r.applied[0].direction, Direction::Tighten);
+
+    // Usage goes back to zero for the current day; screen time stays.
+    t.spend(31 * MIN, SourceKind::Browser, &[bsky()]);
+    assert_eq!(t.level(&bsky()), Level::Block);
+    assert_eq!(t.engine.reset_usage(None).unwrap(), vec!["social-daily"]);
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    assert_eq!(t.engine.status().budgets[0].used_secs, 0);
+    let today = t.engine.today();
+    assert!(t.engine.screen_time(today, today).unwrap().total_secs >= 31 * 60);
+    assert!(matches!(
+        t.engine.reset_usage(Some("no-video-mornings")),
+        Err(EngineError::NotFound(_))
+    ));
+
+    // Test blocks may last longer.
+    let info = t
+        .engine
+        .start_test(
+            vec![bsky()],
+            Level::Block,
+            Some(Duration::from_secs(3 * 3600)),
+        )
+        .unwrap();
+    assert_eq!(info.left_secs, 3 * 3600);
+
+    // It survives a restart, and turning it off is logged too.
+    let store = std::mem::replace(&mut t.engine.store, Store::in_memory().unwrap());
+    let mut e = open(store, &t.clock);
+    assert!(e.dev_mode());
+    e.set_dev_mode(false).unwrap();
+    let log = e.audit_log(50).unwrap();
+    assert!(log.iter().any(|(_, k, _)| k == "dev_mode_on"));
+    assert!(log.iter().any(|(_, k, _)| k == "dev_mode_off"));
+    assert!(log.iter().any(|(_, k, _)| k == "usage_reset"));
+    let r = e.apply_bundle(&looser).unwrap();
+    assert_eq!(r.pending.len(), 1);
+}
+
+/// Release builds without the `dev-mode` feature: no way to turn it on, and
+/// a switch left on by an earlier dev build does nothing. Runs with
+/// `cargo test --release -p clockblock-core dev_mode`.
+#[test]
+#[cfg_attr(
+    any(debug_assertions, feature = "dev-mode"),
+    ignore = "release builds without the dev-mode feature only"
+)]
+fn release_builds_have_no_dev_mode() {
+    let mut t = T::with(BUNDLE);
+    assert!(matches!(
+        t.engine.set_dev_mode(true),
+        Err(EngineError::Dev(_))
+    ));
+    let store = std::mem::replace(&mut t.engine.store, Store::in_memory().unwrap());
+    store.set_meta("dev_mode", "1").unwrap();
+    let mut e = open(store, &t.clock);
+    assert!(!e.dev_mode() && !e.status().dev_mode);
+    let r = e
+        .apply_bundle(BUNDLE.replace("limit: 30m", "limit: 2h").as_str())
+        .unwrap();
+    assert_eq!(r.pending.len(), 1);
+    assert!(matches!(
+        e.apply_pending_now(r.pending[0].id),
+        Err(EngineError::Dev(_))
+    ));
+    assert!(matches!(e.reset_usage(None), Err(EngineError::Dev(_))));
+}

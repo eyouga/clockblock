@@ -1,0 +1,8 @@
+- preset: clockblock/roblox@1
+  group: Roblox
+  name: Roblox
+  description: The Android and macOS apps and roblox.com.
+  matchers:
+    - { kind: domain, pattern: roblox.com }
+    - { kind: app_id, pattern: com.roblox.client }
+    - { kind: app_id, pattern: com.roblox.RobloxPlayer }

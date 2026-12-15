@@ -1,0 +1,7 @@
+- preset: clockblock/twitch@1
+  group: Twitch
+  name: Twitch
+  description: The Android app and twitch.tv.
+  matchers:
+    - { kind: domain, pattern: twitch.tv }
+    - { kind: app_id, pattern: tv.twitch.android.app }

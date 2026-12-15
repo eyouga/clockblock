@@ -60,7 +60,7 @@ come after Linux, macOS and Android.
 
 | Path | What |
 |---|---|
-| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0035) |
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0036) |
 | `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
 | `docs/open-questions.md` | Open decisions + small v0 items |
 | `model/` | Pure shared logic: clock, levels, permission evaluator, precedence, rule specs (tests incl. property tests) |

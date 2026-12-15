@@ -60,6 +60,7 @@ impl From<EngineError> for ApiError {
                 ApiError::new(codes::REFUSED, m)
             }
             EngineError::NotFound(m) => ApiError::new(codes::NOT_FOUND, m),
+            EngineError::Dev(m) => ApiError::new(codes::REFUSED, m),
             EngineError::Store(e) => ApiError::new(codes::INTERNAL, e.to_string()),
         }
     }
@@ -196,7 +197,23 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
             let desired = engine.desired_bundle_value()?;
             Reply::just(json!({ "current": engine.bundle_value(), "desired": desired }))
         }
-        "presets.list" => Reply::just(to_json(presets::all())),
+        // Every version, so a category copied from an older one still names
+        // it; pickers offer only those not `superseded`.
+        "presets.list" => {
+            let latest = presets::latest();
+            Reply::just(Value::Array(
+                presets::all()
+                    .iter()
+                    .map(|t| {
+                        let mut v = to_json(t);
+                        if !latest.iter().any(|l| std::ptr::eq(*l, t)) {
+                            v["superseded"] = json!(true);
+                        }
+                        v
+                    })
+                    .collect(),
+            ))
+        }
         "presets.suggest" => {
             // `{targets: [{app} | {domain}]}`: rule targets or matchers as
             // the user adds them; categories are ignored.
@@ -305,6 +322,48 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
             Reply {
                 result: json!({ "ended": ended }),
                 events: if ended {
+                    vec![Event::state(engine)]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+        "dev.get" => Reply::just(json!({
+            "available": crate::engine::DEV_MODE_AVAILABLE,
+            "on": engine.dev_mode(),
+        })),
+        "dev.set" => {
+            let on = params["on"]
+                .as_bool()
+                .ok_or_else(|| ApiError::new(codes::INVALID_PARAMS, "on: true or false"))?;
+            engine.set_dev_mode(on)?;
+            Reply {
+                result: json!({ "available": true, "on": engine.dev_mode() }),
+                events: vec![Event::rules_changed()],
+            }
+        }
+        "pending.apply" => {
+            let id = params["id"]
+                .as_i64()
+                .ok_or_else(|| ApiError::new(codes::INVALID_PARAMS, "id: a pending change"))?;
+            let before = engine.desired_state().version;
+            let summary = engine.apply_pending_now(id)?;
+            let mut events = Vec::new();
+            if engine.desired_state().version != before {
+                events.push(Event::state(engine));
+            }
+            events.push(Event::rules_changed());
+            Reply {
+                result: json!({ "applied": summary }),
+                events,
+            }
+        }
+        "usage.reset" => {
+            let before = engine.desired_state().version;
+            let reset = engine.reset_usage(params["rule"].as_str())?;
+            Reply {
+                result: json!({ "reset": reset }),
+                events: if engine.desired_state().version != before {
                     vec![Event::state(engine)]
                 } else {
                     Vec::new()

@@ -32,7 +32,9 @@ your screen time and edits rules, categories and settings in place.
 logged. To check that blocking works without touching your rules, use
 *Test blocking…* on Today or `clockblockctl test example.com --app
 com.apple.calculator`: a few minutes, then it ends on its own. Uninstall:
-`clockblockctl uninstall`.
+`clockblockctl uninstall`. For alpha testing, `scripts/install-macos.sh --dev`
+adds dev mode (Settings → Developer): changes apply at once and budgets can
+be reset, so it protects nothing while on ([ADR 0036](docs/adr/0036-dev-mode.md)).
 
 ## Getting started (Android)
 
@@ -43,6 +45,7 @@ and `adb`. Android 8 or newer.
 ```sh
 cd clients/android
 nix develop ../.. -c ./gradlew :app:assembleRelease     # about 7 MB
+# with dev mode: add -Pclockblock.dev=true
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 

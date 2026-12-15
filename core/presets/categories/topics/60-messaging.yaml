@@ -1,0 +1,17 @@
+- preset: clockblock/messaging@1
+  group: Topics
+  name: Messaging
+  description: "Chat apps and their web versions: WhatsApp, Telegram, Signal, Messenger, Beeper."
+  matchers:
+    - { kind: domain, pattern: web.whatsapp.com }
+    - { kind: domain, pattern: web.telegram.org }
+    - { kind: domain, pattern: messenger.com }
+    - { kind: app_id, pattern: net.whatsapp.WhatsApp }
+    - { kind: app_id, pattern: com.whatsapp }
+    - { kind: app_id, pattern: ru.keepcoder.Telegram }
+    - { kind: app_id, pattern: com.tdesktop.Telegram }
+    - { kind: app_id, pattern: org.telegram.messenger }
+    - { kind: app_id, pattern: org.whispersystems.signal-desktop }
+    - { kind: app_id, pattern: org.thoughtcrime.securesms }
+    - { kind: app_id, pattern: com.facebook.orca }
+    - { kind: app_id, pattern: com.automattic.beeper.desktop }

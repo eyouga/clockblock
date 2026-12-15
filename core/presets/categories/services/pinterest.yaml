@@ -1,0 +1,8 @@
+- preset: clockblock/pinterest@1
+  group: Pinterest
+  name: Pinterest
+  description: The Android app and pinterest.com.
+  matchers:
+    - { kind: domain, pattern: pinterest.com }
+    - { kind: domain, pattern: pinterest.fr }
+    - { kind: app_id, pattern: com.pinterest }

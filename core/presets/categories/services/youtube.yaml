@@ -1,0 +1,24 @@
+- preset: clockblock/youtube@1
+  group: YouTube
+  name: YouTube
+  description: The Android app (and ReVanced) and youtube.com. The site covers music.youtube.com too; the YouTube Music app is separate.
+  matchers:
+    - { kind: domain, pattern: youtube.com }
+    - { kind: domain, pattern: youtu.be }
+    - { kind: app_id, pattern: com.google.android.youtube }
+    - { kind: app_id, pattern: app.revanced.android.youtube }
+
+- preset: clockblock/youtube-shorts@1
+  group: YouTube
+  name: YouTube Shorts
+  description: Shorts on youtube.com. In the Android app, Shorts are not told apart yet.
+  matchers:
+    - { kind: domain, pattern: youtube.com/shorts }
+
+- preset: clockblock/youtube-music@1
+  group: YouTube
+  name: YouTube Music
+  description: The Android app and music.youtube.com.
+  matchers:
+    - { kind: domain, pattern: music.youtube.com }
+    - { kind: app_id, pattern: com.google.android.apps.youtube.music }

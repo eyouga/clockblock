@@ -126,7 +126,7 @@ struct RuleEditor: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Withdraw") { m.cancelPending(p["id"].int ?? 0) }
+                        PendingButtons(id: p["id"].int ?? 0)
                     }
                 }
             }

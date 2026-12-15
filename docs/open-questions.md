@@ -50,3 +50,4 @@ Designed for, not scheduled. Each needs an ADR before work starts.
 | `limit_count` rules | Number of opens per window |
 | Git mode for rules | Read-only rules from a git repo; deferred past v0 (export/import stays) |
 | CBOR encoding | Binary sync messages, negotiated feature |
+| Link focus with the system's Focus / Do Not Disturb | macOS Focus filters (system → clockblock; the reverse through a Shortcut); Android modes (`AutomaticZenRule`, both ways). Owner, 2026-12-15: later |

@@ -1,0 +1,17 @@
+- preset: clockblock/linkedin@1
+  group: LinkedIn
+  name: LinkedIn
+  description: The Android app and linkedin.com.
+  matchers:
+    - { kind: domain, pattern: linkedin.com }
+    - { kind: app_id, pattern: com.linkedin.android }
+
+- preset: clockblock/linkedin-except-messages@1
+  group: LinkedIn
+  name: LinkedIn, except messages
+  description: Messages on linkedin.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: linkedin.com }
+    - { kind: app_id, pattern: com.linkedin.android }
+  excludes:
+    - { kind: domain, pattern: linkedin.com/messaging }

@@ -1,8 +1,11 @@
-//! Built-in category templates (`presets/categories.yaml`,
+//! Built-in category templates (`presets/categories/`, one file per topic
+//! or service, gathered by `build.rs`;
 //! [ADR 0035](../../docs/adr/0035-category-includes-templates-site-sections.md)).
 //!
 //! A template is copied into an ordinary category; nothing stays linked.
-//! `preset:` in an older bundle reads as such a copy ([`to_copy`]).
+//! `preset:` in an older bundle reads as such a copy ([`to_copy`]). A
+//! published version never changes: a newer one supersedes it, and pickers
+//! offer only the latest ([`latest`]).
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -29,6 +32,14 @@ pub struct Template {
 }
 
 impl Template {
+    /// `clockblock/video@2` → (`clockblock/video`, 2).
+    pub fn base_and_version(&self) -> (&str, u32) {
+        match self.preset.rsplit_once('@') {
+            Some((b, v)) => (b, v.parse().unwrap_or(0)),
+            None => (&self.preset, 0),
+        }
+    }
+
     /// The template as a stand-alone category, to match targets with it.
     fn as_category(&self) -> Category {
         Category {
@@ -46,12 +57,27 @@ impl Template {
     }
 }
 
-const SOURCE: &str = include_str!("../presets/categories.yaml");
+const SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/categories.yaml"));
 
+/// Every template, superseded versions included (they still read).
 pub fn all() -> &'static [Template] {
     static TEMPLATES: OnceLock<Vec<Template>> = OnceLock::new();
     TEMPLATES.get_or_init(|| {
         serde_yaml_ng::from_str(SOURCE).expect("built-in templates are valid (tested)")
+    })
+}
+
+/// The latest version of each template, in file order: what pickers offer.
+pub fn latest() -> &'static [&'static Template] {
+    static LATEST: OnceLock<Vec<&'static Template>> = OnceLock::new();
+    LATEST.get_or_init(|| {
+        let newest = |t: &Template| {
+            let (base, v) = t.base_and_version();
+            all()
+                .iter()
+                .all(|o| o.base_and_version().0 != base || o.base_and_version().1 <= v)
+        };
+        all().iter().filter(|t| newest(t)).collect()
     })
 }
 
@@ -101,8 +127,9 @@ pub fn to_copy(c: &Category) -> Result<Category, String> {
 /// Service templates (not topics) that contain one of `targets`, in file
 /// order: a service's whole template comes before its sections.
 pub fn suggest(targets: &[Target]) -> Vec<&'static Template> {
-    all()
+    latest()
         .iter()
+        .copied()
         .filter(|p| p.group != TOPICS && targets.iter().any(|t| p.matches(t)))
         .collect()
 }
@@ -119,6 +146,21 @@ mod tests {
         assert!(ids.contains("clockblock/instagram@1"));
         for p in all() {
             assert!(!p.group.is_empty() && !p.name.is_empty(), "{}", p.preset);
+            assert!(
+                p.preset.starts_with("clockblock/") && p.base_and_version().1 >= 1,
+                "{}: ids look like clockblock/name@1",
+                p.preset
+            );
+            for m in p.matchers.iter().chain(&p.excludes) {
+                if let Matcher::Domain { pattern } = m {
+                    assert_eq!(
+                        pattern,
+                        &clockblock_model::target::normalize_site(pattern),
+                        "{}: write sites as example.com/path",
+                        p.preset
+                    );
+                }
+            }
             let m: BTreeSet<&Matcher> = p.matchers.iter().chain(&p.excludes).collect();
             assert_eq!(
                 m.len(),
@@ -134,6 +176,62 @@ mod tests {
                     p.preset
                 );
             }
+        }
+    }
+
+    #[test]
+    fn pickers_offer_the_latest_versions_described() {
+        let latest = latest();
+        assert!(latest.iter().any(|t| t.preset == "clockblock/video@2"));
+        assert!(!latest.iter().any(|t| t.preset == "clockblock/video@1"));
+        // Superseded versions still read, for categories copied from them.
+        assert!(get("clockblock/video@1").is_some());
+        for t in latest {
+            assert!(
+                !t.description.is_empty(),
+                "{}: describe what it covers",
+                t.preset
+            );
+        }
+    }
+
+    /// The layout `presets/categories/README.md` describes.
+    #[test]
+    fn files_follow_the_layout() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("presets/categories");
+        let read = |p: &std::path::Path| -> Vec<Template> {
+            serde_yaml_ng::from_str(&std::fs::read_to_string(p).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        };
+        for sub in ["topics", "services"] {
+            for f in std::fs::read_dir(root.join(sub)).unwrap() {
+                let f = f.unwrap().path();
+                let ts = read(&f);
+                assert!(!ts.is_empty(), "{}: empty", f.display());
+                for t in &ts {
+                    if sub == "topics" {
+                        assert_eq!(t.group, TOPICS, "{}: {}", f.display(), t.preset);
+                    } else {
+                        assert_eq!(
+                            t.group,
+                            ts[0].group,
+                            "{}: one service per file",
+                            f.display()
+                        );
+                        assert_ne!(t.group, TOPICS, "{}: topics go in topics/", f.display());
+                    }
+                }
+            }
+        }
+        for t in read(&root.join("retired.yaml")) {
+            let (base, v) = t.base_and_version();
+            assert!(
+                latest()
+                    .iter()
+                    .any(|n| n.base_and_version() > (base, v) && n.base_and_version().0 == base),
+                "{}: retired, but no newer version",
+                t.preset
+            );
         }
     }
 

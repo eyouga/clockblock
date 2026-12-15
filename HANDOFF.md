@@ -17,7 +17,8 @@ standalone clients exist on macOS and Android:
   (screen time, rules editor, change history; ADR 0032). `build.sh`, no
   Xcode needed. `clockblock-helper --open` shows the window at launch.
 - `clients/browser/`: Zen/Firefox extension (`build.sh` → unsigned .xpi).
-- `scripts/install-macos.sh`: build and install for the current user.
+- `scripts/install-macos.sh`: build and install for the current user
+  (`--dev`: with dev mode, ADR 0036; Android: `-Pclockblock.dev=true`).
 - `mobile/`: UniFFI crate `clockblock-mobile` (`Core.open`, `call`, `tick`,
   `flush`, listener).
 - `clients/android/`: Kotlin + Compose app (ADR 0033). The accessibility
@@ -37,7 +38,7 @@ the NDK (27.2.12479018) is in `~/Library/Android/sdk`. Use that SDK's
 ## Next
 
 1. The owner is dogfooding on the Mac and the phone. Fix what comes up.
-   Proposed ADRs 0029–0031 and 0033–0035 become Accepted once used.
+   Proposed ADRs 0029–0031 and 0033–0036 become Accepted once used.
 2. M4 sync server ([roadmap](docs/roadmap.md)).
 
 Small open items for v0 are in [docs/open-questions.md](docs/open-questions.md)

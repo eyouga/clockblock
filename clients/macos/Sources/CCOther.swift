@@ -165,7 +165,7 @@ struct CategoryEditor: View {
                         Image(systemName: "hourglass").foregroundStyle(.orange)
                         Text("Waiting: \(m.describeChange(p)), applies \(dateText(ms: p["effective_ms"].int ?? 0)).")
                         Spacer()
-                        Button("Withdraw") { m.cancelPending(p["id"].int ?? 0) }
+                        PendingButtons(id: p["id"].int ?? 0)
                     }
                 }
             }
@@ -275,16 +275,28 @@ struct CategoryEditor: View {
             HStack(spacing: 14) {
                 Button { picking = "\(key).app" } label: { Label("App…", systemImage: "plus") }
                     .popover(isPresented: Binding(get: { picking == "\(key).app" }, set: { if !$0 { picking = nil } })) {
-                        AppPicker { app in
+                        AppPicker(
+                            taken: Set(category[key].array.filter { $0["kind"].string == "app_id" }
+                                .compactMap { $0["pattern"].string }),
+                            note: { app in
+                                let names = m.categoriesListing(app: app).filter { $0 != m.categoryName(id) }
+                                return names.isEmpty ? nil : "In " + names.joined(separator: ", ")
+                            },
+                            pickTemplate: key == "matchers" ? { t in
+                                picking = nil
+                                m.merge(template: t, into: id)
+                            } : nil
+                        ) { apps in
                             picking = nil
-                            add(["kind": "app_id", "pattern": .string(app)], to: key, target: ["app": .string(app)])
+                            add(apps.map { ["kind": "app_id", "pattern": .string($0)] }, to: key,
+                                targets: apps.map { ["app": .string($0)] })
                         }
                     }
                 Button { picking = "\(key).site" } label: { Label("Website…", systemImage: "plus") }
                     .popover(isPresented: Binding(get: { picking == "\(key).site" }, set: { if !$0 { picking = nil } })) {
                         WebsiteField { site in
                             picking = nil
-                            add(["kind": "domain", "pattern": .string(site)], to: key, target: ["domain": .string(site)])
+                            add([["kind": "domain", "pattern": .string(site)]], to: key, targets: [["domain": .string(site)]])
                         }
                     }
             }
@@ -302,14 +314,13 @@ struct CategoryEditor: View {
             .help("Remove")
     }
 
-    /// Adds a matcher; for an added app or site (not an exception), offers
+    /// Adds matchers; for added apps or a site (not an exception), offers
     /// the rest of a service that contains it.
-    private func add(_ matcher: JSON, to key: String, target: JSON) {
-        if !category[key].array.contains(matcher) {
-            category[key] = .array(category[key].array + [matcher])
-        }
+    private func add(_ matchers: [JSON], to key: String, targets: [JSON]) {
+        let list = category[key].array
+        category[key] = .array(list + matchers.filter { !list.contains($0) })
         guard key == "matchers" else { return }
-        m.suggest(target) { list in
+        m.suggest(targets) { list in
             let have = Set(m.category(id)["matchers"].array)
             // The whole service, not a section, and only if it adds something.
             if let t = list.first(where: { $0["excludes"].array.isEmpty }),
@@ -351,7 +362,7 @@ struct ChangesView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Withdraw") { m.cancelPending(p["id"].int ?? 0) }
+                        PendingButtons(id: p["id"].int ?? 0)
                     }
                 }
             } header: {
@@ -481,7 +492,7 @@ struct SettingsView: View {
                         Image(systemName: "hourglass").foregroundStyle(.orange)
                         Text("Waiting: \(m.describeChange(p)), applies \(dateText(ms: p["effective_ms"].int ?? 0)).")
                         Spacer()
-                        Button("Withdraw") { m.cancelPending(p["id"].int ?? 0) }
+                        PendingButtons(id: p["id"].int ?? 0)
                     }
                 }
             }
@@ -519,6 +530,26 @@ struct SettingsView: View {
                 }
                 Text("The same rules as a YAML file, for backups or editing by hand. Importing shows what changes before saving.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if m.devAvailable {
+                Section {
+                    Toggle("Dev mode", isOn: Binding(get: { m.devOn }, set: { m.setDev($0) }))
+                    if m.devOn {
+                        HStack {
+                            Button("Reset usage") { m.resetUsage() }
+                                .help("Every budget back to zero for its current day or week. Screen time is kept.")
+                            Button("Test blocking…") { m.showTest = true }
+                            Button("Raw state…") { m.showRaw = true }
+                        }
+                    }
+                } header: {
+                    Text("Developer")
+                } footer: {
+                    Text(m.devOn
+                         ? "Every change applies at once, waiting changes can be applied now, budgets can be reset, and test blocks may last up to a day. Logged in the history."
+                         : "For trying clockblock out while it is in alpha. While on, nothing protects your rules: changes apply at once.")
+                        .foregroundStyle(.secondary)
+                }
             }
             Section("About") {
                 LabeledContent("Data") {
@@ -598,8 +629,8 @@ struct AppListSection: View {
             Button { picking = true } label: { Label("App…", systemImage: "plus") }
                 .buttonStyle(.borderless)
                 .popover(isPresented: $picking) {
-                    AppPicker { id in
-                        if !apps.array.contains(.string(id)) { apps = .array(apps.array + [.string(id)]) }
+                    AppPicker(taken: Set(apps.array.compactMap(\.string))) { ids in
+                        apps = .array(apps.array + ids.map { .string($0) }.filter { !apps.array.contains($0) })
                         picking = false
                     }
                 }
@@ -608,5 +639,55 @@ struct AppListSection: View {
         } footer: {
             Text(footer).foregroundStyle(.secondary)
         }
+    }
+}
+
+
+/// Withdraw a waiting change, or (dev mode) apply it now.
+struct PendingButtons: View {
+    @EnvironmentObject var m: ControlCenter
+    let id: Int
+
+    var body: some View {
+        if m.devOn {
+            Button("Apply now") { m.applyPending(id) }
+        }
+        Button("Withdraw") { m.cancelPending(id) }
+    }
+}
+
+/// Dev mode: what the core decided, as JSON (ADR 0036).
+struct RawStateSheet: View {
+    @EnvironmentObject var m: ControlCenter
+    @State private var text = "Loading…"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Raw state").font(.title2.bold())
+            Text("The desired state enforcers apply, then the status the control center shows.")
+                .foregroundStyle(.secondary)
+            ScrollView {
+                Text(text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 380)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            HStack {
+                Button("Refresh") { load() }
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                Spacer()
+                Button("Done") { m.showRaw = false }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 620)
+        .onAppear { load() }
+    }
+
+    private func load() {
+        m.rawState { t in text = t }
     }
 }

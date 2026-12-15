@@ -1,0 +1,7 @@
+- preset: clockblock/signal@1
+  group: Signal
+  name: Signal
+  description: The macOS and Android apps.
+  matchers:
+    - { kind: app_id, pattern: org.whispersystems.signal-desktop }
+    - { kind: app_id, pattern: org.thoughtcrime.securesms }

@@ -1,0 +1,7 @@
+- preset: clockblock/netflix@1
+  group: Netflix
+  name: Netflix
+  description: The Android app and netflix.com.
+  matchers:
+    - { kind: domain, pattern: netflix.com }
+    - { kind: app_id, pattern: com.netflix.mediaclient }

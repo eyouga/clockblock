@@ -24,7 +24,7 @@ settings:
 
 categories:
   # `preset:` copies a premade list of sites and apps (core/presets/
-  # categories.yaml) into the category; `clockblockctl export` shows the
+  # categories/) into the category; `clockblockctl export` shows the
   # copy, which you can then edit freely. Add your own matchers next to it,
   # or define a category from scratch.
   - id: social

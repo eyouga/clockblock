@@ -1,0 +1,39 @@
+- preset: clockblock/social@1
+  group: Topics
+  name: Social
+  description: "Social networks and their apps: Instagram, TikTok, X, Facebook, Reddit, Snapchat, Discord, LinkedIn, Bluesky, Mastodon…"
+  matchers:
+    - { kind: domain, pattern: facebook.com }
+    - { kind: domain, pattern: messenger.com }
+    - { kind: domain, pattern: instagram.com }
+    - { kind: domain, pattern: threads.net }
+    - { kind: domain, pattern: threads.com }
+    - { kind: domain, pattern: x.com }
+    - { kind: domain, pattern: twitter.com }
+    - { kind: domain, pattern: bsky.app }
+    - { kind: domain, pattern: reddit.com }
+    - { kind: domain, pattern: tiktok.com }
+    - { kind: domain, pattern: snapchat.com }
+    - { kind: domain, pattern: linkedin.com }
+    - { kind: domain, pattern: pinterest.com }
+    - { kind: domain, pattern: tumblr.com }
+    - { kind: domain, pattern: mastodon.social }
+    - { kind: domain, pattern: discord.com }
+    - { kind: domain, pattern: 9gag.com }
+    - { kind: domain, pattern: vk.com }
+    - { kind: app_id, pattern: com.hnc.Discord }
+    - { kind: app_id, pattern: com.facebook.katana }
+    - { kind: app_id, pattern: com.facebook.orca }
+    - { kind: app_id, pattern: com.instagram.android }
+    - { kind: app_id, pattern: com.instagram.barcelona }
+    - { kind: app_id, pattern: com.twitter.android }
+    - { kind: app_id, pattern: xyz.blueskyweb.app }
+    - { kind: app_id, pattern: com.reddit.frontpage }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically }
+    - { kind: app_id, pattern: com.ss.android.ugc.trill }
+    - { kind: app_id, pattern: com.snapchat.android }
+    - { kind: app_id, pattern: com.linkedin.android }
+    - { kind: app_id, pattern: com.pinterest }
+    - { kind: app_id, pattern: com.tumblr }
+    - { kind: app_id, pattern: com.discord }
+    - { kind: app_id, pattern: org.joinmastodon.android }

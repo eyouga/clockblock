@@ -40,6 +40,9 @@ pub enum EngineError {
     Test(String),
     #[error("{0}")]
     NotFound(String),
+    /// A developer tool used outside dev mode, or in a build without it.
+    #[error("{0}")]
+    Dev(String),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -258,6 +261,13 @@ pub struct TestInfo {
 /// How long a test block lasts unless told otherwise, and at most.
 pub const TEST_DEFAULT: Duration = Duration::from_secs(120);
 pub const TEST_MAX: Duration = Duration::from_secs(600);
+/// Longest test block in dev mode.
+pub const TEST_MAX_DEV: Duration = Duration::from_secs(24 * 3600);
+
+/// Whether this build offers dev mode ([ADR 0036](../../docs/adr/0036-dev-mode.md)):
+/// debug builds, and release builds with the `dev-mode` feature. Release
+/// builds without it ignore a switch left on by an earlier dev build.
+pub const DEV_MODE_AVAILABLE: bool = cfg!(any(debug_assertions, feature = "dev-mode"));
 
 struct TestBlock {
     targets: Vec<Target>,
@@ -323,6 +333,8 @@ pub struct Status {
     pub bypass: Option<BypassInfo>,
     pub test: Option<TestInfo>,
     pub sources: Vec<SourceInfo>,
+    /// Dev mode is on: changes apply at once ([ADR 0036](../../docs/adr/0036-dev-mode.md)).
+    pub dev_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -362,6 +374,8 @@ pub struct Engine {
     bypass: Option<BypassRow>,
     /// Kept in memory only: a restart ends it.
     test: Option<TestBlock>,
+    /// Dev mode (device-local, in `meta`; never a rule or a change request).
+    dev: bool,
     state: DesiredState,
     budget_levels: HashMap<LineageId, Level>,
 }
@@ -421,6 +435,7 @@ impl Engine {
             last_tick: None,
             bypass: None,
             test: None,
+            dev: false,
             state: DesiredState {
                 version,
                 ..DesiredState::empty(epoch)
@@ -434,6 +449,7 @@ impl Engine {
             e.usage.insert((l, d), u);
         }
         e.bypass = e.store.open_bypass(now.wall.0)?;
+        e.dev = DEV_MODE_AVAILABLE && e.store.meta("dev_mode")?.as_deref() == Some("1");
         e.store
             .audit(now.wall.0, "engine_started", &serde_json::json!({}))?;
         // Publish a fresh version so adapters re-apply after a restart.
@@ -1089,6 +1105,7 @@ impl Engine {
             pending: self.pending().unwrap_or_default(),
             bypass: self.bypass_info(now),
             test: self.test_info(now),
+            dev_mode: self.dev,
             sources: self
                 .sources
                 .iter()
@@ -1244,6 +1261,7 @@ impl Engine {
             .map(|(i, r)| (r.id.as_str(), i as i64))
             .collect();
         let policy = self.settings.policy.clone();
+        let dev = self.dev;
         let mut report = ApplyReport {
             applied: Vec::new(),
             pending: Vec::new(),
@@ -1270,6 +1288,8 @@ impl Engine {
             }
             for p in &proposed {
                 let delay = match p.direction {
+                    // Dev mode: every change applies at once (ADR 0036).
+                    _ if dev => Duration::ZERO,
                     Direction::Neutral => Duration::ZERO,
                     Direction::Tighten => policy.tighten.delay(),
                     Direction::Loosen => policy.loosen.delay(),
@@ -1293,7 +1313,11 @@ impl Engine {
                     s.audit(
                         now.wall.0,
                         "change_applied",
-                        &serde_json::json!({ "summary": summary }),
+                        &if dev {
+                            serde_json::json!({ "summary": summary, "dev_mode": true })
+                        } else {
+                            serde_json::json!({ "summary": summary })
+                        },
                     )?;
                     report.applied.push(ChangeInfo {
                         item: format!("{:?} {}", p.kind, p.id).to_lowercase(),
@@ -1622,7 +1646,8 @@ impl Engine {
                 "a test needs a level stricter than allow".into(),
             ));
         }
-        let duration = duration.unwrap_or(TEST_DEFAULT).min(TEST_MAX);
+        let max = if self.dev { TEST_MAX_DEV } else { TEST_MAX };
+        let duration = duration.unwrap_or(TEST_DEFAULT).min(max);
         if duration.is_zero() {
             return Err(EngineError::Test("the duration must be positive".into()));
         }
@@ -1662,6 +1687,117 @@ impl Engine {
             .audit(now.wall.0, "test_ended", &serde_json::json!({}))?;
         self.recompute(now, false)?;
         Ok(true)
+    }
+}
+
+/// Dev mode ([ADR 0036](../../docs/adr/0036-dev-mode.md)): developer tools
+/// for alpha testing. Device-local, logged, and offered only by developer
+/// builds (`DEV_MODE_AVAILABLE`).
+impl Engine {
+    pub fn dev_mode(&self) -> bool {
+        self.dev
+    }
+
+    /// Turns dev mode on or off, at once: it is a device switch, not a rule.
+    pub fn set_dev_mode(&mut self, on: bool) -> Result<()> {
+        if !DEV_MODE_AVAILABLE {
+            return Err(EngineError::Dev("this build has no dev mode".into()));
+        }
+        if self.dev == on {
+            return Ok(());
+        }
+        let now = self.clock.now().wall.0;
+        self.store.transaction(|s| {
+            s.set_meta("dev_mode", if on { "1" } else { "0" })?;
+            s.audit(
+                now,
+                if on { "dev_mode_on" } else { "dev_mode_off" },
+                &serde_json::json!({}),
+            )
+        })?;
+        self.dev = on;
+        Ok(())
+    }
+
+    fn require_dev(&self, what: &str) -> Result<()> {
+        if self.dev {
+            Ok(())
+        } else {
+            Err(EngineError::Dev(format!(
+                "{what} needs dev mode (Settings → Developer)"
+            )))
+        }
+    }
+
+    /// Applies a waiting change now instead of at its due time.
+    pub fn apply_pending_now(&mut self, id: i64) -> Result<String> {
+        self.require_dev("applying a waiting change early")?;
+        let now = self.clock.now();
+        let found = self.store.pending()?.into_iter().find(|p| p.id == id);
+        let Some(p) = found else {
+            return Err(EngineError::NotFound(format!("no pending change {id}")));
+        };
+        self.store.transaction(|s| {
+            apply_change(
+                s,
+                now.wall.0,
+                Change {
+                    kind: p.kind,
+                    id: &p.item_id,
+                    def: p.new_def.as_deref(),
+                    position: None,
+                    direction: parse_direction(&p.direction),
+                    summary: &p.summary,
+                    delayed: true,
+                },
+            )?;
+            s.delete_pending(p.id)?;
+            s.audit(
+                now.wall.0,
+                "change_applied",
+                &serde_json::json!({ "summary": p.summary, "dev_mode": true, "early": true }),
+            )
+        })?;
+        self.reload()?;
+        self.recompute(now, false)?;
+        Ok(p.summary)
+    }
+
+    /// Puts budgets' time back to zero for their current day or week: all
+    /// budgets, or the one `rule` names. Screen time is kept. Returns the
+    /// rules reset.
+    pub fn reset_usage(&mut self, rule: Option<&str>) -> Result<Vec<String>> {
+        self.require_dev("resetting usage")?;
+        let now = self.clock.now();
+        let keys: Vec<(String, LineageId, i32)> = self.with_ctx(now, |rs, ctx| {
+            rs.rules
+                .iter()
+                .filter(|r| rule.is_none_or(|id| r.def.id == id))
+                .filter_map(|r| {
+                    rs.budget_window(r, ctx)
+                        .map(|w| (r.def.id.clone(), r.lineage, w))
+                })
+                .collect()
+        });
+        if let Some(id) = rule {
+            if keys.is_empty() {
+                return Err(EngineError::NotFound(format!("no budget {id}")));
+            }
+        }
+        for (_, l, w) in &keys {
+            self.usage.insert((*l, *w), Duration::ZERO);
+            self.dirty.insert((*l, *w));
+        }
+        let ids: Vec<String> = keys.into_iter().map(|k| k.0).collect();
+        self.store.audit(
+            now.wall.0,
+            "usage_reset",
+            &serde_json::json!({ "rules": ids }),
+        )?;
+        self.flush()?;
+        self.seed_budget_levels(now);
+        self.recompute(now, false)?;
+        Ok(ids)
     }
 }
 

@@ -1,0 +1,21 @@
+- preset: clockblock/reddit@1
+  group: Reddit
+  name: Reddit
+  description: The Android app, reddit.com and redd.it.
+  matchers:
+    - { kind: domain, pattern: reddit.com }
+    - { kind: domain, pattern: redd.it }
+    - { kind: app_id, pattern: com.reddit.frontpage }
+
+- preset: clockblock/reddit-except-chat@1
+  group: Reddit
+  name: Reddit, except chat
+  description: Chat and messages on reddit.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: reddit.com }
+    - { kind: domain, pattern: redd.it }
+    - { kind: app_id, pattern: com.reddit.frontpage }
+  excludes:
+    - { kind: domain, pattern: chat.reddit.com }
+    - { kind: domain, pattern: reddit.com/chat }
+    - { kind: domain, pattern: reddit.com/message }

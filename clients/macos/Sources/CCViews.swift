@@ -33,6 +33,7 @@ struct RootView: View {
         .sheet(item: $m.review) { ReviewSheet(report: $0) }
         .sheet(isPresented: $m.showBypass) { BypassSheet() }
         .sheet(isPresented: $m.showTest) { TestSheet() }
+        .sheet(isPresented: $m.showRaw) { RawStateSheet() }
         .alert("Not saved", isPresented: Binding(get: { m.errorMessage != nil },
                                                  set: { if !$0 { m.errorMessage = nil } })) {
             Button("OK") {}
@@ -141,6 +142,9 @@ struct TodayView: View {
 
                 if m.status["default_level"].string != "allow" && !m.status["default_level"].isNull {
                     callout("scope", .purple, "Focus mode is on: only what your focus rule allows works.")
+                }
+                if m.devOn {
+                    callout("hammer", .orange, "Dev mode is on: every change applies at once. Turn it off in Settings → Developer.")
                 }
                 bypassCard
 
@@ -282,6 +286,13 @@ struct BudgetRow: View {
                 .buttonStyle(.plain)
                 Spacer()
                 Text("\(humanDuration(used)) of \(humanDuration(limit))").monospacedDigit()
+                if m.devOn, used > 0 {
+                    Button { m.resetUsage(rule: budget["rule"].string) } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Dev mode: put this budget back to zero")
+                }
                 if level.string != "allow" {
                     Text(levelText(level)).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Capsule().fill(levelColor(level).opacity(0.2)))
@@ -401,8 +412,8 @@ struct TestSheet: View {
                 HStack(spacing: 14) {
                     Button { pickingApp = true } label: { Label("App…", systemImage: "plus") }
                         .popover(isPresented: $pickingApp) {
-                            AppPicker { id in
-                                add(["app": .string(id)])
+                            AppPicker(taken: Set(targets.compactMap { $0["app"].string })) { ids in
+                                ids.forEach { add(["app": .string($0)]) }
                                 pickingApp = false
                             }
                         }
@@ -426,7 +437,12 @@ struct TestSheet: View {
                  : level == "warn" ? "A notification when it opens."
                  : "The block screen instead of the app or site.")
                 .font(.caption).foregroundStyle(.secondary)
-            Stepper("For \(minutes) min", value: $minutes, in: 1...10)
+            if m.devOn {
+                Stepper("For \(humanDuration(minutes * 60))", value: $minutes, in: 1...1440,
+                        step: minutes < 10 ? 1 : (minutes < 60 ? 5 : 30))
+            } else {
+                Stepper("For \(minutes) min", value: $minutes, in: 1...10)
+            }
             if let e = error { Text(e).foregroundStyle(.red) }
             HStack {
                 Spacer()
