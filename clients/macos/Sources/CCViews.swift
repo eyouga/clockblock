@@ -412,8 +412,8 @@ struct TestSheet: View {
                 HStack(spacing: 14) {
                     Button { pickingApp = true } label: { Label("App…", systemImage: "plus") }
                         .popover(isPresented: $pickingApp) {
-                            AppPicker { id in
-                                add(["app": .string(id)])
+                            AppPicker(taken: Set(targets.compactMap { $0["app"].string })) { ids in
+                                ids.forEach { add(["app": .string($0)]) }
                                 pickingApp = false
                             }
                         }

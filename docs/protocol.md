@@ -127,7 +127,7 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `bundle.apply`, `bundle.preview` | `{text}` (YAML or JSON) or `{bundle}` (object) → applied / pending / withdrawn; preview is a dry run |
 | `bundle.get`, `bundle.export` | → `{current, desired}` (desired = current + waiting changes); → `{text}` (YAML) |
 | `history.list` | `{limit, kind?, id?}` → applied changes with definitions before and after |
-| `presets.list` | → built-in category templates: `{preset, name, group, description?, matchers, excludes?}` |
+| `presets.list` | → built-in category templates: `{preset, name, group, description?, matchers, excludes?, superseded?}`; pickers offer only those not `superseded` (older versions, listed so copies still name them) |
 | `presets.suggest` | `{targets: [{app} \| {domain}]}` → the service templates that contain one of them, whole service first ([ADR 0035](adr/0035-category-includes-templates-site-sections.md)) |
 | `screentime.get` | `{days}` or `{from, to}` (day numbers, default today) → totals per day and hour, apps, sites, categories |
 | `pending.list`, `pending.cancel` | `{id}` |

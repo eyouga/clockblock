@@ -275,16 +275,28 @@ struct CategoryEditor: View {
             HStack(spacing: 14) {
                 Button { picking = "\(key).app" } label: { Label("App…", systemImage: "plus") }
                     .popover(isPresented: Binding(get: { picking == "\(key).app" }, set: { if !$0 { picking = nil } })) {
-                        AppPicker { app in
+                        AppPicker(
+                            taken: Set(category[key].array.filter { $0["kind"].string == "app_id" }
+                                .compactMap { $0["pattern"].string }),
+                            note: { app in
+                                let names = m.categoriesListing(app: app).filter { $0 != m.categoryName(id) }
+                                return names.isEmpty ? nil : "In " + names.joined(separator: ", ")
+                            },
+                            pickTemplate: key == "matchers" ? { t in
+                                picking = nil
+                                m.merge(template: t, into: id)
+                            } : nil
+                        ) { apps in
                             picking = nil
-                            add(["kind": "app_id", "pattern": .string(app)], to: key, target: ["app": .string(app)])
+                            add(apps.map { ["kind": "app_id", "pattern": .string($0)] }, to: key,
+                                targets: apps.map { ["app": .string($0)] })
                         }
                     }
                 Button { picking = "\(key).site" } label: { Label("Website…", systemImage: "plus") }
                     .popover(isPresented: Binding(get: { picking == "\(key).site" }, set: { if !$0 { picking = nil } })) {
                         WebsiteField { site in
                             picking = nil
-                            add(["kind": "domain", "pattern": .string(site)], to: key, target: ["domain": .string(site)])
+                            add([["kind": "domain", "pattern": .string(site)]], to: key, targets: [["domain": .string(site)]])
                         }
                     }
             }
@@ -302,14 +314,13 @@ struct CategoryEditor: View {
             .help("Remove")
     }
 
-    /// Adds a matcher; for an added app or site (not an exception), offers
+    /// Adds matchers; for added apps or a site (not an exception), offers
     /// the rest of a service that contains it.
-    private func add(_ matcher: JSON, to key: String, target: JSON) {
-        if !category[key].array.contains(matcher) {
-            category[key] = .array(category[key].array + [matcher])
-        }
+    private func add(_ matchers: [JSON], to key: String, targets: [JSON]) {
+        let list = category[key].array
+        category[key] = .array(list + matchers.filter { !list.contains($0) })
         guard key == "matchers" else { return }
-        m.suggest(target) { list in
+        m.suggest(targets) { list in
             let have = Set(m.category(id)["matchers"].array)
             // The whole service, not a section, and only if it adds something.
             if let t = list.first(where: { $0["excludes"].array.isEmpty }),
@@ -618,8 +629,8 @@ struct AppListSection: View {
             Button { picking = true } label: { Label("App…", systemImage: "plus") }
                 .buttonStyle(.borderless)
                 .popover(isPresented: $picking) {
-                    AppPicker { id in
-                        if !apps.array.contains(.string(id)) { apps = .array(apps.array + [.string(id)]) }
+                    AppPicker(taken: Set(apps.array.compactMap(\.string))) { ids in
+                        apps = .array(apps.array + ids.map { .string($0) }.filter { !apps.array.contains($0) })
                         picking = false
                     }
                 }

@@ -116,16 +116,26 @@ struct TargetsEditor: View {
                 .fixedSize()
                 Button { pickingApp = true } label: { Label("App…", systemImage: "plus") }
                     .popover(isPresented: $pickingApp) {
-                        AppPicker { id in
+                        AppPicker(
+                            taken: Set(targets.array.compactMap { $0["app"].string }),
+                            note: { id in
+                                let names = m.categoriesListing(app: id)
+                                return names.isEmpty ? nil : "In " + names.joined(separator: ", ")
+                            },
+                            pickTemplate: { t in
+                                pickingApp = false
+                                use(t)
+                            }
+                        ) { ids in
                             pickingApp = false
-                            addSuggesting(["app": .string(id)])
+                            addSuggesting(ids.map { ["app": .string($0)] })
                         }
                     }
                 Button { addingSite = true } label: { Label("Website…", systemImage: "plus") }
                     .popover(isPresented: $addingSite) {
                         WebsiteField { host in
                             addingSite = false
-                            addSuggesting(["domain": .string(host)])
+                            addSuggesting([["domain": .string(host)]])
                         }
                     }
             }
@@ -143,12 +153,13 @@ struct TargetsEditor: View {
             ForEach(o.templates.prefix(3), id: \.self) { t in
                 let existing = m.category(fromTemplate: t["preset"].string ?? "")
                 Button(existing != nil ? "Use your “\(m.categoryName(existing!))” category"
-                                       : "Use “\(t["name"].string ?? "?")”") { use(t) }
+                                       : "Use “\(t["name"].string ?? "?")”") { use(t, with: o.targets) }
             }
-            Button("Just \(m.targetLabel(o.target))", role: .cancel) { add(o.target) }
+            Button(o.targets.count == 1 ? "Just \(m.targetLabel(o.targets[0]))" : "Just these \(o.targets.count) apps",
+                   role: .cancel) { o.targets.forEach(add) }
         } message: { o in
             let t = o.templates[0]
-            Text("\(t["name"].string ?? "It") also covers \(m.templateSummary(t, except: [matcher(o.target)])). One category covers the app and the site everywhere.")
+            Text("\(t["name"].string ?? "It") also covers \(m.templateSummary(t, except: o.targets.map(matcher))). One category covers the app and the site everywhere.")
         }
     }
 
@@ -156,24 +167,32 @@ struct TargetsEditor: View {
         if !targets.array.contains(t) { targets = .array(targets.array + [t]) }
     }
 
-    /// Adds an app or site, unless a premade category contains it: then
+    /// Adds apps or a site, unless a premade category contains one: then
     /// asks whether to use that category instead.
-    private func addSuggesting(_ t: JSON) {
-        m.suggest(t) { list in
+    private func addSuggesting(_ ts: [JSON]) {
+        guard !ts.isEmpty else { return }
+        m.suggest(ts) { list in
             // Not when its category is already a target here.
             let named = Set(targets.array.compactMap { $0["category"].string })
             let fresh = list.filter { tpl in
                 m.category(fromTemplate: tpl["preset"].string ?? "").map { !named.contains($0) } ?? true
             }
-            if fresh.isEmpty { add(t) } else { offer = TemplateOffer(target: t, templates: fresh) }
+            if fresh.isEmpty { ts.forEach(add) } else { offer = TemplateOffer(targets: ts, templates: fresh) }
         }
     }
 
-    private func use(_ t: JSON) {
+    /// The template's category (copied now if needed), plus the picked
+    /// targets it does not cover.
+    private func use(_ t: JSON, with picked: [JSON] = []) {
         let pid = t["preset"].string ?? ""
         let cid = m.category(fromTemplate: pid)
             ?? m.addCategory(name: t["name"].string ?? "", template: pid, open: false)
         add(["category": .string(cid)])
+        let apps = Set(t["matchers"].array.filter { $0["kind"].string == "app_id" }
+            .compactMap { $0["pattern"].string?.lowercased() })
+        for p in picked where p["domain"].isNull && !apps.contains(p["app"].string?.lowercased() ?? "") {
+            add(p)
+        }
     }
 
     private func matcher(_ t: JSON) -> JSON {
@@ -182,39 +201,105 @@ struct TargetsEditor: View {
     }
 }
 
-/// An app or site being added to a rule is part of premade categories.
+/// Apps or a site being added to a rule are part of premade categories.
 struct TemplateOffer: Identifiable {
     let id = UUID()
-    let target: JSON
+    let targets: [JSON]
     let templates: [JSON]
 }
 
+/// Picks one or more apps. Shows where each already is (`note`), keeps
+/// apps that are already here (`taken`) from being picked twice, and, with
+/// `pickTemplate`, offers premade categories that match the search.
 struct AppPicker: View {
-    let pick: (String) -> Void
+    @EnvironmentObject var m: ControlCenter
+    var taken: Set<String> = []
+    var note: (String) -> String? = { _ in nil }
+    var pickTemplate: ((JSON) -> Void)?
+    let pick: ([String]) -> Void
     @State private var query = ""
+    @State private var selected: [String] = []
 
     var body: some View {
-        let q = query.lowercased()
+        let q = query.lowercased().trimmingCharacters(in: .whitespaces)
         let apps = AppCatalog.shared.installed.filter {
             q.isEmpty || $0.name.lowercased().contains(q) || $0.id.lowercased().contains(q)
         }
+        let typedId = q.contains(".") && !q.contains(" ") && !apps.contains { $0.id.lowercased() == q }
+            ? query.trimmingCharacters(in: .whitespaces) : nil
+        // From two letters: one would list most of them.
+        let templates = pickTemplate == nil || q.count < 2 ? [] : m.offeredTemplates.filter {
+            ($0["name"].string ?? "").lowercased().contains(q) || ($0["group"].string ?? "").lowercased().contains(q)
+        }
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Search apps or type a bundle id", text: $query)
+            TextField("Search apps or premade categories, or type a bundle id", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
-                    if let first = apps.first { pick(first.id) }
-                    else if query.contains(".") { pick(query.trimmingCharacters(in: .whitespaces)) }
+                    if !selected.isEmpty { pick(selected) }
+                    else if let first = apps.first(where: { !taken.contains($0.id) }) { pick([first.id]) }
+                    else if let id = typedId { pick([id]) }
                 }
-            List(apps) { app in
-                Button { pick(app.id) } label: {
-                    AppLabel(id: app.id).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            List {
+                if !templates.isEmpty {
+                    Section("Premade categories") {
+                        ForEach(templates.prefix(4), id: \.self) { t in
+                            Button { pickTemplate?(t) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label(t["name"].string ?? "?", systemImage: "square.stack.3d.up")
+                                    if let d = t["description"].string {
+                                        Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
+                if templates.isEmpty {
+                    if let id = typedId { row(id) }
+                    ForEach(apps) { app in row(app.id) }
+                } else {
+                    Section("Apps") {
+                        if let id = typedId { row(id) }
+                        ForEach(apps) { app in row(app.id) }
+                    }
+                }
             }
-            .frame(height: 300)
+            .frame(height: 320)
+            HStack {
+                Text(selected.isEmpty ? "Click apps to pick several." : "\(selected.count) picked")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(selected.count > 1 ? "Add \(selected.count) apps" : "Add") { pick(selected) }
+                    .disabled(selected.isEmpty)
+                    .keyboardShortcut(.defaultAction)
+            }
         }
         .padding(12)
-        .frame(width: 340)
+        .frame(width: 380)
+    }
+
+    private func row(_ id: String) -> some View {
+        let here = taken.contains(id)
+        let on = selected.contains(id)
+        return Button {
+            if on { selected.removeAll { $0 == id } } else { selected.append(id) }
+        } label: {
+            HStack {
+                Image(systemName: here || on ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(here ? Color.secondary : (on ? Color.accentColor : Color.secondary))
+                AppLabel(id: id)
+                Spacer()
+                if let n = here ? "Already here" : note(id) {
+                    Text(n).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(here)
+        .opacity(here ? 0.55 : 1)
     }
 }
 

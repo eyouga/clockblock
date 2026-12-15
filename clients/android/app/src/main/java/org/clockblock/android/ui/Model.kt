@@ -404,8 +404,12 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     fun template(id: String?): JsonElement? = id?.let { p -> presets.firstOrNull { it["preset"].str == p } }
 
     /** Templates grouped, in file order: topics first, then each service. */
+    /** Templates pickers offer: the latest version of each. */
+    val offeredTemplates: List<JsonElement>
+        get() = presets.filter { it["superseded"].bool != true }
+
     val templateGroups: List<Pair<String, List<JsonElement>>>
-        get() = presets.groupBy { it["group"].str ?: "Topics" }.toList()
+        get() = offeredTemplates.groupBy { it["group"].str ?: "Topics" }.toList()
 
     /** A new category, copied from a template if one is given. */
     fun addCategory(name: String, template: String?, open: Boolean = true): String {
@@ -457,9 +461,14 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         return categoryIds.filter { it != by && it !in have && by !in closure(it) }
     }
 
-    /** Service templates that contain a target (`{app}` or `{domain}`). */
-    suspend fun suggest(target: JsonElement): List<JsonElement> =
-        call("presets.suggest", jobj("targets" to listOf(target)))?.arr ?: emptyList()
+    /** Service templates that contain one of the targets (`{app}` or `{domain}`). */
+    suspend fun suggest(targets: List<JsonElement>): List<JsonElement> =
+        call("presets.suggest", jobj("targets" to targets))?.arr ?: emptyList()
+
+    /** Names of the draft's categories that list this app themselves. */
+    fun categoriesListing(app: String): List<String> = categoryIds.filter { cid ->
+        category(cid)["matchers"].arr.any { it["kind"].str == "app_id" && it["pattern"].str.equals(app, ignoreCase = true) }
+    }.map { categoryName(it) }
 
     /** "Instagram Lite, instagram.com and 2 more": a template's items besides `except`. */
     fun templateSummary(t: JsonElement, except: List<JsonElement> = emptyList()): String {

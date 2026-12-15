@@ -409,11 +409,14 @@ final class ControlCenter: ObservableObject {
         return presets.first { $0["preset"].string == id }
     }
 
+    /// Templates pickers offer: the latest version of each.
+    var offeredTemplates: [JSON] { presets.filter { $0["superseded"].bool != true } }
+
     /// Templates for menus, grouped: topics first, then each service.
     var templateGroups: [(name: String, templates: [JSON])] {
         var order: [String] = []
         var by: [String: [JSON]] = [:]
-        for p in presets {
+        for p in offeredTemplates {
             let g = p["group"].string ?? "Topics"
             if by[g] == nil { order.append(g) }
             by[g, default: []].append(p)
@@ -481,10 +484,19 @@ final class ControlCenter: ObservableObject {
 
     /// Asks the core which service templates contain a target (`{app}` or
     /// `{domain}`); calls back with none when it can't answer.
-    func suggest(_ target: JSON, _ done: @escaping ([JSON]) -> Void) {
-        client.call("presets.suggest", ["targets": [target.any]]) { r in
+    func suggest(_ targets: [JSON], _ done: @escaping ([JSON]) -> Void) {
+        client.call("presets.suggest", ["targets": targets.map(\.any)]) { r in
             if case .success(let v) = r { done(JSON(v).array) } else { done([]) }
         }
+    }
+
+    /// Names of the draft's categories that list this app themselves.
+    func categoriesListing(app id: String) -> [String] {
+        categoryIds.filter { cid in
+            category(cid)["matchers"].array.contains {
+                $0["kind"].string == "app_id" && $0["pattern"].string?.lowercased() == id.lowercased()
+            }
+        }.map { categoryName($0) }
     }
 
     /// "Instagram Lite, instagram.com and 2 more": what a template has

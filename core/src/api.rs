@@ -197,7 +197,23 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
             let desired = engine.desired_bundle_value()?;
             Reply::just(json!({ "current": engine.bundle_value(), "desired": desired }))
         }
-        "presets.list" => Reply::just(to_json(presets::latest())),
+        // Every version, so a category copied from an older one still names
+        // it; pickers offer only those not `superseded`.
+        "presets.list" => {
+            let latest = presets::latest();
+            Reply::just(Value::Array(
+                presets::all()
+                    .iter()
+                    .map(|t| {
+                        let mut v = to_json(t);
+                        if !latest.iter().any(|l| std::ptr::eq(*l, t)) {
+                            v["superseded"] = json!(true);
+                        }
+                        v
+                    })
+                    .collect(),
+            ))
+        }
         "presets.suggest" => {
             // `{targets: [{app} | {domain}]}`: rule targets or matchers as
             // the user adds them; categories are ignored.

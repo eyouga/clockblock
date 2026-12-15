@@ -312,17 +312,20 @@ mod tests {
         assert_eq!(history[0]["old"], Value::Null);
         assert_eq!(history[0]["new"]["spec"]["limit"], "1h");
 
-        // Only the latest version of each template is offered.
+        // Older versions are listed, marked superseded.
         let presets = rpc(&s, "presets.list", json!({}));
-        let ids: Vec<&str> = presets
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|p| p["group"] == "Topics")
-            .filter_map(|p| p["preset"].as_str())
-            .collect();
-        assert!(ids.contains(&"clockblock/video@2"));
-        assert!(!ids.contains(&"clockblock/video@1"));
+        let find = |id: &str| {
+            presets
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["preset"] == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(find("clockblock/video@2")["group"], "Topics");
+        assert!(find("clockblock/video@2").get("superseded").is_none());
+        assert_eq!(find("clockblock/video@1")["superseded"], true);
         let suggested = rpc(
             &s,
             "presets.suggest",

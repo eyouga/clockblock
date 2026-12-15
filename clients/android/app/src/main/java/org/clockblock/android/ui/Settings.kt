@@ -200,8 +200,8 @@ private fun AppListSection(title: String, apps: JB, footer: String) {
         }
     }
     if (picking) {
-        AppPickerDialog({ picking = false }) { id ->
-            if (list.none { it.str == id }) apps.set(JsonArray(list + JsonPrimitive(id)))
+        AppPickerDialog({ picking = false }, taken = list.mapNotNull { it.str }.toSet()) { ids ->
+            apps.set(JsonArray(list + ids.filter { id -> list.none { it.str == id } }.map { JsonPrimitive(it) }))
             picking = false
         }
     }
