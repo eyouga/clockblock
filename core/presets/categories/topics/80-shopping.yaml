@@ -1,0 +1,23 @@
+- preset: clockblock/shopping@1
+  group: Topics
+  name: Shopping
+  description: "Online shops and marketplaces: Amazon, eBay, AliExpress, Temu, Shein, Vinted, Leboncoin…"
+  matchers:
+    - { kind: domain, pattern: amazon.com }
+    - { kind: domain, pattern: amazon.fr }
+    - { kind: domain, pattern: ebay.com }
+    - { kind: domain, pattern: ebay.fr }
+    - { kind: domain, pattern: aliexpress.com }
+    - { kind: domain, pattern: temu.com }
+    - { kind: domain, pattern: shein.com }
+    - { kind: domain, pattern: etsy.com }
+    - { kind: domain, pattern: leboncoin.fr }
+    - { kind: domain, pattern: vinted.fr }
+    - { kind: domain, pattern: cdiscount.com }
+    - { kind: domain, pattern: fnac.com }
+    - { kind: app_id, pattern: com.amazon.mShop.android.shopping }
+    - { kind: app_id, pattern: com.einnovation.temu }
+    - { kind: app_id, pattern: fr.vinted }
+    - { kind: app_id, pattern: fr.leboncoin }
+
+# ---- Services ---------------------------------------------------------------

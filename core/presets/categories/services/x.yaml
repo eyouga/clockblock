@@ -1,0 +1,30 @@
+- preset: clockblock/x@1
+  group: X
+  name: X (Twitter)
+  description: The Android app, x.com and twitter.com.
+  matchers:
+    - { kind: domain, pattern: x.com }
+    - { kind: domain, pattern: twitter.com }
+    - { kind: app_id, pattern: com.twitter.android }
+
+- preset: clockblock/x-except-messages@1
+  group: X
+  name: X, except messages
+  description: Messages and chat on x.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: x.com }
+    - { kind: domain, pattern: twitter.com }
+    - { kind: app_id, pattern: com.twitter.android }
+  excludes:
+    - { kind: domain, pattern: x.com/messages }
+    - { kind: domain, pattern: x.com/i/chat }
+    - { kind: domain, pattern: twitter.com/messages }
+
+- preset: clockblock/x-messages@1
+  group: X
+  name: X messages
+  description: Messages and chat on x.com.
+  matchers:
+    - { kind: domain, pattern: x.com/messages }
+    - { kind: domain, pattern: x.com/i/chat }
+    - { kind: domain, pattern: twitter.com/messages }

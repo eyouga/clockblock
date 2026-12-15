@@ -1,0 +1,30 @@
+- preset: clockblock/facebook@1
+  group: Facebook
+  name: Facebook
+  description: The Android apps (Facebook, Facebook Lite) and facebook.com. Messenger is apart.
+  matchers:
+    - { kind: domain, pattern: facebook.com }
+    - { kind: domain, pattern: fb.com }
+    - { kind: app_id, pattern: com.facebook.katana }
+    - { kind: app_id, pattern: com.facebook.lite }
+
+- preset: clockblock/facebook-except-messages@1
+  group: Facebook
+  name: Facebook, except messages
+  description: Messages on facebook.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: facebook.com }
+    - { kind: domain, pattern: fb.com }
+    - { kind: app_id, pattern: com.facebook.katana }
+    - { kind: app_id, pattern: com.facebook.lite }
+  excludes:
+    - { kind: domain, pattern: facebook.com/messages }
+
+- preset: clockblock/messenger@1
+  group: Facebook
+  name: Messenger
+  description: The Messenger app, messenger.com and messages on facebook.com.
+  matchers:
+    - { kind: domain, pattern: messenger.com }
+    - { kind: domain, pattern: facebook.com/messages }
+    - { kind: app_id, pattern: com.facebook.orca }

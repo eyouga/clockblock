@@ -1,0 +1,16 @@
+- preset: clockblock/video@2
+  group: Topics
+  name: Video
+  description: "Online video and live streams: YouTube (and its clients), Twitch, Kick, Dailymotion, Vimeo. Films and series are in Streaming."
+  matchers:
+    - { kind: domain, pattern: youtube.com }
+    - { kind: domain, pattern: youtu.be }
+    - { kind: domain, pattern: twitch.tv }
+    - { kind: domain, pattern: kick.com }
+    - { kind: domain, pattern: dailymotion.com }
+    - { kind: domain, pattern: vimeo.com }
+    - { kind: app_id, pattern: com.google.android.youtube }
+    - { kind: app_id, pattern: app.revanced.android.youtube }
+    - { kind: app_id, pattern: org.schabi.newpipe }
+    - { kind: app_id, pattern: com.github.libretube }
+    - { kind: app_id, pattern: tv.twitch.android.app }

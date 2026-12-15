@@ -32,9 +32,11 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
   and budgets agree.
 - A target can be in several categories.
 - **Templates**: community-maintained category lists, by topic (social,
-  video, games, news, shopping…) and by service (Instagram, X, YouTube…,
-  some with sections: "Instagram, except messages", "Instagram messages"),
-  shipped versioned in-repo (`core/presets/categories.yaml`). Picking one
+  video, streaming, music, messaging, games…) and by service (Instagram, X,
+  YouTube, WhatsApp…, some with sections: "Instagram, except messages",
+  "Instagram messages"), shipped versioned in-repo, one file per topic or
+  service (`core/presets/categories/`, with a contributor guide). Pickers
+  offer the latest version of each; older ones still read. Picking one
   **copies** it into an ordinary, fully editable category, which records
   `template:` as provenance only. Clients suggest the service templates
   that contain an app or site the user adds (`presets.suggest`).

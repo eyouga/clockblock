@@ -1,0 +1,8 @@
+- preset: clockblock/deezer@1
+  group: Deezer
+  name: Deezer
+  description: The macOS and Android apps and deezer.com.
+  matchers:
+    - { kind: domain, pattern: deezer.com }
+    - { kind: app_id, pattern: com.deezer.deezer-desktop }
+    - { kind: app_id, pattern: deezer.android.app }

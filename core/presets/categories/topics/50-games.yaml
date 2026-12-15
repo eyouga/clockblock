@@ -1,0 +1,18 @@
+- preset: clockblock/games@1
+  group: Topics
+  name: Games
+  description: "Game stores, launchers and browser games: Steam, Epic, itch.io, Roblox, Poki, chess."
+  matchers:
+    - { kind: domain, pattern: store.steampowered.com }
+    - { kind: domain, pattern: steamcommunity.com }
+    - { kind: domain, pattern: epicgames.com }
+    - { kind: domain, pattern: itch.io }
+    - { kind: domain, pattern: roblox.com }
+    - { kind: domain, pattern: poki.com }
+    - { kind: domain, pattern: crazygames.com }
+    - { kind: domain, pattern: chess.com }
+    - { kind: domain, pattern: lichess.org }
+    - { kind: app_id, pattern: com.valvesoftware.steam }
+    - { kind: app_id, pattern: com.roblox.client }
+    - { kind: app_id, pattern: com.chess }
+    - { kind: app_id, pattern: org.lichess.mobileapp }

@@ -1,0 +1,7 @@
+- preset: clockblock/bluesky@1
+  group: Bluesky
+  name: Bluesky
+  description: The Android app and bsky.app.
+  matchers:
+    - { kind: domain, pattern: bsky.app }
+    - { kind: app_id, pattern: xyz.blueskyweb.app }

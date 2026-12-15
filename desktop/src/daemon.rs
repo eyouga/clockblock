@@ -312,14 +312,17 @@ mod tests {
         assert_eq!(history[0]["old"], Value::Null);
         assert_eq!(history[0]["new"]["spec"]["limit"], "1h");
 
+        // Only the latest version of each template is offered.
         let presets = rpc(&s, "presets.list", json!({}));
-        assert!(
-            presets
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|p| p["preset"] == "clockblock/video@1" && p["group"] == "Topics")
-        );
+        let ids: Vec<&str> = presets
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["group"] == "Topics")
+            .filter_map(|p| p["preset"].as_str())
+            .collect();
+        assert!(ids.contains(&"clockblock/video@2"));
+        assert!(!ids.contains(&"clockblock/video@1"));
         let suggested = rpc(
             &s,
             "presets.suggest",

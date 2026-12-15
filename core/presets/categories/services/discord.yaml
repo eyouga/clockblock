@@ -1,0 +1,8 @@
+- preset: clockblock/discord@1
+  group: Discord
+  name: Discord
+  description: The Android and macOS apps and discord.com.
+  matchers:
+    - { kind: domain, pattern: discord.com }
+    - { kind: app_id, pattern: com.discord }
+    - { kind: app_id, pattern: com.hnc.Discord }

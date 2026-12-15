@@ -1,0 +1,21 @@
+- preset: clockblock/tiktok@1
+  group: TikTok
+  name: TikTok
+  description: The Android apps and tiktok.com.
+  matchers:
+    - { kind: domain, pattern: tiktok.com }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically.go }
+    - { kind: app_id, pattern: com.ss.android.ugc.trill }
+
+- preset: clockblock/tiktok-except-messages@1
+  group: TikTok
+  name: TikTok, except messages
+  description: Messages on tiktok.com are left out. The Android app counts as a whole.
+  matchers:
+    - { kind: domain, pattern: tiktok.com }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically }
+    - { kind: app_id, pattern: com.zhiliaoapp.musically.go }
+    - { kind: app_id, pattern: com.ss.android.ugc.trill }
+  excludes:
+    - { kind: domain, pattern: tiktok.com/messages }

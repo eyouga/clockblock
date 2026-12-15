@@ -1,0 +1,31 @@
+# Superseded versions, kept so categories that name them still read and
+# show where they were copied from. Pickers offer only the latest version
+# of each template. Never edit these.
+
+- preset: clockblock/video@1
+  group: Topics
+  name: Video
+  matchers:
+    - { kind: domain, pattern: youtube.com }
+    - { kind: domain, pattern: youtu.be }
+    - { kind: domain, pattern: twitch.tv }
+    - { kind: domain, pattern: kick.com }
+    - { kind: domain, pattern: netflix.com }
+    - { kind: domain, pattern: primevideo.com }
+    - { kind: domain, pattern: disneyplus.com }
+    - { kind: domain, pattern: max.com }
+    - { kind: domain, pattern: canalplus.com }
+    - { kind: domain, pattern: crunchyroll.com }
+    - { kind: domain, pattern: dailymotion.com }
+    - { kind: domain, pattern: vimeo.com }
+    - { kind: domain, pattern: arte.tv }
+    - { kind: domain, pattern: france.tv }
+    - { kind: app_id, pattern: com.google.android.youtube }
+    - { kind: app_id, pattern: app.revanced.android.youtube }
+    - { kind: app_id, pattern: org.schabi.newpipe }
+    - { kind: app_id, pattern: com.github.libretube }
+    - { kind: app_id, pattern: tv.twitch.android.app }
+    - { kind: app_id, pattern: com.netflix.mediaclient }
+    - { kind: app_id, pattern: com.amazon.avod.thirdpartyclient }
+    - { kind: app_id, pattern: com.disney.disneyplus }
+    - { kind: app_id, pattern: com.canal.android.canal }

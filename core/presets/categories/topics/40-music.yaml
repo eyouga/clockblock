@@ -1,0 +1,15 @@
+- preset: clockblock/music@1
+  group: Topics
+  name: Music
+  description: "Music streaming: Spotify, Deezer, YouTube Music, SoundCloud, apps and sites."
+  matchers:
+    - { kind: domain, pattern: spotify.com }
+    - { kind: domain, pattern: deezer.com }
+    - { kind: domain, pattern: music.youtube.com }
+    - { kind: domain, pattern: soundcloud.com }
+    - { kind: app_id, pattern: com.spotify.client }
+    - { kind: app_id, pattern: com.spotify.music }
+    - { kind: app_id, pattern: com.deezer.deezer-desktop }
+    - { kind: app_id, pattern: deezer.android.app }
+    - { kind: app_id, pattern: com.google.android.apps.youtube.music }
+    - { kind: app_id, pattern: com.soundcloud.android }

@@ -197,7 +197,7 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
             let desired = engine.desired_bundle_value()?;
             Reply::just(json!({ "current": engine.bundle_value(), "desired": desired }))
         }
-        "presets.list" => Reply::just(to_json(presets::all())),
+        "presets.list" => Reply::just(to_json(presets::latest())),
         "presets.suggest" => {
             // `{targets: [{app} | {domain}]}`: rule targets or matchers as
             // the user adds them; categories are ignored.

@@ -1,0 +1,9 @@
+- preset: clockblock/telegram@1
+  group: Telegram
+  name: Telegram
+  description: The macOS apps (App Store and Telegram Desktop), the Android app and web.telegram.org.
+  matchers:
+    - { kind: domain, pattern: web.telegram.org }
+    - { kind: app_id, pattern: ru.keepcoder.Telegram }
+    - { kind: app_id, pattern: com.tdesktop.Telegram }
+    - { kind: app_id, pattern: org.telegram.messenger }
