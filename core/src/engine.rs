@@ -265,8 +265,9 @@ pub const TEST_MAX: Duration = Duration::from_secs(600);
 pub const TEST_MAX_DEV: Duration = Duration::from_secs(24 * 3600);
 
 /// Whether this build offers dev mode ([ADR 0036](../../docs/adr/0036-dev-mode.md)):
-/// the `dev-mode` feature, on by default while clockblock is in alpha.
-pub const DEV_MODE_AVAILABLE: bool = cfg!(feature = "dev-mode");
+/// debug builds, and release builds with the `dev-mode` feature. Release
+/// builds without it ignore a switch left on by an earlier dev build.
+pub const DEV_MODE_AVAILABLE: bool = cfg!(any(debug_assertions, feature = "dev-mode"));
 
 struct TestBlock {
     targets: Vec<Target>,
@@ -1690,8 +1691,8 @@ impl Engine {
 }
 
 /// Dev mode ([ADR 0036](../../docs/adr/0036-dev-mode.md)): developer tools
-/// for alpha testing. Device-local, logged, and offered only by builds with
-/// the `dev-mode` feature.
+/// for alpha testing. Device-local, logged, and offered only by developer
+/// builds (`DEV_MODE_AVAILABLE`).
 impl Engine {
     pub fn dev_mode(&self) -> bool {
         self.dev

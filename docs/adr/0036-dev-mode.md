@@ -26,9 +26,12 @@ protection is the product, but it makes trying the product slow.
 - It is **visible and logged**: `status.dev_mode`, a notice on Today, and
   `dev_mode_on`, `dev_mode_off`, `usage_reset` and `change_applied` with
   `dev_mode: true` in the audit log.
-- Builds offer it only with the core's **`dev-mode` cargo feature**, a
-  default while clockblock is in alpha. `dev.get` says whether the build has
-  it (`available`); clients hide the Developer section when it does not.
+- Only **developer builds** offer it: debug builds, and release builds
+  made with the core's **`dev-mode` cargo feature**
+  (`scripts/install-macos.sh --dev`, Gradle `-Pclockblock.dev=true`).
+  Plain release builds leave it out: `dev.get` says `available: false`,
+  clients hide the Developer section, `dev.set` is refused, and a switch
+  left on by an earlier dev build is ignored.
 - API: `dev.get` → `{available, on}`; `dev.set {on}`; `pending.apply {id}` →
   `{applied}`; `usage.reset {rule?}` → `{reset: [rule ids]}`. CLI:
   `clockblockctl dev [on|off]`, `apply-now <id>`, `reset-usage [rule]`.
@@ -39,12 +42,21 @@ protection is the product, but it makes trying the product slow.
   nothing. Release builds lose the switch instead.
 - An immediate `policy.loosen` in settings: changing it is itself a
   loosening that waits, and it would not reset usage or lengthen tests.
-- Separate debug builds: the owner tests on the builds they use daily.
+- Debug builds only: the owner tests on the release builds they use
+  daily, so a release build can opt in.
+- The feature on by default (the first version of this ADR): every build
+  from source, and any build handed out, would carry a way to undo every
+  rule at once.
 
 ## Consequences
-- In a build with the feature, anyone at the device can undo every rule
-  at once. That is acceptable for alpha testers only: the feature must
-  leave the defaults before the first public release
-  ([open questions](../open-questions.md)).
+- In a developer build, anyone at the device can undo every rule at once:
+  acceptable for alpha testers, who choose it when they install. Published
+  builds are plain release builds.
+- Someone who can rebuild clockblock can add the feature, or change the
+  code; build time only keeps the escape out of builds people did not
+  choose it for.
+- `cargo test` runs in debug, so it tests dev mode itself;
+  `cargo test --release -p clockblock-core dev_mode` checks that release
+  builds refuse it.
 - With the sync server, dev mode stays device-local and must not let a
   device bypass rules owned by someone else; circles' rules will ignore it.

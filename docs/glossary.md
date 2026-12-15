@@ -13,7 +13,7 @@
 | **Core** | Shared Rust client library/daemon holding all client logic |
 | **Debt** | Overuse carried into the next window(s) as reduced budget |
 | **DesiredState** | Declarative list of (target, level) the enforcer must realise |
-| **Dev mode** | Device switch for alpha testing: changes apply at once, usage can be reset, longer test blocks ([ADR 0036](adr/0036-dev-mode.md)) |
+| **Dev mode** | Device switch for alpha testing, in developer builds only: changes apply at once, usage can be reset, longer test blocks ([ADR 0036](adr/0036-dev-mode.md)) |
 | **Device** | An enrolled client installation, owned by one user |
 | **Exception** | Rule type that can override a block/budget, ordered by priority |
 | **Friction** | Soft-block step requiring deliberate user action to continue |

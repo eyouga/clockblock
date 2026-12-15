@@ -795,6 +795,10 @@ fn stored_presets_become_copies_on_open() {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "dev-mode")),
+    ignore = "this build has no dev mode"
+)]
 fn dev_mode_applies_at_once_and_resets_usage() {
     let mut t = T::with(BUNDLE);
     let looser = BUNDLE.replace("limit: 30m", "limit: 2h");
@@ -861,4 +865,33 @@ fn dev_mode_applies_at_once_and_resets_usage() {
     assert!(log.iter().any(|(_, k, _)| k == "usage_reset"));
     let r = e.apply_bundle(&looser).unwrap();
     assert_eq!(r.pending.len(), 1);
+}
+
+/// Release builds without the `dev-mode` feature: no way to turn it on, and
+/// a switch left on by an earlier dev build does nothing. Runs with
+/// `cargo test --release -p clockblock-core dev_mode`.
+#[test]
+#[cfg_attr(
+    any(debug_assertions, feature = "dev-mode"),
+    ignore = "release builds without the dev-mode feature only"
+)]
+fn release_builds_have_no_dev_mode() {
+    let mut t = T::with(BUNDLE);
+    assert!(matches!(
+        t.engine.set_dev_mode(true),
+        Err(EngineError::Dev(_))
+    ));
+    let store = std::mem::replace(&mut t.engine.store, Store::in_memory().unwrap());
+    store.set_meta("dev_mode", "1").unwrap();
+    let mut e = open(store, &t.clock);
+    assert!(!e.dev_mode() && !e.status().dev_mode);
+    let r = e
+        .apply_bundle(BUNDLE.replace("limit: 30m", "limit: 2h").as_str())
+        .unwrap();
+    assert_eq!(r.pending.len(), 1);
+    assert!(matches!(
+        e.apply_pending_now(r.pending[0].id),
+        Err(EngineError::Dev(_))
+    ));
+    assert!(matches!(e.reset_usage(None), Err(EngineError::Dev(_))));
 }

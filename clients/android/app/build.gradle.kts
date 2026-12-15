@@ -11,6 +11,9 @@ plugins {
 val repoRoot: File = rootDir.resolve("../..").canonicalFile
 val rustAbis = (findProperty("clockblock.abis") as String? ?: "arm64-v8a").split(",")
 val rustProfile = if (findProperty("clockblock.rustDebug") == "true") "dev" else "release"
+// Dev mode in a release build, for alpha testing (ADR 0036). Debug Rust
+// builds (clockblock.rustDebug) always have it.
+val rustDevMode = findProperty("clockblock.dev") == "true"
 val jniOut = layout.projectDirectory.dir("src/main/jniLibs")
 val bindingsOut = layout.buildDirectory.dir("generated/uniffi/kotlin")
 
@@ -67,6 +70,7 @@ val cargoBuild by tasks.registering(Exec::class) {
     rustAbis.forEach { args += listOf("-t", it) }
     args += listOf("--platform", "26", "-o", jniOut.asFile.absolutePath, "build", "-p", "clockblock-mobile")
     if (rustProfile == "release") args += "--release"
+    if (rustDevMode) args += listOf("--features", "clockblock-core/dev-mode")
     commandLine(args)
 }
 
