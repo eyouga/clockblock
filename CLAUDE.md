@@ -72,8 +72,10 @@ come after Linux, macOS and Android.
 Status: since 2026-12-14 the order is **local first** (ADR 0028): M1
 standalone core + macOS helper, M2 Zen (Firefox-family) extension, M3
 Android, then the sync server. M1–M3 are built and on the owner's Mac and
-phone; the sync server (M4) is next. The owner wants Claude to write all the
-code (they need the tool to concentrate).
+phone: a working prototype since 2026-12-16. Next: a Mac UI rework from the
+owner's list, then the sync server (M4). Claude writes the code (the owner
+needs the tool to concentrate); since 2026-12-16 the owner is also learning
+the repo to code on it themself.
 
 Decisions still open for the owner: license (Q1, before the first public
 release), option defaults (Q4). Q7 (IPC) is proposed in ADR 0029.
