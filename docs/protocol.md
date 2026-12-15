@@ -122,7 +122,7 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `ipc.hello` | `{min, max, client}` → `{version, daemon}` |
 | `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed}` |
 | `state.get`, `state.subscribe` | → `DesiredState`; subscribers then get `state.changed`, `notice` and `rules.changed` notifications |
-| `status` | → budgets, rules in effect, pending changes, bypass, sources |
+| `status` | → budgets, rules in effect, pending changes, bypass, test, sources, `dev_mode` |
 | `explain` | `{target}` → level, rules behind it, every applicable rule |
 | `bundle.apply`, `bundle.preview` | `{text}` (YAML or JSON) or `{bundle}` (object) → applied / pending / withdrawn; preview is a dry run |
 | `bundle.get`, `bundle.export` | → `{current, desired}` (desired = current + waiting changes); → `{text}` (YAML) |
@@ -132,6 +132,10 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `screentime.get` | `{days}` or `{from, to}` (day numbers, default today) → totals per day and hour, apps, sites, categories |
 | `pending.list`, `pending.cancel` | `{id}` |
 | `bypass.start`, `bypass.end` | `{reason, duration?, targets?}` → bypass info |
+| `test.start`, `test.end` | `{targets, level?, duration?}` → test info; → `{ended}` ([ADR 0034](adr/0034-test-blocks.md)) |
+| `dev.get`, `dev.set` | → `{available, on}`; `{on}` turns dev mode on or off ([ADR 0036](adr/0036-dev-mode.md)) |
+| `pending.apply` | `{id}` → `{applied}`: a waiting change now (dev mode) |
+| `usage.reset` | `{rule?}` → `{reset}`: budgets' current day or week back to zero (dev mode) |
 | `audit.list` | `{limit}` → latest entries |
 
 Later: `request.create`, `notification.action`, `enroll`. Errors use JSON-RPC

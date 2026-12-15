@@ -18,6 +18,10 @@ serde_path_to_error = "0.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 [features]
+default = ["dev-mode"]
+# Dev mode: developer tools for alpha testing (ADR 0036). On while
+# clockblock is in alpha; release builds will drop it from the defaults.
+dev-mode = []
 # In-memory fakes for tests of crates built on the core.
 testing = []
 

@@ -36,6 +36,7 @@ Small items to settle while building M0–M2. None changes the design.
 | Fakes for `ActivitySource`, `Notifier`, `PushTransport` | core/src/testing.rs | Only `FakeEnforcer` exists |
 | Circle created without a preset: who gets `manage_*` | permissions.md §8 | Proposed: the creator gets all circle-level permissions |
 | `decide_data_on_removal` scope | permissions.md §2 vs auth.md | Proposed: managing circles only for managed users, self otherwise |
+| Drop dev mode from release builds | core/Cargo.toml, [ADR 0036](adr/0036-dev-mode.md) | `dev-mode` is a default feature during alpha; remove it from the defaults before the first public release |
 | Index directory lookups by (circle, grantee), and guardianship grants by subject | model/src/permissions.rs | Before the server evaluates a full directory; `is_managed` scans grants ([ADR 0027](adr/0027-derived-managed-and-own-guardianship.md)) |
 
 ## Deferred ideas
@@ -50,3 +51,4 @@ Designed for, not scheduled. Each needs an ADR before work starts.
 | `limit_count` rules | Number of opens per window |
 | Git mode for rules | Read-only rules from a git repo; deferred past v0 (export/import stays) |
 | CBOR encoding | Binary sync messages, negotiated feature |
+| Link focus with the system's Focus / Do Not Disturb | macOS Focus filters (system → clockblock; the reverse through a Shortcut); Android modes (`AutomaticZenRule`, both ways). Owner, 2026-12-15: later |
