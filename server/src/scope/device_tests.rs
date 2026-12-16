@@ -126,15 +126,27 @@ impl Server {
     }
 }
 
+/// Through `sync::call`, as the daemon and the app do.
 async fn sync_now(core: &Core) -> SyncReport {
     let core = core.clone();
-    let (report, _events) = tokio::task::spawn_blocking(move || sync::sync_once(&core))
+    let reply = tokio::task::spawn_blocking(move || {
+        sync::call(&core, "sync.now", &Value::Null).expect("a sync method")
+    });
+    let reply = tokio::time::timeout(Duration::from_secs(20), reply)
         .await
+        .expect("no deadlock")
         .unwrap()
-        .unwrap()
-        .expect("enrolled");
-    assert_eq!(report.outcome, SyncOutcome::Synced, "{report:?}");
-    report
+        .unwrap();
+    let r = &reply.result;
+    assert_eq!(r["outcome"], "synced", "{r}");
+    let changed = r["changed"].as_array().unwrap().iter();
+    SyncReport {
+        outcome: SyncOutcome::Synced,
+        message: None,
+        joined: r["joined"].as_str().map(str::to_owned),
+        changed: changed.map(|c| c.as_str().unwrap().to_owned()).collect(),
+        again: false,
+    }
 }
 
 fn bundle(core: &Core) -> Value {

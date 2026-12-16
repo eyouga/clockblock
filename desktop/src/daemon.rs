@@ -76,7 +76,9 @@ impl Shared {
     /// Syncs with the server if enrolled and due; logs what changed.
     /// Blocking: runs on its own thread. `last` is the last outcome logged.
     pub fn sync_tick(&self, last: &mut Option<String>) {
-        match self.engine().sync_due() {
+        // Unlocked again before syncing, which locks on its own.
+        let due = self.engine().sync_due();
+        match due {
             Ok(true) => {}
             Ok(false) => return,
             Err(err) => return log(format_args!("sync: {err}")),

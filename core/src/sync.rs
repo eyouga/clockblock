@@ -215,11 +215,16 @@ pub fn call(
                 events: vec![Event::rules_changed()],
             })
         }
-        "sync.now" => match lock(engine).enrolled() {
-            Ok(true) => run(false),
-            Ok(false) => Err(refused("this device is not enrolled")),
-            Err(e) => Err(e.into()),
-        },
+        "sync.now" => {
+            // Its own statement: a guard in a `match` scrutinee would stay
+            // locked through the arms, and `run` locks again.
+            let enrolled = lock(engine).enrolled();
+            match enrolled {
+                Ok(true) => run(false),
+                Ok(false) => Err(refused("this device is not enrolled")),
+                Err(e) => Err(e.into()),
+            }
+        }
         "sync.tick" => run(true),
         _ => return None,
     })
