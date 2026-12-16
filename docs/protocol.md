@@ -100,13 +100,24 @@ Every message: `{ "id": "<ulid>", "type": "...", "v": <schema version>, ... }`.
 
 ```
 POST /api/v1/devices/enroll
-  { "code": "ABCD-1234", "name": "biggie", "platform": "linux", "capabilities": {...} }
-→ { "device_id": "...", "token": "...", "sync_url": "wss://.../sync/v1" }
+  { "code": "ABCD-EFGH", "name": "biggie", "platform": "linux", "client_version": "0.1.0", "capabilities": {...} }
+→ 201 { "device_id": "...", "user_id": "...", "token": "cbd_...", "sync_url": "wss://.../sync/v1" | null }
+
+GET /api/v1/device          Authorization: Bearer <token>
+→ 200 { "device_id", "user_id", "user_name", "name", "platform" }
 ```
 
 - Codes are short-lived, single-use, issued in the web UI by the owner or
-  anyone with `manage_devices` over them. M2 uses codes only; app login with
-  PKCE comes with the mobile and desktop apps.
+  anyone with `manage_devices` over them, or by an operator on the command
+  line ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
+  Format and errors in `proto/openapi.yaml`; every failure to use a code is
+  `invalid_code`. Codes only for now; app login with PKCE comes with the
+  mobile and desktop apps.
+- `sync_url` is null when the server has no `public_url`: the device derives
+  it from the address it enrolled with (`http`→`ws`, `https`→`wss`, plus
+  `/sync/v1`).
+- `GET /api/v1/device` checks a token: `401 revoked` means the device was
+  unenrolled, `403 user_inactive` that its account is suspended.
 - **Re-enrolling or unenrolling an already enrolled device** needs local
   root/admin on the device, or a code issued by someone with `manage_devices`
   over its **current** owner. The logged-in user's `enroll` IPC intent alone is

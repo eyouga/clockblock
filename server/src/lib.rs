@@ -7,13 +7,20 @@
 //! authoritative for rules and aggregates, never a per-check oracle: clients
 //! keep enforcing without it. See `docs/server.md`.
 
+pub mod api;
+pub mod audit;
+pub mod auth;
 pub mod config;
 pub mod db;
+pub mod directory;
 pub mod ops;
 #[cfg(test)]
 mod testing;
 
+use std::sync::Arc;
+
 use axum::Router;
+use clockblock_model::time::Clock;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 
@@ -21,12 +28,29 @@ use tower_http::trace::TraceLayer;
 #[derive(Clone)]
 pub struct AppState {
     pub pool: db::Pool,
+    /// Every time the server writes or compares comes from here.
+    pub clock: Arc<dyn Clock>,
+    /// `public_url` from the configuration, without a trailing slash.
+    pub public_url: Option<String>,
+}
+
+impl AppState {
+    /// Where devices open `/sync/v1`, if the public URL is known.
+    pub fn sync_url(&self) -> Option<String> {
+        let base = self.public_url.as_deref()?;
+        let ws = match base.strip_prefix("https://") {
+            Some(rest) => format!("wss://{rest}"),
+            None => format!("ws://{}", base.strip_prefix("http://")?),
+        };
+        Some(format!("{ws}/sync/v1"))
+    }
 }
 
 /// Every HTTP route. Paths and answers follow `proto/openapi.yaml`.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(ops::router())
+        .merge(api::router())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -60,9 +84,7 @@ mod tests {
             "/../proto/openapi.yaml"
         )))
         .unwrap();
-        let state = AppState {
-            pool: testing::database().await,
-        };
+        let (state, _clock) = testing::state().await;
         let paths = spec["paths"].as_mapping().unwrap();
         assert!(!paths.is_empty());
         for (path, ops) in paths {
@@ -91,9 +113,7 @@ mod tests {
 
     #[tokio::test]
     async fn serves_over_tcp_and_stops() {
-        let state = AppState {
-            pool: testing::database().await,
-        };
+        let (state, _clock) = testing::state().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -116,9 +136,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_paths_are_not_found() {
-        let state = AppState {
-            pool: testing::database().await,
-        };
+        let (state, _clock) = testing::state().await;
         let res = router(state)
             .oneshot(Request::get("/nowhere").body(Body::empty()).unwrap())
             .await

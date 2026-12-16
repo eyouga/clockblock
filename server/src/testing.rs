@@ -12,11 +12,13 @@
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use clockblock_model::time::{FakeClock, UnixMillis};
 use tokio_postgres::NoTls;
 
+use crate::AppState;
 use crate::db::{self, Pool};
 
 struct Cluster {
@@ -144,4 +146,22 @@ pub async fn database() -> Pool {
         .await
         .expect("migrate the test database");
     pool
+}
+
+/// When tests start: 2026-06-09 10:13:20 UTC.
+pub const T0: UnixMillis = UnixMillis(1_781_000_000_000);
+
+pub fn clock() -> Arc<FakeClock> {
+    Arc::new(FakeClock::new(T0))
+}
+
+/// Server state on a migrated database, with a fake clock at [`T0`].
+pub async fn state() -> (AppState, Arc<FakeClock>) {
+    let clock = clock();
+    let state = AppState {
+        pool: database().await,
+        clock: clock.clone(),
+        public_url: None,
+    };
+    (state, clock)
 }

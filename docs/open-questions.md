@@ -11,7 +11,7 @@ Resolve each with an ADR when decided.
 | Q5 | Reuse vs rewrite of aw-server-rust | Which crates to reuse (models, query language, datastore) vs new code. | M1 |
 | Q6 | Web UI framework | aw-webui is Vue; reuse or start fresh. | M5 (minimal UI earlier) |
 | Q7 | ~~Local IPC protocol~~ | Proposed: JSON-RPC 2.0 over a Unix socket ([ADR 0029](adr/0029-local-ipc-json-rpc.md)). | — |
-| Q8 | Device token hashing | argon2id vs SHA-256 + pepper (tokens are high-entropy). | M1 |
+| Q8 | ~~Device token hashing~~ | Decided: SHA-256, no pepper, no slow hash ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)). | — |
 | Q9 | Linux enforcement mechanism | Spike on KWin scripting + process control. | M2 |
 | Q10 | ~~Android enforcement mechanism~~ | Proposed for v0: AccessibilityService, window-state events only ([ADR 0031](adr/0031-android-mechanism.md)). Domains on Android still open. | — |
 | Q11 | iOS feasibility | Entitlement approval, threshold reporting precision, token mapping UX. | Later |

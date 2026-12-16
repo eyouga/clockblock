@@ -20,11 +20,28 @@ pub struct Migration {
 
 /// Every migration, oldest first. File `NNNN_name.sql` is version `NNNN`.
 /// Never edit or remove one that was released: add a new one.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "instance",
-    sql: include_str!("../../migrations/0001_instance.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "instance",
+        sql: include_str!("../../migrations/0001_instance.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "audit",
+        sql: include_str!("../../migrations/0002_audit.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "directory",
+        sql: include_str!("../../migrations/0003_directory.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "auth",
+        sql: include_str!("../../migrations/0004_auth.sql"),
+    },
+];
 
 /// Held while migrating, so two servers (or a server and a migration job)
 /// never interleave. "clockblk" in ASCII.

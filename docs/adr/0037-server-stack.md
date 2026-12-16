@@ -29,7 +29,7 @@ pass there; the client core in the same workspace uses rusqlite.
   then `CLOCKBLOCK_*` variables, which win. Unknown keys are refused. The
   database URL is never printed.
 - **Logs**: `tracing` to stderr, filter in `CLOCKBLOCK_LOG` (default
-  `info`), colors only on a terminal.
+  `info,tokio_postgres=warn`), colors only on a terminal.
 - **Probes**: `/healthz` never touches the database; `/readyz` checks it
   answers within 2 s with this server's schema, with a generic reason.
 - **Tests**: each test binary starts a throwaway PostgreSQL from the

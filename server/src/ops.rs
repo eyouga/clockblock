@@ -96,9 +96,7 @@ mod tests {
 
     #[tokio::test]
     async fn healthy_and_ready_on_a_current_schema() {
-        let state = AppState {
-            pool: testing::database().await,
-        };
+        let (state, _clock) = testing::state().await;
         assert_eq!(
             get_path(state.clone(), "/healthz").await,
             (StatusCode::OK, "ok".to_owned())
@@ -112,6 +110,8 @@ mod tests {
     async fn not_ready_until_migrated() {
         let state = AppState {
             pool: testing::empty_database().await,
+            clock: testing::clock(),
+            public_url: None,
         };
         let (status, body) = get_path(state.clone(), "/readyz").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

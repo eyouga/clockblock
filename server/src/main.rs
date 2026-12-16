@@ -1,14 +1,21 @@
-//! `clockblock-server`: run the sync server or manage its database.
+//! `clockblock-server`: run the sync server, manage its database, and the
+//! operator's commands (accounts, enrollment codes, devices, audit log;
+//! ADR 0038).
 
 use std::error::Error;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use clockblock_model::localtime::{LocalDateTime, iso_date};
+use clockblock_model::time::{Clock, SystemClock, UnixMillis};
+use clockblock_model::{duration_text, ids::UserId};
+use clockblock_server::audit::{self, Actor};
 use clockblock_server::config::Config;
-use clockblock_server::db::{self, migrate};
-use clockblock_server::{AppState, ops};
+use clockblock_server::db::{self, Pool, migrate};
+use clockblock_server::{AppState, directory, ops};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -36,13 +43,60 @@ enum Cmd {
     Migrate,
     /// Show the database schema state; exit status 1 unless it is current.
     Schema,
+    /// Accounts.
+    #[command(subcommand)]
+    User(UserCmd),
+    /// Devices and enrollment codes.
+    #[command(subcommand)]
+    Device(DeviceCmd),
+    /// Show the latest audit log entries, newest first.
+    Audit {
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum UserCmd {
+    /// Create an account without an identity-provider login (yours, while
+    /// there is none; a link code adds the login later).
+    Add {
+        /// Display name.
+        name: String,
+    },
+    /// List accounts.
+    List,
+}
+
+#[derive(Subcommand)]
+enum DeviceCmd {
+    /// Issue a single-use code that enrolls one device for USER.
+    Code {
+        /// User id, or name if only one user has it.
+        user: String,
+        /// How long the code stays valid, 1m to 24h.
+        #[arg(long, default_value = "15m")]
+        ttl: String,
+    },
+    /// List devices.
+    List {
+        /// Only this user's (id or name).
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Unenroll a device and revoke its token.
+    Revoke {
+        /// Device id, or name if only one device has it.
+        device: String,
+    },
 }
 
 fn main() -> ExitCode {
-    // Logs on stderr (stdout is for `schema`), colored only on a terminal:
-    // journald and container logs get plain text.
-    let filter =
-        EnvFilter::try_from_env("CLOCKBLOCK_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // Logs on stderr (stdout is for command output), colored only on a
+    // terminal: journald and container logs get plain text. PostgreSQL's
+    // notices ("already exists, skipping") stay out unless asked for.
+    let filter = EnvFilter::try_from_env("CLOCKBLOCK_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("info,tokio_postgres=warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -74,6 +128,7 @@ fn main() -> ExitCode {
 
 async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
     let pool = db::pool(&config.postgres()?, config.database.max_connections)?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     match command {
         Cmd::Serve { migrate } => {
             migrate::prepare(&pool, migrate).await?;
@@ -85,7 +140,12 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
                 version = env!("CARGO_PKG_VERSION"),
                 "clockblock-server ready"
             );
-            clockblock_server::serve(listener, AppState { pool }, shutdown_signal()).await?;
+            let state = AppState {
+                pool,
+                clock,
+                public_url: config.public_url.clone(),
+            };
+            clockblock_server::serve(listener, state, shutdown_signal()).await?;
             tracing::info!("stopped");
             Ok(ExitCode::SUCCESS)
         }
@@ -118,6 +178,180 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
                 ExitCode::FAILURE
             })
         }
+        Cmd::User(cmd) => {
+            migrate::prepare(&pool, false).await?;
+            user_command(&pool, clock.now().wall, cmd).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Device(cmd) => {
+            migrate::prepare(&pool, false).await?;
+            device_command(&pool, clock.now().wall, cmd).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Audit { limit } => {
+            migrate::prepare(&pool, false).await?;
+            let entries = audit::latest(&**pool.get().await?, limit).await?;
+            let rows = entries
+                .iter()
+                .map(|e| {
+                    vec![
+                        when(e.at),
+                        actor(e.actor),
+                        e.action.clone(),
+                        match e.object_id {
+                            Some(id) => format!("{} {id}", e.object_kind),
+                            None => e.object_kind.clone(),
+                        },
+                        e.details.to_string(),
+                    ]
+                })
+                .collect();
+            table(&["AT", "ACTOR", "ACTION", "OBJECT", "DETAILS"], rows);
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+async fn user_command(pool: &Pool, now: UnixMillis, cmd: UserCmd) -> Result<(), Box<dyn Error>> {
+    let mut db = pool.get().await?;
+    match cmd {
+        UserCmd::Add { name } => {
+            let user = directory::create_user(&mut db, now, Actor::Operator, &name).await?;
+            println!("Created {} ({})", user.display_name, user.id.0);
+            println!(
+                "Enroll a device: clockblock-server device code {:?}",
+                user.display_name
+            );
+        }
+        UserCmd::List => {
+            let rows = directory::users(&**db)
+                .await?
+                .into_iter()
+                .map(|u| {
+                    vec![
+                        u.id.0.to_string(),
+                        u.display_name,
+                        u.status,
+                        if u.has_login { "yes" } else { "no" }.into(),
+                        when(u.created_at),
+                    ]
+                })
+                .collect();
+            table(&["ID", "NAME", "STATUS", "LOGIN", "CREATED"], rows);
+        }
+    }
+    Ok(())
+}
+
+async fn device_command(
+    pool: &Pool,
+    now: UnixMillis,
+    cmd: DeviceCmd,
+) -> Result<(), Box<dyn Error>> {
+    let mut db = pool.get().await?;
+    match cmd {
+        DeviceCmd::Code { user, ttl } => {
+            let ttl = duration_text::parse(&ttl).map_err(|e| format!("--ttl: {e}"))?;
+            let user = directory::find_user(&**db, &user).await?;
+            let code = directory::issue_code(&mut db, now, Actor::Operator, user.id, ttl).await?;
+            println!("Enrollment code for {}: {}", user.display_name, code.code);
+            println!(
+                "Single use, valid until {} ({}).",
+                when(code.expires_at),
+                duration_text::format(ttl)
+            );
+        }
+        DeviceCmd::List { user } => {
+            let user: Option<UserId> = match user {
+                Some(key) => Some(directory::find_user(&**db, &key).await?.id),
+                None => None,
+            };
+            let rows = directory::devices(&**db, user)
+                .await?
+                .into_iter()
+                .map(|d| {
+                    vec![
+                        d.id.0.to_string(),
+                        d.user_name,
+                        d.name,
+                        d.platform,
+                        d.status,
+                        when(d.created_at),
+                        d.last_seen_at.map_or_else(|| "never".into(), when),
+                    ]
+                })
+                .collect();
+            table(
+                &[
+                    "ID",
+                    "USER",
+                    "NAME",
+                    "PLATFORM",
+                    "STATUS",
+                    "ENROLLED",
+                    "LAST SEEN",
+                ],
+                rows,
+            );
+        }
+        DeviceCmd::Revoke { device } => {
+            let device = directory::find_device(&**db, &device).await?;
+            if directory::revoke_device(&mut db, now, Actor::Operator, device.id).await? {
+                println!(
+                    "Revoked {} ({}) of {}",
+                    device.name, device.id.0, device.user_name
+                );
+            } else {
+                println!("{} was already revoked", device.name);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `2026-12-16 11:45 UTC`.
+fn when(t: UnixMillis) -> String {
+    let t = LocalDateTime::from_unix_millis(t.0, 0);
+    format!(
+        "{} {:02}:{:02} UTC",
+        iso_date(t.day),
+        t.secs / 3600,
+        t.secs / 60 % 60
+    )
+}
+
+fn actor(a: Actor) -> String {
+    match a {
+        Actor::Operator => "operator".into(),
+        Actor::System => "system".into(),
+        Actor::User(u) => format!("user {}", u.0),
+        Actor::Device { device, .. } => format!("device {}", device.0),
+    }
+}
+
+/// Columns padded to their widest cell.
+fn table(headers: &[&str], rows: Vec<Vec<String>>) {
+    if rows.is_empty() {
+        println!("(none)");
+        return;
+    }
+    let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+    for row in &rows {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let line = |cells: Vec<String>| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect();
+        println!("{}", padded.join("  ").trim_end());
+    };
+    line(headers.iter().map(|h| (*h).to_owned()).collect());
+    for row in rows {
+        line(row);
     }
 }
 

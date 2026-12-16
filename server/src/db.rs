@@ -7,8 +7,9 @@
 
 pub mod migrate;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use clockblock_model::time::UnixMillis;
 pub use deadpool_postgres::Pool;
 use deadpool_postgres::{Manager, Runtime};
 use tokio_postgres::NoTls;
@@ -47,4 +48,20 @@ pub fn pool(config: &tokio_postgres::Config, max_size: usize) -> Result<Pool, Db
         .wait_timeout(Some(POOL_TIMEOUT))
         .create_timeout(Some(POOL_TIMEOUT))
         .build()?)
+}
+
+/// A clock reading as a `timestamptz` parameter. Times written to the
+/// database come from the injected clock, never from `now()`, so tests can
+/// move time.
+pub fn sql_time(t: UnixMillis) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(t.0).unwrap_or(0))
+}
+
+/// A `timestamptz` column back as a clock reading.
+pub fn from_sql_time(t: SystemTime) -> UnixMillis {
+    UnixMillis(
+        t.duration_since(UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0),
+    )
 }

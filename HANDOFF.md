@@ -32,10 +32,14 @@ offers premade categories.
   service hosts the loop and enforces (block screen, pause countdown,
   warn notification); the UI mirrors the Mac control center.
 
-- `server/`: the sync server, started 2026-12-16 (M4 slice 1, skeleton):
-  configuration, PostgreSQL pool, own forward-only migrations, `/healthz`,
-  `/readyz` ([ADR 0037](docs/adr/0037-server-stack.md)). `proto/openapi.yaml`
-  lists its routes; a test keeps the two in step.
+- `server/`: the sync server, started 2026-12-16. Slice 1: configuration,
+  PostgreSQL pool, own forward-only migrations, `/healthz`, `/readyz`
+  ([ADR 0037](docs/adr/0037-server-stack.md)). Slice 2: accounts and
+  enrollment codes from the command line (`user add`, `device code`),
+  `POST /api/v1/devices/enroll`, device tokens, revocation, audit log
+  ([ADR 0038](docs/adr/0038-operator-bootstrap-and-token-hashing.md)).
+  `proto/openapi.yaml` lists the routes; a test keeps the two in step.
+  The owner's Authentik (on the NAS) is unreachable for now: OIDC waits.
 
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.
@@ -55,11 +59,12 @@ PostgreSQL from the dev shell; to run the server by hand:
 ## Next
 
 1. M4 sync server, next slice ([roadmap](docs/roadmap.md#m4--sync-server)):
-   sign-in (OIDC) and devices.
+   personal sync, so the owner's Mac and phone share rules. Clients enroll
+   first (`clockblockctl enroll`, Android settings).
 2. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
 3. The owner is dogfooding on the Mac and the phone. Fix what comes up.
-   Proposed ADRs 0029–0031 and 0033–0037 become Accepted once used.
+   Proposed ADRs 0029–0031 and 0033–0038 become Accepted once used.
 
 `docs/walkthrough.md` explains the design (written before the prototype;
 the specs win where they differ).

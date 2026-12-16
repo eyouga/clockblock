@@ -13,6 +13,10 @@
 - Exception: **child profiles** created by a guardian have no IdP account;
   they exist only in the app and use device tokens. An OIDC identity can be
   linked later with a link code ([permissions.md §5](permissions.md#5-minors-and-managed-accounts)).
+- Exception: an **operator** (shell access to the server and its database)
+  can create an adult account without a login with `clockblock-server user
+  add`, e.g. their own before any identity provider works. A link code adds
+  the login later ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
 - Optional minor detection: `oidc.minor_claim` (e.g. `groups` contains
   `minors`) or `oidc.birthdate_claim` + `minor_below_age`. Off by default.
 
@@ -37,13 +41,16 @@ and guardians are all in-app: see [permissions.md](permissions.md)
 
 - One device = one enrolled client install, owned by one user.
 - Anyone with `manage_devices` over a user can enroll a device for them
-  without that user logging in (typically a guardian for a child).
-- Device tokens: opaque random, stored hashed server-side, scoped to that
-  device (it can only write its own events/counters and read its user's rules
-  and aggregates).
+  without that user logging in (typically a guardian for a child). An
+  operator can too, from the command line (`clockblock-server device code`).
+- Device tokens: `cbd_` + 256 random bits, stored as SHA-256 server-side
+  ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)), scoped to
+  that device (it can only write its own events/counters and read its user's
+  rules and aggregates). A revoked device's token answers `revoked`; a
+  suspended account's answers `user_inactive` and its devices stay enrolled.
 - Rotation: server rotates tokens periodically on sync (configurable).
-- Revocation: in UI by the owner, anyone with `manage_devices` over them, or
-  an admin. Revoked device
+- Revocation: in UI by the owner, anyone with `manage_devices` over them, an
+  admin, or an operator (`clockblock-server device revoke`). Revoked device
   is told on next contact, shows "unenrolled", and stops enforcing only if the
   policy `devices.on_revoke` (`stop` | `keep_last_state`) for that user allows it (managed users' devices keep the last state
   and show "contact your guardian").

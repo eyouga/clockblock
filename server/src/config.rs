@@ -12,6 +12,7 @@ pub const DEFAULT_MAX_CONNECTIONS: usize = 10;
 
 /// The environment variables read, in the order they are applied.
 pub const ENV_LISTEN: &str = "CLOCKBLOCK_LISTEN";
+pub const ENV_PUBLIC_URL: &str = "CLOCKBLOCK_PUBLIC_URL";
 pub const ENV_DATABASE_URL: &str = "CLOCKBLOCK_DATABASE_URL";
 pub const ENV_DATABASE_MAX_CONNECTIONS: &str = "CLOCKBLOCK_DATABASE_MAX_CONNECTIONS";
 
@@ -21,6 +22,10 @@ pub struct Config {
     /// Address and port to listen on. A reverse proxy in front terminates
     /// TLS ([protocol.md §1](../../docs/protocol.md#1-transport)).
     pub listen: SocketAddr,
+    /// The address people and devices reach the server at, through the
+    /// reverse proxy: `https://clockblock.example.org`, a path allowed.
+    /// Without it, enrolled devices use the address they enrolled with.
+    pub public_url: Option<String>,
     pub database: Database,
 }
 
@@ -38,6 +43,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen: DEFAULT_LISTEN.parse().expect("valid default address"),
+            public_url: None,
             database: Database::default(),
         }
     }
@@ -79,6 +85,8 @@ pub enum ConfigError {
     DatabaseUrl(String),
     #[error("database.max_connections must be at least 1")]
     MaxConnections,
+    #[error("public_url: {0}")]
+    PublicUrl(String),
 }
 
 impl Config {
@@ -118,6 +126,9 @@ impl Config {
                 message: format!("not an address and port: {v:?}"),
             })?;
         }
+        if let Some(v) = env(ENV_PUBLIC_URL) {
+            config.public_url = Some(v).filter(|v| !v.trim().is_empty());
+        }
         if let Some(v) = env(ENV_DATABASE_URL) {
             config.database.url = v;
         }
@@ -127,6 +138,11 @@ impl Config {
                 message: format!("not a number: {v:?}"),
             })?;
         }
+        config.public_url = config
+            .public_url
+            .as_deref()
+            .map(clean_public_url)
+            .transpose()?;
         config.postgres()?;
         if config.database.max_connections == 0 {
             return Err(ConfigError::MaxConnections);
@@ -145,6 +161,24 @@ impl Config {
             .parse()
             .map_err(|e: tokio_postgres::Error| ConfigError::DatabaseUrl(e.to_string()))
     }
+}
+
+/// `http(s)://host[:port][/path]`, without a trailing slash.
+fn clean_public_url(url: &str) -> Result<String, ConfigError> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| ConfigError::PublicUrl("must start with https:// or http://".into()))?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err(ConfigError::PublicUrl("no host".into()));
+    }
+    if rest.contains(['?', '#']) || rest.chars().any(char::is_whitespace) {
+        return Err(ConfigError::PublicUrl(
+            "no query, fragment or spaces allowed".into(),
+        ));
+    }
+    Ok(url.to_owned())
 }
 
 #[cfg(test)]
@@ -220,6 +254,41 @@ mod tests {
             Config::from_parts(None, &env),
             Err(ConfigError::MaxConnections)
         ));
+    }
+
+    #[test]
+    fn public_urls_are_checked_and_trimmed() {
+        let db = (ENV_DATABASE_URL, "host=/tmp");
+        let ok = |url: &str| {
+            Config::from_parts(None, &env_of(&[db, (ENV_PUBLIC_URL, url)]))
+                .map(|c| c.public_url)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            ok("https://cb.example.org/"),
+            Ok(Some("https://cb.example.org".into()))
+        );
+        assert_eq!(
+            ok("http://192.168.1.20:8080"),
+            Ok(Some("http://192.168.1.20:8080".into()))
+        );
+        assert_eq!(
+            ok("https://h/clockblock/"),
+            Ok(Some("https://h/clockblock".into()))
+        );
+        assert_eq!(ok(""), Ok(None));
+        for bad in [
+            "cb.example.org",
+            "ftp://h",
+            "https://",
+            "https:///x",
+            "https://h?x=1",
+        ] {
+            assert!(ok(bad).unwrap_err().starts_with("public_url"), "{bad}");
+        }
+        let file = "public_url = \"https://h/\"\n[database]\nurl = \"host=/tmp\"\n";
+        let c = Config::from_parts(Some(("c.toml", file)), &env_of(&[])).unwrap();
+        assert_eq!(c.public_url.as_deref(), Some("https://h"));
     }
 
     #[test]

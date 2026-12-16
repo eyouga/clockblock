@@ -6,13 +6,17 @@ info:
     REST API of the clockblock sync server
     ([server.md §4](../docs/server.md#4-api-surface-outline)). Written
     before the code: the server's tests call every path and method here and
-    check the answer is one of the statuses listed. `/api/v1/*` and the
-    `/sync/v1` WebSocket come with the next M4 slices.
+    check the answer is one of the statuses listed. The `/sync/v1`
+    WebSocket comes with M4 slice 3.
+
+    Errors are JSON: `{"error": <code>, "message": <for people>}`.
 servers:
   - url: /
 tags:
   - name: ops
     description: Health and readiness, for systemd, Docker and Kubernetes probes.
+  - name: devices
+    description: Enrollment and device tokens (docs/protocol.md §5, docs/auth.md §3).
 paths:
   /healthz:
     get:
@@ -50,8 +54,142 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Readiness"
+  /api/v1/devices/enroll:
+    post:
+      operationId: enrollDevice
+      tags: [devices]
+      summary: Enroll a device with a code
+      description: |
+        Uses a single-use enrollment code (`ABCD-EFGH`; case, spaces and
+        dashes don't matter, O/I/L read as 0/1/1). Creates the device for
+        the code's user and returns its token, the only time it is shown.
+        An unknown, used or expired code, or one for an account that is not
+        active, gets the same answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollRequest"
+      responses:
+        "201":
+          description: Enrolled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrolled"
+        "400":
+          description: Malformed request, bad name or unknown platform.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`invalid_code`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/device:
+    get:
+      operationId: thisDevice
+      tags: [devices]
+      summary: The calling device
+      description: Checks the token, and shows the device as the server knows it.
+      security:
+        - deviceToken: []
+      responses:
+        "200":
+          description: The device.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Device"
+        "401":
+          description: |
+            `unauthorized` (no or unknown token) or `revoked` (the device was
+            unenrolled: show it and follow `devices.on_revoke`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_inactive`: the account is suspended or disabled."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
+  securitySchemes:
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: A device token (`cbd_` and 64 hex digits) from enrollment.
   schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [bad_request, invalid_code, unauthorized, revoked, user_inactive, internal]
+        message:
+          type: string
+    EnrollRequest:
+      type: object
+      required: [code, name, platform]
+      properties:
+        code:
+          type: string
+          examples: [7KQ2-M9XD]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed; no control characters.
+        platform:
+          type: string
+          enum: [macos, linux, windows, android, ios]
+        client_version:
+          type: string
+          maxLength: 64
+        capabilities:
+          type: object
+          description: The handshake's `capabilities` (docs/protocol.md §2).
+    Enrolled:
+      type: object
+      required: [device_id, user_id, token, sync_url]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        token:
+          type: string
+          description: Keep it; the server only has its hash.
+        sync_url:
+          type: [string, "null"]
+          description: |
+            `wss://…/sync/v1` from the server's `public_url`; null without
+            one: derive it from the address used to enroll.
+    Device:
+      type: object
+      required: [device_id, user_id, user_name, name, platform]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        user_name:
+          type: string
+        name:
+          type: string
+        platform:
+          type: string
     Readiness:
       type: object
       required: [status]

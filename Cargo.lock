@@ -456,7 +456,9 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "clap",
+ "clockblock-model",
  "deadpool-postgres",
+ "getrandom",
  "serde",
  "serde_json",
  "serde_yaml_ng",

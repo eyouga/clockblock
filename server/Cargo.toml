@@ -12,8 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 axum = "0.8"
+clockblock-model = { path = "../model" }
 clap = { version = "4", features = ["derive", "env"] }
 deadpool-postgres = "0.15"
+getrandom = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"

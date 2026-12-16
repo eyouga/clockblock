@@ -43,9 +43,12 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
 1. **Skeleton** (done): `server/` crate, configuration, migrations,
    `/healthz`, `/readyz`, PostgreSQL in the dev shell and the tests,
    `proto/openapi.yaml` ([ADR 0037](adr/0037-server-stack.md)).
-2. **Sign-in and devices**: OIDC login with the admin claim, JIT users,
-   sessions; a minimal page to issue enrollment codes; enrollment gives a
-   device token; list and revoke devices.
+2. **Devices** (done): operator accounts and enrollment codes on the
+   command line, enrollment, device tokens, revocation, audit log
+   ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
+   **Sign-in** follows once an identity provider is reachable: OIDC login
+   with the admin claim, JIT users, sessions, link codes (an operator's
+   account gets its login), a minimal page to issue codes.
 3. **Personal sync**: `/sync/v1` and the handshake; the personal scope
    (rules, categories, settings) on the server, changed through change
    requests with the personal policy; enrolling a standalone device uploads

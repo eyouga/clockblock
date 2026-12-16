@@ -116,6 +116,7 @@ Spec lives in `proto/openapi.yaml`, written before code.
 /api/v1/users/{id}/effective-permissions   with sources
 /api/v1/changes/*         change requests: list pending, approve, reject, veto, cancel
 /api/v1/devices/*         list, enroll (token), rename, revoke, capabilities, health
+/api/v1/device            the calling device (token check)
 /api/v1/categories/*      CRUD, presets, matchers
 /api/v1/rules/*           CRUD (as change requests), explain, enforceability per device
 /api/v1/usage/*           history, rollups, live status
@@ -140,12 +141,13 @@ answer "why is this blocked / allowed".
   | Key | Variable | Default |
   |---|---|---|
   | `listen` | `CLOCKBLOCK_LISTEN` | `127.0.0.1:8080` |
+  | `public_url` | `CLOCKBLOCK_PUBLIC_URL` | none; `https://host[/path]` behind the proxy, gives devices their `sync_url` |
   | `database.url` | `CLOCKBLOCK_DATABASE_URL` | required; libpq URL or `key=value` pairs |
   | `database.max_connections` | `CLOCKBLOCK_DATABASE_MAX_CONNECTIONS` | 10 |
-  | (logs) | `CLOCKBLOCK_LOG` | `info` (tracing filter) |
+  | (logs) | `CLOCKBLOCK_LOG` | `info,tokio_postgres=warn` (tracing filter) |
 
-  Coming with their slices: OIDC issuer/client, admin claim, public URL,
-  retention maxima, push relay URL.
+  Coming with their slices: OIDC issuer/client, admin claim, retention
+  maxima, push relay URL.
 - Everything user-facing (rules, defaults, circles) in the DB via UI/API.
 - Optional git mode: a directory of rule bundles applied on startup/reload,
   see [rules.md](rules.md#9-ui-export-import-git-mode).
@@ -154,6 +156,11 @@ answer "why is this blocked / allowed".
 
 - Commands: `clockblock-server serve [--migrate]`, `migrate`, `schema`
   (state of the schema; exit status 1 unless current).
+- Operator commands ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)),
+  audited as `operator`: `user add <name>`, `user list`,
+  `device code <user> [--ttl 15m]`, `device list [--user <user>]`,
+  `device revoke <device>`, `audit [--limit 20]`. Users and devices are
+  named by id, or by name when only one has it.
 - Migrations: forward-only, versioned, run on startup (`serve --migrate`) or
   as a separate job (`migrate`, Helm hook). Without `--migrate`, `serve`
   refuses pending migrations. Every command refuses a database that a newer

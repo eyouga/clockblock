@@ -61,8 +61,9 @@ Every view of someone else's durations/titles/URLs/bypass reasons is
 
 ## 5. Secrets
 
-- Device tokens: random 256-bit, stored as hash (argon2id or SHA-256 with
-  server pepper — decide in ADR).
+- Device tokens: random 256-bit, stored as SHA-256 only
+  ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
+  Enrollment codes: 40-bit, single use, short-lived, stored as SHA-256.
 - OIDC refresh tokens: encrypted with a server key (env/secret, rotatable).
 - Client tokens in OS secure storage.
 
