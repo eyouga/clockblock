@@ -2,7 +2,8 @@
   description = "clockblock: self-hosted screen time tracking and blocking";
 
   # Development shell: `nix develop` (Rust with the Android targets,
-  # cargo-ndk, JDK 17, Gradle, Node for the extension tests).
+  # cargo-ndk, JDK 17, Gradle, Node for the extension tests, PostgreSQL
+  # for the server tests and `scripts/dev-postgres.sh`).
   # The Android SDK itself comes from Android Studio (ANDROID_HOME); the
   # Gradle build installs the NDK it needs into it.
   inputs = {
@@ -34,7 +35,7 @@
         in
         {
           default = pkgs.mkShell {
-            packages = [ rust pkgs.cargo-ndk pkgs.jdk17 pkgs.gradle pkgs.nodejs ];
+            packages = [ rust pkgs.cargo-ndk pkgs.jdk17 pkgs.gradle pkgs.nodejs pkgs.postgresql_17 ];
             shellHook = ''
               export ANDROID_HOME="''${ANDROID_HOME:-$HOME/Library/Android/sdk}"
               export JAVA_HOME="${pkgs.jdk17.home}"

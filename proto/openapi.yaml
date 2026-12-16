@@ -1,0 +1,66 @@
+openapi: 3.1.0
+info:
+  title: clockblock server
+  version: 0.0.1
+  description: |
+    REST API of the clockblock sync server
+    ([server.md §4](../docs/server.md#4-api-surface-outline)). Written
+    before the code: the server's tests call every path and method here and
+    check the answer is one of the statuses listed. `/api/v1/*` and the
+    `/sync/v1` WebSocket come with the next M4 slices.
+servers:
+  - url: /
+tags:
+  - name: ops
+    description: Health and readiness, for systemd, Docker and Kubernetes probes.
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      tags: [ops]
+      summary: Liveness
+      description: The process is up. Does not touch the database.
+      responses:
+        "200":
+          description: Alive.
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: ok
+  /readyz:
+    get:
+      operationId: readyz
+      tags: [ops]
+      summary: Readiness
+      description: |
+        The database answers within 2 s and its schema is the one this
+        server expects. The reason is generic on purpose; details are in
+        the server log.
+      responses:
+        "200":
+          description: Ready for traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: Not ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+components:
+  schemas:
+    Readiness:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        reason:
+          type: string
+          enum:
+            - database unreachable
+            - database schema not current

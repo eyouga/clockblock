@@ -63,3 +63,4 @@ Read in this order:
 | [0034](adr/0034-test-blocks.md) | Test blocks: try enforcement without writing a rule (proposed) |
 | [0035](adr/0035-category-includes-templates-site-sections.md) | Categories: includes, exclusions, premade templates, site sections (proposed) |
 | [0036](adr/0036-dev-mode.md) | Dev mode: developer tools for alpha testing (proposed) |
+| [0037](adr/0037-server-stack.md) | Server stack: axum, tokio-postgres, own migrations (proposed) |

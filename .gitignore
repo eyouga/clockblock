@@ -1,3 +1,4 @@
 /target
 clients/macos/build/
 clients/browser/build/
+/.dev/

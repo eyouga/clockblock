@@ -38,6 +38,26 @@ owner's devices, then the server.
 - Dogfooding on the owner's phone (first APK installed 2026-12-14).
 
 ## M4 — Sync server
+In slices, each tested and usable on its own (proposed 2026-12-16):
+
+1. **Skeleton** (done): `server/` crate, configuration, migrations,
+   `/healthz`, `/readyz`, PostgreSQL in the dev shell and the tests,
+   `proto/openapi.yaml` ([ADR 0037](adr/0037-server-stack.md)).
+2. **Sign-in and devices**: OIDC login with the admin claim, JIT users,
+   sessions; a minimal page to issue enrollment codes; enrollment gives a
+   device token; list and revoke devices.
+3. **Personal sync**: `/sync/v1` and the handshake; the personal scope
+   (rules, categories, settings) on the server, changed through change
+   requests with the personal policy; enrolling a standalone device uploads
+   it; sync in the core, the daemon and the Android app.
+4. **Combined budgets**: counters, aggregates, leases, offline allowance,
+   debt ledger.
+5. **Directory**: circles, memberships, grants, incoming caps, effective
+   permissions, child profiles, approvals, push.
+6. **Packaging**: Docker image and NixOS module (earlier if dogfooding
+   needs it).
+
+Scope:
 - `auth`: OIDC login (web), admin claim, JIT users.
 - `directory`: users, circles, memberships, grants, incoming caps, effective
   permissions, devices, enrollment codes, device tokens.

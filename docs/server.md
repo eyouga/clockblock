@@ -133,16 +133,35 @@ answer "why is this blocked / allowed".
 
 ## 5. Configuration
 
-- File (`clockblock.toml`) + env vars for deployment settings (DB URL, OIDC
-  issuer/client, admin claim, public URL, retention maxima, push relay URL).
+- File (`clockblock.toml`, given by `--config` or `CLOCKBLOCK_CONFIG`) +
+  `CLOCKBLOCK_*` env vars, which win, for deployment settings only. Unknown
+  keys are refused. Built so far ([ADR 0037](adr/0037-server-stack.md)):
+
+  | Key | Variable | Default |
+  |---|---|---|
+  | `listen` | `CLOCKBLOCK_LISTEN` | `127.0.0.1:8080` |
+  | `database.url` | `CLOCKBLOCK_DATABASE_URL` | required; libpq URL or `key=value` pairs |
+  | `database.max_connections` | `CLOCKBLOCK_DATABASE_MAX_CONNECTIONS` | 10 |
+  | (logs) | `CLOCKBLOCK_LOG` | `info` (tracing filter) |
+
+  Coming with their slices: OIDC issuer/client, admin claim, public URL,
+  retention maxima, push relay URL.
 - Everything user-facing (rules, defaults, circles) in the DB via UI/API.
 - Optional git mode: a directory of rule bundles applied on startup/reload,
   see [rules.md](rules.md#9-ui-export-import-git-mode).
 
 ## 6. Operations
 
-- Migrations: forward-only, versioned, run on startup (`--migrate`) or as a
-  separate job (Helm hook).
+- Commands: `clockblock-server serve [--migrate]`, `migrate`, `schema`
+  (state of the schema; exit status 1 unless current).
+- Migrations: forward-only, versioned, run on startup (`serve --migrate`) or
+  as a separate job (`migrate`, Helm hook). Without `--migrate`, `serve`
+  refuses pending migrations. Every command refuses a database that a newer
+  server migrated, or whose applied migrations differ from the binary's.
+- Probes: `/healthz` (process up, never touches the database), `/readyz`
+  (database answers within 2 s and has this server's schema; `503` with a
+  generic reason otherwise, details in the log).
+- Stops on SIGTERM or Ctrl-C after open requests finish.
 - Metrics: request rates, sync sessions, ingest lag, rollup lag, devices not
   reporting, push failures.
 - Horizontal scaling: not a goal for v1; single instance + Postgres. Keep

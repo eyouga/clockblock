@@ -1,6 +1,6 @@
 # Handoff
 
-## State (2026-12-16): working prototype
+## State (2026-12-16): working prototype, server started
 
 ADR 0028 switched to **local first**. Usable standalone clients exist on
 macOS (with the Zen/Firefox extension) and Android, and the owner runs them
@@ -32,6 +32,11 @@ offers premade categories.
   service hosts the loop and enforces (block screen, pause countdown,
   warn notification); the UI mirrors the Mac control center.
 
+- `server/`: the sync server, started 2026-12-16 (M4 slice 1, skeleton):
+  configuration, PostgreSQL pool, own forward-only migrations, `/healthz`,
+  `/readyz` ([ADR 0037](docs/adr/0037-server-stack.md)). `proto/openapi.yaml`
+  lists its routes; a test keeps the two in step.
+
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.
 
@@ -41,15 +46,20 @@ with Rust (plus the Android targets), cargo-ndk, JDK 17, Gradle and node:
 Android: `cd clients/android && nix develop ../.. -c ./gradlew :app:assembleRelease`;
 the NDK (27.2.12479018) is in `~/Library/Android/sdk`. Use that SDK's
 `adb`: the one from nixpkgs fights it for the server. Extension tests:
-`node --test clients/browser/logic.test.js`.
+`node --test clients/browser/logic.test.js`. Server tests start their own
+PostgreSQL from the dev shell; to run the server by hand:
+`nix develop -c scripts/dev-postgres.sh start`, then
+`cargo run -p clockblock-server -- serve --migrate` with the printed
+`CLOCKBLOCK_DATABASE_URL`.
 
 ## Next
 
-1. Mac control center UI rework: the owner is writing a list of how it
+1. M4 sync server, next slice ([roadmap](docs/roadmap.md#m4--sync-server)):
+   sign-in (OIDC) and devices.
+2. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
-2. The owner is dogfooding on the Mac and the phone. Fix what comes up.
-   Proposed ADRs 0029–0031 and 0033–0036 become Accepted once used.
-3. M4 sync server ([roadmap](docs/roadmap.md)).
+3. The owner is dogfooding on the Mac and the phone. Fix what comes up.
+   Proposed ADRs 0029–0031 and 0033–0037 become Accepted once used.
 
 `docs/walkthrough.md` explains the design (written before the prototype;
 the specs win where they differ).

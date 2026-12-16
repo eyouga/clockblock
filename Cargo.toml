@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["model", "core", "desktop", "mobile"]
+members = ["model", "core", "desktop", "mobile", "server"]
 
 [workspace.package]
 version = "0.0.1"

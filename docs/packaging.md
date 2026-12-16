@@ -2,6 +2,11 @@
 
 ## Server
 
+Not packaged yet (M4 slice 6). For development:
+`nix develop -c scripts/dev-postgres.sh start`, then
+`cargo run -p clockblock-server -- serve --migrate` with the printed
+`CLOCKBLOCK_DATABASE_URL`.
+
 | Target | Deliverable |
 |---|---|
 | Docker | `ghcr.io/<org>/clockblock-server:<version>` multi-arch (amd64, arm64), distroless |

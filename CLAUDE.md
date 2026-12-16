@@ -60,7 +60,7 @@ come after Linux, macOS and Android.
 
 | Path | What |
 |---|---|
-| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0036) |
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0037) |
 | `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
 | `docs/open-questions.md` | Open decisions + small v0 items |
 | `model/` | Pure shared logic: clock, levels, permission evaluator, precedence, rule specs (tests incl. property tests) |
@@ -68,12 +68,14 @@ come after Linux, macOS and Android.
 | `desktop/` | `clockblockd`, `clockblockctl`, `clockblock-nmh` (JSON-RPC IPC) |
 | `clients/macos/`, `clients/browser/` | Swift menu-bar helper and control center window; Zen/Firefox extension |
 | `mobile/`, `clients/android/` | UniFFI bindings of the core; Android app (Kotlin, Compose, accessibility service) |
+| `server/`, `proto/` | Sync server (axum, tokio-postgres, own migrations; ADR 0037); OpenAPI spec |
 
 Status: since 2026-12-14 the order is **local first** (ADR 0028): M1
 standalone core + macOS helper, M2 Zen (Firefox-family) extension, M3
 Android, then the sync server. M1–M3 are built and on the owner's Mac and
-phone: a working prototype since 2026-12-16. Next: a Mac UI rework from the
-owner's list, then the sync server (M4). Claude writes the code (the owner
+phone: a working prototype since 2026-12-16. M4 (sync server) started the
+same day, in slices (roadmap.md); the Mac UI rework waits for the owner's
+list. Claude writes the code (the owner
 needs the tool to concentrate); since 2026-12-16 the owner is also learning
 the repo to code on it themself.
 
