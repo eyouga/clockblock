@@ -9,7 +9,7 @@ use std::time::Duration;
 use clockblock_model::ids::LineageId;
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -44,9 +44,10 @@ CREATE TABLE IF NOT EXISTS audit (
 ";
 
 /// `(version, sql)`: run in order on databases older than `version`.
-const MIGRATIONS: &[(i64, &str)] = &[(
-    2,
-    "
+const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        2,
+        "
 ALTER TABLE pending ADD COLUMN direction TEXT NOT NULL DEFAULT 'loosen';
 CREATE TABLE history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,7 +68,27 @@ CREATE TABLE screen_time (
     ms INTEGER NOT NULL,
     PRIMARY KEY (day, hour, kind, id));
 ",
-)];
+    ),
+    (
+        3,
+        // Sync with a server (ADR 0039): edits not yet acknowledged, cancels
+        // and apply-nows to send, and the server's id of each waiting change.
+        "
+ALTER TABLE pending ADD COLUMN change_id TEXT;
+CREATE TABLE outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    item_kind TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    new_def TEXT,
+    position INTEGER);
+CREATE TABLE sync_ops (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    op TEXT NOT NULL CHECK (op IN ('cancel', 'apply_now')),
+    change_id TEXT NOT NULL);
+",
+    ),
+];
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
 
@@ -91,7 +112,23 @@ pub struct PendingRow {
     pub summary: String,
     /// `tighten`, `loosen` or `neutral`.
     pub direction: String,
+    /// Once enrolled: the change's id on the server (ADR 0039).
+    pub change_id: Option<String>,
 }
+
+/// An edit made while enrolled, not yet acknowledged by the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxRow {
+    pub id: String,
+    pub kind: ItemKind,
+    pub item_id: String,
+    /// `None` = remove the item.
+    pub new_def: Option<String>,
+    pub position: Option<i64>,
+}
+
+/// A cancel or apply-now to send: `(seq, op, change id)`.
+pub type SyncOp = (i64, String, String);
 
 /// One hourly screen time counter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +239,12 @@ impl Store {
             .optional()
     }
 
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -212,6 +255,47 @@ impl Store {
     }
 
     // ---- definitions ------------------------------------------------------------
+
+    /// The lineage of a rule id, if it has one.
+    pub fn lineage_of(&self, rule_id: &str) -> Result<Option<LineageId>> {
+        let found: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT lineage FROM lineages WHERE rule_id = ?1",
+                [rule_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.and_then(|s| s.parse().ok()).map(LineageId))
+    }
+
+    /// Gives a rule the server's lineage; its usage follows
+    /// ([ADR 0039](../../docs/adr/0039-personal-sync.md)).
+    pub fn adopt_lineage(&self, rule_id: &str, lineage: LineageId) -> Result<()> {
+        let new = lineage.0.to_string();
+        if let Some(old) = self.lineage_of(rule_id)? {
+            let old = old.0.to_string();
+            if old == new {
+                return Ok(());
+            }
+            self.conn.execute(
+                "INSERT INTO usage (lineage, window_day, ms)
+                 SELECT ?2, window_day, ms FROM usage WHERE lineage = ?1 AND true
+                 ON CONFLICT (lineage, window_day) DO UPDATE SET ms = MAX(ms, excluded.ms)",
+                params![old, new],
+            )?;
+            self.conn
+                .execute("DELETE FROM usage WHERE lineage = ?1", [&old])?;
+        }
+        // The id another rule held it under, if any, gets a fresh one later.
+        self.conn
+            .execute("DELETE FROM lineages WHERE lineage = ?1", [&new])?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO lineages (rule_id, lineage) VALUES (?1, ?2)",
+            params![rule_id, new],
+        )?;
+        Ok(())
+    }
 
     /// Stable lineage for a rule id (created on first use, never reused).
     pub fn lineage(&self, rule_id: &str) -> Result<LineageId> {
@@ -329,12 +413,14 @@ impl Store {
             new_def: r.get(5)?,
             summary: r.get(6)?,
             direction: r.get(7)?,
+            change_id: r.get(8)?,
         })
     }
 
     pub fn pending(&self) -> Result<Vec<PendingRow>> {
         let mut st = self.conn.prepare(
-            "SELECT id, created_ms, effective_ms, item_kind, item_id, new_def, summary, direction
+            "SELECT id, created_ms, effective_ms, item_kind, item_id, new_def, summary, direction,
+                    change_id
              FROM pending ORDER BY effective_ms, id",
         )?;
         st.query_map([], Self::pending_from_row)?.collect()
@@ -343,7 +429,8 @@ impl Store {
     pub fn pending_for(&self, kind: ItemKind, item_id: &str) -> Result<Option<PendingRow>> {
         self.conn
             .query_row(
-                "SELECT id, created_ms, effective_ms, item_kind, item_id, new_def, summary, direction
+                "SELECT id, created_ms, effective_ms, item_kind, item_id, new_def, summary, direction,
+                        change_id
                  FROM pending WHERE item_kind = ?1 AND item_id = ?2",
                 params![kind.as_str(), item_id],
                 Self::pending_from_row,
@@ -359,8 +446,9 @@ impl Store {
         )?;
         self.conn.execute(
             "INSERT INTO pending
-                 (created_ms, effective_ms, item_kind, item_id, new_def, summary, direction)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (created_ms, effective_ms, item_kind, item_id, new_def, summary, direction,
+                  change_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 row.created_ms,
                 row.effective_ms,
@@ -368,10 +456,97 @@ impl Store {
                 row.item_id,
                 row.new_def,
                 row.summary,
-                row.direction
+                row.direction,
+                row.change_id
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Replaces every pending change: the server's list, once enrolled.
+    pub fn replace_pending(&self, rows: &[PendingRow]) -> Result<()> {
+        self.conn.execute("DELETE FROM pending", [])?;
+        for r in rows {
+            self.put_pending(r)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the server's ids (leaving sync: the changes stay, local).
+    pub fn clear_pending_change_ids(&self) -> Result<()> {
+        self.conn
+            .execute("UPDATE pending SET change_id = NULL", [])?;
+        Ok(())
+    }
+
+    // ---- sync (ADR 0039) ----------------------------------------------------------
+
+    pub fn outbox_push(&self, row: &OutboxRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO outbox (id, item_kind, item_id, new_def, position)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                row.id,
+                row.kind.as_str(),
+                row.item_id,
+                row.new_def,
+                row.position
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Oldest first.
+    pub fn outbox(&self) -> Result<Vec<OutboxRow>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, item_kind, item_id, new_def, position FROM outbox ORDER BY seq")?;
+        st.query_map([], |r| {
+            Ok(OutboxRow {
+                id: r.get(0)?,
+                kind: parse_kind(&r.get::<_, String>(1)?),
+                item_id: r.get(2)?,
+                new_def: r.get(3)?,
+                position: r.get(4)?,
+            })
+        })?
+        .collect()
+    }
+
+    pub fn outbox_remove(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn sync_op_push(&self, op: &str, change_id: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sync_ops (op, change_id) VALUES (?1, ?2)",
+            params![op, change_id],
+        )?;
+        Ok(())
+    }
+
+    /// Oldest first.
+    pub fn sync_ops(&self) -> Result<Vec<SyncOp>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT seq, op, change_id FROM sync_ops ORDER BY seq")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    }
+
+    pub fn sync_op_remove(&self, seq: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM sync_ops WHERE seq = ?1", [seq])?;
+        Ok(())
+    }
+
+    /// Drops every edit, cancel and apply-now not yet sent.
+    pub fn clear_sync_queue(&self) -> Result<()> {
+        self.conn
+            .execute_batch("DELETE FROM outbox; DELETE FROM sync_ops;")?;
+        Ok(())
     }
 
     pub fn delete_pending(&self, id: i64) -> Result<bool> {
@@ -607,6 +782,7 @@ mod tests {
             new_def: Some(def.into()),
             summary: "raise limit".into(),
             direction: "loosen".into(),
+            change_id: None,
         };
         s.transaction(|s| {
             s.put_pending(&row(10, "a"))?;
@@ -636,9 +812,11 @@ mod tests {
         )
         .unwrap();
         let s = Store::init(conn).unwrap();
-        assert_eq!(s.meta("schema_version").unwrap().as_deref(), Some("2"));
+        assert_eq!(s.meta("schema_version").unwrap().as_deref(), Some("3"));
         assert_eq!(s.pending().unwrap()[0].direction, "loosen");
+        assert_eq!(s.pending().unwrap()[0].change_id, None);
         assert!(s.history(None, 10).unwrap().is_empty());
+        assert!(s.outbox().unwrap().is_empty() && s.sync_ops().unwrap().is_empty());
     }
 
     #[test]

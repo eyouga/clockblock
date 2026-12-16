@@ -11,7 +11,8 @@
 //! 1. a device's first sync joins it: the account's first device imports
 //!    its scope, later ones merge theirs in as changes;
 //! 2. waiting changes that are due are applied (lazily: no timer);
-//! 3. cancels, then apply-now (dev mode), then the device's edits;
+//! 3. the device's edits, one after another, then cancels (so an edit sent
+//!    in the same sync can be cancelled), then apply-now (dev mode);
 //! 4. the scope with every waiting change applied must still be a valid
 //!    bundle, or the whole sync is refused and nothing is kept.
 
@@ -110,7 +111,7 @@ pub struct SyncResponse {
     /// Set on the sync that joined the device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joined: Option<JoinedAs>,
-    /// What became of each change, cancel and apply-now sent, by id.
+    /// What became of each change, cancel and apply-now sent, in that order.
     pub results: Vec<Outcome>,
     /// The whole scope, unless the device already holds `version`.
     pub scope: Option<ScopeState>,
@@ -675,52 +676,36 @@ async fn submit(
         .iter()
         .map(|r| (r.get(0), r.get(1)))
         .collect();
-    // The last edit of an item wins within a batch.
-    let last: HashMap<(ItemKind, &str), usize> = edits
-        .iter()
-        .enumerate()
-        .map(|(i, e)| ((e.kind, e.item_id.as_str()), i))
-        .collect();
-    let mut fresh = Vec::new();
-    for (i, e) in edits.iter().enumerate() {
+    let mut current = load(db, ctx.user).await?;
+    let mut dirty = false;
+    for e in edits {
         match seen.get(&e.id) {
-            Some(owner) if *owner == ctx.user.0 => results.push(outcome_of(db, ctx, e.id).await?),
+            Some(owner) if *owner == ctx.user.0 => {
+                results.push(outcome_of(db, ctx, e.id).await?);
+                continue;
+            }
             Some(_) => {
                 return Err(SyncError::Invalid(format!(
                     "change {} is already used",
                     e.id
                 )));
             }
-            None if last[&(e.kind, e.item_id.as_str())] != i => {
-                results.push(Outcome::new(e.id, Status::Superseded));
-            }
-            None => fresh.push(e),
+            None => {}
         }
-    }
-
-    let current = load(db, ctx.user).await?;
-    let mut desired = current.clone();
-    for e in &fresh {
+        // Each edit is judged against the scope the edits before it left,
+        // as on the device that made them: a tighten followed by a loosen
+        // keeps the tighten while the loosen waits.
+        let mut desired = current.clone();
         put(&mut desired, e.kind, &e.item_id, e.def.as_ref());
-    }
-    let plan = scope::plan(
-        &current,
-        Desired {
-            settings: Some(&desired.settings),
-            categories: &desired.categories,
-            rules: &desired.rules,
-        },
-    );
-    let proposed: HashMap<(ItemKind, &str), &scope::Proposed> = plan
-        .proposed
-        .iter()
-        .map(|p| ((p.kind, p.id.as_str()), p))
-        .collect();
-    let policy = current.settings.policy.clone();
-    let mut dirty = false;
-
-    for e in fresh {
-        let Some(p) = proposed.get(&(e.kind, e.item_id.as_str())) else {
+        let plan = scope::plan(
+            &current,
+            Desired {
+                settings: Some(&desired.settings),
+                categories: &desired.categories,
+                rules: &desired.rules,
+            },
+        );
+        let Some(p) = plan.proposed.into_iter().next() else {
             if let (ItemKind::Rule, Some(pos)) = (e.kind, e.position) {
                 dirty |= db
                     .execute(
@@ -748,6 +733,7 @@ async fn submit(
             direction: p.direction,
             summary: p.described(),
         };
+        let policy = current.settings.policy.clone();
         let delay = scope::delay(p.direction, &policy, ctx.dev);
         let mut effective = UnixMillis(ctx.now.0.saturating_add(delay.as_millis() as i64));
         if let Some(t) = e.not_after {
@@ -766,6 +752,7 @@ async fn submit(
             .await?;
             end_waiting(db, ctx, e.kind, &e.item_id, "superseded").await?;
             insert_change(db, ctx, &change, true, ctx.now).await?;
+            put(&mut current, e.kind, &e.item_id, e.def.as_ref());
             results.push(Outcome::at(e.id, Status::Applied, ctx.now));
             continue;
         }
@@ -1142,6 +1129,7 @@ pub async fn sync(
 
     dirty |= apply_due(&tx, &ctx).await?;
     let mut results = Vec::new();
+    dirty |= submit(&tx, &ctx, "edit", edits, true, &mut results).await?;
     for id in req.cancel {
         let (o, changed) = cancel(&tx, &ctx, id).await?;
         dirty |= changed;
@@ -1152,7 +1140,6 @@ pub async fn sync(
         dirty |= changed;
         results.push(o);
     }
-    dirty |= submit(&tx, &ctx, "edit", edits, true, &mut results).await?;
 
     if let Some(p) = problem(&tx, ctx.user).await? {
         if was_valid {
@@ -1201,5 +1188,7 @@ pub async fn sync(
     })
 }
 
+#[cfg(test)]
+mod device_tests;
 #[cfg(test)]
 mod tests;

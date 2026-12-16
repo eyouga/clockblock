@@ -32,7 +32,11 @@ phone is offline much of the day.
   with the server's. A loosen made offline therefore waits from the moment
   the server hears of it. Concurrent edits of one item: the last to reach
   the server wins, judged against what the server has, so it can never
-  loosen early. The scope must stay valid with every waiting change
+  loosen early. The edits of one sync are judged in turn, each against the
+  scope the previous ones left (a tighten then a loosen of one rule: the
+  tighten applies, the loosen waits), then its cancels, then its
+  apply-nows. A device cancels or applies a waiting change by the id its
+  edit was sent with, or the server gave it. The scope must stay valid with every waiting change
   applied: if a sync would break that (a rule naming a removed category,
   even through a cancel), the server refuses the whole sync and says why.
 - Rules keep a **budget lineage** per id, never reused, as on devices; an
@@ -51,9 +55,25 @@ phone is offline much of the day.
   server, and right after each edit. Messages follow protocol.md's shapes,
   so the WebSocket (`/sync/v1`, push from the server) can carry them later.
   Changes carry ids chosen by the device, so a retry never applies twice.
+- **Adopting.** After each sync the device replaces its scope, waiting
+  changes and lineages with the server's, records each difference in its
+  history ("… · synced"), and moves its usage counters to the server's
+  lineages. Edits made while the request was under way are not
+  overwritten: the device skips adopting and syncs again at once.
+  Answers: `422` drops the refused edits (the next sync brings the
+  server's scope back, undoing them here, with a notice); `409` sends the
+  whole scope again; `401` (revoked) returns to standalone mode, rules
+  kept; no answer backs off from 30 s to 5 min, edits stay queued.
+- **On devices** the network call runs off the enforcement thread, with
+  the engine unlocked (daemon: a thread of its own; Android: a handler
+  thread in the app process). TLS is rustls with the `ring` provider,
+  which cross-compiles with the Android NDK alone. Plain `http://` is
+  accepted only by builds that have dev mode (a server on the home
+  network); others require `https://`.
 - **Dev mode** (ADR 0036) reaches the server only if the server allows it
   (`dev_mode = true`, off by default): then a device in dev mode has its
-  changes applied at once and can apply a waiting change now.
+  changes applied at once (a merge's too: a joining device's looser
+  versions apply at once) and can apply a waiting change now.
 - Screen time and budget usage stay on each device in this slice; combined
   budgets are slice 4.
 
@@ -78,3 +98,11 @@ phone is offline much of the day.
 - Waiting changes the joining device had restart their 24 h.
 - Combined budgets (slice 4) will key counters by the server's rule
   lineages; adopting them re-keys the device's local counters.
+- The device token is kept in the core's database (owner-only file on
+  desktop, app-private storage on Android), not yet in the OS key store
+  ([client.md §8](../client.md#8-enrollment)).
+- The phone polls every 30 s while its process lives (the accessibility
+  service keeps it alive), screen off included: acceptable for a few
+  devices until the server can push.
+- rustls deprecates its `ring` provider for lacking post-quantum key
+  exchange; switch to `aws-lc-rs` once the Android build can take it.

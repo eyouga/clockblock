@@ -76,21 +76,21 @@ pub struct Event {
 }
 
 impl Event {
-    fn state(engine: &Engine) -> Self {
+    pub(crate) fn state(engine: &Engine) -> Self {
         Event {
             method: "state.changed",
             params: to_json(engine.desired_state()),
         }
     }
 
-    fn notice(n: &Notice) -> Self {
+    pub(crate) fn notice(n: &Notice) -> Self {
         Event {
             method: "notice",
             params: to_json(n),
         }
     }
 
-    fn rules_changed() -> Self {
+    pub(crate) fn rules_changed() -> Self {
         Event {
             method: "rules.changed",
             params: json!({}),
@@ -253,6 +253,15 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
             Reply::just(to_json(&engine.screen_time(from, to)?))
         }
         "pending.list" => Reply::just(to_json(&engine.pending()?)),
+        // Enrollment and syncing reach the server: `crate::sync::call`.
+        "sync.status" => Reply::just(to_json(&engine.sync_status()?)),
+        "sync.leave" => {
+            engine.leave_sync()?;
+            Reply {
+                result: json!({ "left": true }),
+                events: vec![Event::rules_changed()],
+            }
+        }
         "pending.cancel" => {
             let id = params["id"]
                 .as_i64()

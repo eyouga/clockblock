@@ -130,8 +130,10 @@ paths:
       description: |
         Sends the device's edits, cancels and (dev mode) apply-nows, and
         returns the account's scope unless the device already holds its
-        `version`. The server judges each edit against its own scope with
-        the account's policy: a tighten applies at once, a loosen waits.
+        `version`. The server judges the edits in order, each against the
+        scope the previous ones left, with the account's policy (a tighten
+        applies at once, a loosen waits), then the cancels, then the
+        apply-nows; `results` follow that order.
         Due waiting changes apply on the next sync of any of the account's
         devices. The device's first sync must carry `join`: the account's
         first device imports its scope, later ones merge theirs in.

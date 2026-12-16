@@ -48,6 +48,7 @@ sealed interface Page {
     data object Categories : Page
     data object Changes : Page
     data object Settings : Page
+    data object Server : Page
 }
 
 /** What saving would do, from a dry run. */
@@ -92,6 +93,14 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     var devAvailable by mutableStateOf(false)
     val devOn: Boolean get() = status["dev_mode"].bool == true
     var tracking by mutableStateOf(false)
+
+    /** `sync.status` (ADR 0039). */
+    var sync by mutableStateOf<JsonElement>(JsonNull)
+    val enrolled: Boolean get() = sync["enrolled"].bool == true
+    /** Enrolling or syncing on request. */
+    var syncing by mutableStateOf(false)
+    /** What the last requested sync did. */
+    var syncReport by mutableStateOf<String?>(null)
 
     private var live: Job? = null
 
@@ -174,6 +183,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshStatus() {
         call("status")?.let { status = it }
+        call("sync.status")?.let { sync = it }
     }
 
     private suspend fun refreshBundle(force: Boolean = false) {
@@ -284,6 +294,59 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             call("usage.reset", jobj("rule" to rule))
             refreshStatus()
+        }
+    }
+
+    // MARK: server (ADR 0039)
+
+    fun enroll(url: String, code: String, name: String) {
+        viewModelScope.launch {
+            syncing = true
+            syncReport = null
+            val r = call("sync.enroll", jobj("url" to url, "code" to code, "name" to name))
+            if (r != null) {
+                // The first sync sends this phone's rules.
+                syncReport = describeSync(call("sync.now"))
+            }
+            syncing = false
+            refreshAll()
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            syncing = true
+            syncReport = call("sync.now")?.let { describeSync(it) }
+            syncing = false
+            refreshAll()
+        }
+    }
+
+    fun leaveServer() {
+        viewModelScope.launch {
+            call("sync.leave")
+            syncReport = null
+            refreshAll()
+        }
+    }
+
+    private fun describeSync(r: JsonElement?): String? {
+        if (r == null) return null
+        val message = r["message"].str ?: ""
+        return when (r["outcome"].str) {
+            null -> "A sync is already under way."
+            "synced" -> {
+                val joined = when (r["joined"].str) {
+                    "import" -> "Joined: this phone's rules are now the server's. "
+                    "merge" -> "Joined: merged with the rules already there (everything either had, the stricter version of each). "
+                    else -> ""
+                }
+                val n = r["changed"].arr.size
+                joined + if (n == 0) "Synced: nothing new." else "Synced: $n change${if (n == 1) "" else "s"} here (see Changes)."
+            }
+            "offline" -> "Cannot reach the server ($message). Changes stay queued until it answers."
+            "join_required" -> "The server asked for this phone's rules: syncing again."
+            else -> message.ifEmpty { "Sync failed." }
         }
     }
 

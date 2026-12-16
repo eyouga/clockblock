@@ -211,8 +211,12 @@ Each interface ships a fake implementation in `core/testing` for tests.
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.
 - CLI `clockblockctl status | explain <target> | apply <file> | export |
-  pending | cancel <id> | bypass | test | log | install | uninstall`
-  (`enroll` with the server).
+  pending | cancel <id> | bypass | test | log | install | uninstall |
+  enroll <url> <code> | sync [status | leave]`.
+- Enrolled ([ADR 0039](adr/0039-personal-sync.md)): a `sync` thread asks
+  the core every 2 s whether a sync is due (every 30 s, at once after an
+  edit, backing off while the server is unreachable) and runs it; the
+  engine stays unlocked during the network call.
 
 ## 6. Mobile
 
@@ -220,9 +224,10 @@ Each interface ships a fake implementation in `core/testing` for tests.
   with the same JSON methods as the desktop socket (`core::api`).
 - Android: the accessibility service hosts the loop (tick, foreground app,
   enforcement), so no foreground service is needed while it is enabled
-  ([ADR 0033](adr/0033-android-app.md)). With the sync server, it will
-  also request the battery optimisation exemption to keep the connection
-  alive.
+  ([ADR 0033](adr/0033-android-app.md)). Syncing runs on its own handler
+  thread in the app process (More → Server to join, see and leave). Once
+  the server can push, the app will also request the battery optimisation
+  exemption to keep the connection alive.
 - The Android app is a control center like the macOS window: Today, Screen
   Time, Rules, and More (Categories, Changes, Settings), with the same
   review before saving ([ADR 0032](adr/0032-control-center-and-local-history.md)).
@@ -248,4 +253,5 @@ Each interface ships a fake implementation in `core/testing` for tests.
 3. Client sends code + platform + capabilities → receives device id + device
    token.
 4. Token stored in OS secure storage (Keychain, Android Keystore, Secret
-   Service / file readable only by daemon user).
+   Service / file readable only by daemon user). v0 keeps it in the core's
+   database, which is owner-only on desktop and app-private on Android.

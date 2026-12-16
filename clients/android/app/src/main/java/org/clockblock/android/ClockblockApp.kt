@@ -9,6 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -28,6 +31,27 @@ class ClockblockApp : Application() {
             },
         )
         host.listen { e -> if (e.method == "notice") notify(this, e.params) }
+        startSync()
+    }
+
+    /**
+     * Syncs with the server when enrolled (ADR 0039): the core decides when
+     * (every 30 s, at once after an edit, less often while unreachable).
+     * Its own thread: a sync can block on the network for a while.
+     */
+    private fun startSync() {
+        val thread = HandlerThread("clockblock-sync").apply { start() }
+        val handler = Handler(thread.looper)
+        handler.post(object : Runnable {
+            override fun run() {
+                try {
+                    host.call("sync.tick")
+                } catch (e: Exception) {
+                    Log.w("clockblock", "sync failed", e)
+                }
+                handler.postDelayed(this, 2000)
+            }
+        })
     }
 
     companion object {
@@ -51,6 +75,7 @@ class ClockblockApp : Application() {
                 "change_applied" -> "A waiting change applied" to (n["summary"].str ?: "")
                 "bypass_ended" -> "Emergency bypass ended" to "Your rules apply again."
                 "test_ended" -> "Test ended" to "Only your rules apply again."
+                "sync_refused" -> "Changes undone" to (n["message"].str ?: "The server refused your last changes.")
                 else -> return
             }
             post(context, title, text, (n["rule"].str ?: n["kind"].str ?: "x").hashCode())

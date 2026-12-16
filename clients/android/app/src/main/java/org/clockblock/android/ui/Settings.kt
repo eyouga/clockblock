@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
@@ -73,8 +74,14 @@ fun MoreScreen(m: ControlCenter) {
                 Icons.Outlined.AccessibilityNew, "Tracking and blocking",
                 if (m.tracking) "On" else "Off: turn on Clockblock in Accessibility",
             ) { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            HorizontalDivider()
+            NavRow(Icons.Outlined.Cloud, "Server", syncSummary(m)) { m.open(Page.Server) }
         }
-        Secondary("Clockblock ${BuildConfig.VERSION_NAME} · everything stays on this phone.")
+        val server = m.sync["server"].str?.substringAfter("://")
+        Secondary(
+            "Clockblock ${BuildConfig.VERSION_NAME} · " +
+                if (m.enrolled && server != null) "rules sync with $server." else "everything stays on this phone.",
+        )
     }
 }
 

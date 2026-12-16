@@ -27,7 +27,13 @@ use clockblock_model::time::{Clock, MonotonicNanos, Timestamp, UnixMillis};
 
 use crate::ports::{ActiveBypass, ActivityState, DesiredState, Entry, Target, most_specific};
 use crate::presets;
-use crate::store::{BypassRow, HistoryRow, ItemKind, PendingRow, Store};
+use crate::store::{BypassRow, HistoryRow, ItemKind, OutboxRow, PendingRow, Store};
+
+mod sync;
+pub use sync::{
+    Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
+    clean_server_url,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -125,6 +131,10 @@ pub enum Notice {
     BypassEnded,
     /// A test block ran out ([`Engine::start_test`]).
     TestEnded,
+    /// The server refused edits made here; they were undone (ADR 0039).
+    SyncRefused {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -379,6 +389,7 @@ pub struct Engine {
     dev: bool,
     state: DesiredState,
     budget_levels: HashMap<LineageId, Level>,
+    sync_clock: sync::SyncClock,
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -442,6 +453,7 @@ impl Engine {
                 ..DesiredState::empty(epoch)
             },
             budget_levels: HashMap::new(),
+            sync_clock: sync::SyncClock::default(),
         };
         e.convert_presets(now.wall.0)?;
         e.reload()?;
@@ -1189,6 +1201,8 @@ impl Engine {
             .collect();
         let policy = self.settings.policy.clone();
         let dev = self.dev;
+        // Enrolled: every edit also goes to the server (ADR 0039).
+        let enrolled = self.enrolled()?;
         let mut report = ApplyReport {
             applied: Vec::new(),
             pending: Vec::new(),
@@ -1200,6 +1214,9 @@ impl Engine {
             for (kind, id) in &unchanged {
                 if let Some(p) = s.pending_for(*kind, id)? {
                     s.delete_pending(p.id)?;
+                    if let (true, Some(c)) = (enrolled, &p.change_id) {
+                        s.sync_op_push("cancel", c)?;
+                    }
                     s.audit(
                         now.wall.0,
                         "pending_withdrawn",
@@ -1217,7 +1234,23 @@ impl Engine {
                 // Dev mode: every change applies at once (ADR 0036).
                 let delay = scope::delay(p.direction, &policy, dev);
                 let summary = p.described();
+                let position = positions.get(p.id.as_str()).copied();
+                let outbox = |s: &Store| -> rusqlite::Result<Option<String>> {
+                    if !enrolled {
+                        return Ok(None);
+                    }
+                    let id = uuid::Uuid::new_v4().to_string();
+                    s.outbox_push(&OutboxRow {
+                        id: id.clone(),
+                        kind: p.kind,
+                        item_id: p.id.clone(),
+                        new_def: p.new_def.clone(),
+                        position,
+                    })?;
+                    Ok(Some(id))
+                };
                 if delay.is_zero() {
+                    outbox(s)?;
                     apply_change(
                         s,
                         now.wall.0,
@@ -1253,6 +1286,7 @@ impl Engine {
                     continue; // same request already waiting: keep its due time
                 }
                 let effective_ms = now.wall.0 + delay.as_millis() as i64;
+                let change_id = outbox(s)?;
                 s.put_pending(&PendingRow {
                     id: 0,
                     created_ms: now.wall.0,
@@ -1262,6 +1296,7 @@ impl Engine {
                     new_def: p.new_def.clone(),
                     summary: summary.clone(),
                     direction: direction_key(p.direction).into(),
+                    change_id,
                 })?;
                 s.audit(
                     now.wall.0,
@@ -1282,6 +1317,9 @@ impl Engine {
             return Ok(report);
         }
         report.pending = self.store.transaction(work)?;
+        if enrolled {
+            self.sync_soon();
+        }
         self.reload()?;
         self.recompute(now, false)?;
         Ok(report)
@@ -1378,14 +1416,21 @@ impl Engine {
         let Some(p) = found else {
             return Err(EngineError::NotFound(format!("no pending change {id}")));
         };
+        let enrolled = self.enrolled()?;
         self.store.transaction(|s| {
             s.delete_pending(id)?;
+            if let (true, Some(c)) = (enrolled, &p.change_id) {
+                s.sync_op_push("cancel", c)?;
+            }
             s.audit(
                 now,
                 "pending_cancelled",
                 &serde_json::json!({ "summary": p.summary }),
             )
         })?;
+        if enrolled {
+            self.sync_soon();
+        }
         Ok(())
     }
 
@@ -1655,6 +1700,7 @@ impl Engine {
     pub fn apply_pending_now(&mut self, id: i64) -> Result<String> {
         self.require_dev("applying a waiting change early")?;
         let now = self.clock.now();
+        let enrolled = self.enrolled()?;
         let found = self.store.pending()?.into_iter().find(|p| p.id == id);
         let Some(p) = found else {
             return Err(EngineError::NotFound(format!("no pending change {id}")));
@@ -1674,12 +1720,18 @@ impl Engine {
                 },
             )?;
             s.delete_pending(p.id)?;
+            if let (true, Some(c)) = (enrolled, &p.change_id) {
+                s.sync_op_push("apply_now", c)?;
+            }
             s.audit(
                 now.wall.0,
                 "change_applied",
                 &serde_json::json!({ "summary": p.summary, "dev_mode": true, "early": true }),
             )
         })?;
+        if enrolled {
+            self.sync_soon();
+        }
         self.reload()?;
         self.recompute(now, false)?;
         Ok(p.summary)

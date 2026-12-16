@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Syncing with a clockblock server (ADR 0039); nothing else goes out.
+         The core's own sockets: Android's cleartext policy doesn't apply,
+         and plain http:// is refused by the core outside dev builds. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- To list launchable apps (pickers, screen time names and icons). -->
     <queries>

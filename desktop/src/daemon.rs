@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clockblock_core::api;
-use clockblock_core::engine::Engine;
+use clockblock_core::engine::{Engine, SyncOutcome};
+use clockblock_core::sync;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -72,6 +73,37 @@ impl Shared {
         }
     }
 
+    /// Syncs with the server if enrolled and due; logs what changed.
+    /// Blocking: runs on its own thread. `last` is the last outcome logged.
+    pub fn sync_tick(&self, last: &mut Option<String>) {
+        match self.engine().sync_due() {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => return log(format_args!("sync: {err}")),
+        }
+        let (report, events) = match sync::sync_once(&self.engine) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(err) => return log(format_args!("sync failed: {}", err.message)),
+        };
+        self.publish(events);
+        let line = match (&report.outcome, &report.message) {
+            (SyncOutcome::Synced, _) => "synced".to_owned(),
+            (o, Some(m)) => format!("{o:?}: {m}"),
+            (o, None) => format!("{o:?}"),
+        };
+        if last.as_deref() != Some(line.as_str()) {
+            log(format_args!("sync: {line}"));
+            *last = Some(line);
+        }
+        if let Some(j) = &report.joined {
+            log(format_args!("sync: joined the server ({j})"));
+        }
+        for c in &report.changed {
+            log(format_args!("sync: {c}"));
+        }
+    }
+
     pub fn flush(&self) {
         if let Err(err) = self.engine().flush() {
             log(format_args!("flush failed: {err}"));
@@ -104,7 +136,10 @@ impl Shared {
                 Ok(serde_json::to_value(self.engine().desired_state()).expect("serializable"))
             }
             _ => {
-                let reply = api::call(&mut self.engine(), method, &params)?;
+                let reply = match sync::call(&self.engine, method, &params) {
+                    Some(r) => r?,
+                    None => api::call(&mut self.engine(), method, &params)?,
+                };
                 self.publish(reply.events);
                 Ok(reply.result)
             }
@@ -132,6 +167,12 @@ impl Shared {
     }
 }
 
+/// The request reaches the server ([`sync::METHODS`]): handle it off the
+/// runtime's only thread, which keeps enforcing meanwhile.
+fn reaches_server(line: &str) -> bool {
+    serde_json::from_str::<Request>(line).is_ok_and(|r| sync::METHODS.contains(&r.method.as_str()))
+}
+
 async fn serve(stream: UnixStream, shared: Arc<Shared>) {
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
@@ -141,6 +182,12 @@ async fn serve(stream: UnixStream, shared: Arc<Shared>) {
         let out = tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(l)) if l.trim().is_empty() => continue,
+                Ok(Some(l)) if reaches_server(&l) => {
+                    let shared = shared.clone();
+                    tokio::task::spawn_blocking(move || shared.handle_line(&l, &mut false))
+                        .await
+                        .unwrap_or(None)
+                }
                 Ok(Some(l)) => shared.handle_line(&l, &mut subscribed),
                 _ => break,
             },
@@ -198,6 +245,19 @@ pub async fn run(socket: PathBuf, shared: Arc<Shared>) -> std::io::Result<()> {
             }
         })
     };
+    // Syncing blocks on the network: a thread of its own (ADR 0039).
+    {
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name("sync".into())
+            .spawn(move || {
+                let mut last = None;
+                loop {
+                    shared.sync_tick(&mut last);
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            })?;
+    }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         tokio::select! {

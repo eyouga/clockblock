@@ -225,6 +225,27 @@ async fn a_later_device_merges_without_removing() {
 }
 
 #[tokio::test]
+async fn in_dev_mode_a_merge_applies_at_once() {
+    let mut w = world().await;
+    w.allow_dev = true;
+    imported(&w).await;
+    let phone = w.device(w.user, "pixel").await;
+    let bundle = json!({ "format": "clockblock.bundle/v1",
+        "categories": [ category("news", &[("domain", "lemonde.fr")]) ],
+        "rules": [ budget("news-daily", "news", "40m") ] });
+    let r = w
+        .ok(
+            phone,
+            json!({ "dev_mode": true, "join": { "bundle": bundle } }),
+        )
+        .await;
+    assert!(r.dev_mode);
+    assert_eq!(limit(&r, "news-daily"), "40m", "looser, yet at once");
+    assert_eq!(limit(&r, "social-daily"), "1h", "still nothing removed");
+    assert!(pending(&r).is_empty());
+}
+
+#[tokio::test]
 async fn edits_are_judged_and_due_ones_apply_lazily() {
     let w = world().await;
     let (mac, _) = imported(&w).await;
@@ -255,6 +276,39 @@ async fn edits_are_judged_and_due_ones_apply_lazily() {
     assert_eq!(later.version, 4);
     assert_eq!(limit(&later, "social-daily"), "2h");
     assert!(pending(&later).is_empty());
+}
+
+#[tokio::test]
+async fn edits_of_one_sync_are_judged_in_turn() {
+    let w = world().await;
+    let (mac, _) = imported(&w).await;
+    let (c1, c2, c3) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let r = w
+        .ok(
+            mac,
+            json!({ "changes": [
+            change(c1, budget("social-daily", "social", "30m")),
+            change(c2, budget("social-daily", "social", "2h")),
+            change(c3, budget("news-daily", "news", "1h")),
+        ], "cancel": [c3] }),
+        )
+        .await;
+    let due = UnixMillis(T0.0 + 24 * HOUR);
+    assert_eq!(
+        r.results,
+        [
+            Outcome::at(c1, Status::Applied, T0),
+            Outcome::at(c2, Status::Pending, due),
+            Outcome::at(c3, Status::Pending, due),
+            Outcome::at(c3, Status::Cancelled, T0),
+        ]
+    );
+    // The tighten holds while the loosen waits, as on a device alone.
+    assert_eq!(limit(&r, "social-daily"), "30m");
+    assert_eq!(
+        pending(&r),
+        [("change rule social-daily (loosen)".to_owned(), 24 * HOUR)]
+    );
 }
 
 #[tokio::test]

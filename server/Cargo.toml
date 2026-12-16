@@ -29,6 +29,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid.workspace = true
 
 [dev-dependencies]
+# End-to-end tests: real device cores syncing through this server.
+clockblock-core = { path = "../core" }
 serde_yaml_ng = "0.10"
 tower = { version = "0.5", features = ["util"] }
 

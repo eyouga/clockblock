@@ -16,6 +16,12 @@ serde_json.workspace = true
 serde_yaml_ng = "0.10"
 serde_path_to_error = "0.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
+uuid.workspace = true
+# Blocking HTTP for enrollment and sync (ADR 0039): no async runtime on
+# Android, and the daemon calls it from its own thread. TLS through rustls
+# with ring, which cross-compiles to Android with the NDK alone.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [features]
 default = []

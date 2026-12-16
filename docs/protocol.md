@@ -146,7 +146,12 @@ POST /api/v1/sync           Authorization: Bearer <token>
   sends it as a change with an id it chose. The server judges it again
   against its own scope; then the device **adopts the returned scope** and
   its waiting changes, and drops the edits it got a result for. A retried
-  sync is answered as the first.
+  sync is answered as the first. The server judges a sync's `changes` in
+  order, each against the scope the previous ones left, then `cancel`,
+  then `apply_now` (by change id: the one the edit was sent with, or the
+  `id` of a waiting change in `scope.pending`); `results` follow that order.
+  If the device edited while the request was under way, it does not adopt
+  the answer and syncs again at once.
 - **Joining**: the first sync carries the device's whole scope. The
   account's first device imports it as it is (waiting changes keep their
   due times, within the policy). A later device merges: each of its items
@@ -154,7 +159,9 @@ POST /api/v1/sync           Authorization: Bearer <token>
   union of their matchers.
 - `409 join_required`: send `join`. `422 refused`: with every waiting
   change applied the rules would be invalid; nothing was kept, the device
-  drops its edits, shows the message and syncs again.
+  drops its edits, shows the message and syncs again. `401`: the device was
+  revoked; it goes back to standalone mode, keeping its rules. No answer:
+  retry after 30 s, doubling up to 5 min.
 
 ## 6. Local IPC (desktop)
 
@@ -181,8 +188,13 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `pending.apply` | `{id}` → `{applied}`: a waiting change now (dev mode) |
 | `usage.reset` | `{rule?}` → `{reset}`: budgets' current day or week back to zero (dev mode) |
 | `audit.list` | `{limit}` → latest entries |
+| `sync.enroll` | `{url, code, name}` → `{server, device_id, user_name}`: joins a server ([ADR 0039](adr/0039-personal-sync.md)); the next sync sends this device's rules |
+| `sync.now` | → `{outcome, message?, joined?, changed, again}` (`outcome`: `synced`, `offline`, `refused`, `join_required`, `revoked`, `inactive`, `failed`), or `null` while another sync runs |
+| `sync.status`, `sync.leave` | → `{enrolled, server, user_name, device_name, joined, version, last_sync_ms, last_error, queued, http_allowed}`; → `{left}`: back to standalone, rules kept |
 
-Later: `request.create`, `notification.action`, `enroll`. Errors use JSON-RPC
+`sync.enroll` and `sync.now` wait for the server (up to a minute); the
+daemon serves them off its main thread and syncs on its own every 30 s.
+Later: `request.create`, `notification.action`. Errors use JSON-RPC
 codes plus `1` refused (bad bundle, short reason), `2` not found, `3`
 unsupported version. The browser reaches the socket through the
 native-messaging host `clockblock-nmh`, which relays without deciding.

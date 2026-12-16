@@ -92,6 +92,25 @@ enum Cmd {
     /// Dev mode: put budgets' time back to zero for their current day or
     /// week (all budgets, or one). Screen time is kept.
     ResetUsage { rule: Option<String> },
+    /// Join a clockblock server with an enrollment code from its operator
+    /// (`clockblock-server user enroll-code <user>`). This device's rules
+    /// go to the server and sync with your other devices.
+    Enroll {
+        /// The server's address (`https://cb.example.org`; plain
+        /// `http://192.168.1.20:8080` in developer builds).
+        url: String,
+        /// The enrollment code (`ABCD-EFGH-JKLM`).
+        code: String,
+        /// This device's name (default: the computer's name).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Sync with the server now. `sync status` to see how it went,
+    /// `sync leave` to stop syncing (the rules stay).
+    Sync {
+        #[command(subcommand)]
+        action: Option<SyncAction>,
+    },
     /// Recent audit log entries.
     Log {
         #[arg(short, default_value_t = 20)]
@@ -109,6 +128,18 @@ enum Cmd {
     },
     /// macOS: stop and remove what `install` set up (keeps your data).
     Uninstall,
+}
+
+#[derive(Subcommand)]
+enum SyncAction {
+    /// The server, the last sync, what waits to be sent.
+    Status,
+    /// Stop syncing: back to local rules only. They stay as they are.
+    Leave {
+        /// Don't ask.
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 const EXAMPLE: &str = include_str!("../../examples/personal.yaml");
@@ -147,6 +178,44 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
             paths::socket().display()
         )
     })?;
+    if matches!(cmd, Cmd::Enroll { .. } | Cmd::Sync { action: None }) {
+        // Up to a few server round trips.
+        c.set_timeout(std::time::Duration::from_secs(90))?;
+    }
+    if let Cmd::Sync {
+        action: Some(SyncAction::Leave { yes: false }),
+    } = &cmd
+    {
+        let s = c.call("sync.status", json!({}))?;
+        if s["enrolled"] != true {
+            println!("This device is not enrolled.");
+            return Ok(());
+        }
+        let server = s["server"].as_str().unwrap_or("the server");
+        let answer = prompt(&format!(
+            "Stop syncing with {server}? The rules stay here; joining again needs a new code. [y/N] "
+        ))?;
+        if !answer.eq_ignore_ascii_case("y") {
+            return Ok(());
+        }
+    }
+    if let Cmd::Enroll { url, code, name } = &cmd {
+        let name = name.clone().unwrap_or_else(computer_name);
+        let v = c.call(
+            "sync.enroll",
+            json!({ "url": url, "code": code, "name": name }),
+        )?;
+        let who = v["user_name"].as_str().filter(|n| !n.is_empty());
+        println!(
+            "Enrolled \"{name}\" on {}{}.",
+            v["server"].as_str().unwrap_or(url),
+            who.map(|w| format!(" as {w}")).unwrap_or_default()
+        );
+        // The first sync sends this device's rules.
+        let r = c.call("sync.now", json!({}))?;
+        print_sync(&r);
+        return Ok(());
+    }
     let (method, params) = match &cmd {
         Cmd::Status => ("status", json!({})),
         Cmd::Explain { target, app } => {
@@ -234,7 +303,16 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::Dev { state: Some(s) } => ("dev.set", json!({ "on": s == "on" })),
         Cmd::ApplyNow { id } => ("pending.apply", json!({ "id": id })),
         Cmd::ResetUsage { rule } => ("usage.reset", json!({ "rule": rule })),
-        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall => unreachable!("handled before"),
+        Cmd::Sync { action: None } => ("sync.now", json!({})),
+        Cmd::Sync {
+            action: Some(SyncAction::Status),
+        } => ("sync.status", json!({})),
+        Cmd::Sync {
+            action: Some(SyncAction::Leave { .. }),
+        } => ("sync.leave", json!({})),
+        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall | Cmd::Enroll { .. } => {
+            unreachable!("handled before")
+        }
     };
     let v = c.call(method, params)?;
     if raw {
@@ -319,9 +397,117 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
                 );
             }
         }
-        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall => {}
+        Cmd::Sync { action: None } => print_sync(&v),
+        Cmd::Sync {
+            action: Some(SyncAction::Status),
+        } => print_sync_status(&v),
+        Cmd::Sync {
+            action: Some(SyncAction::Leave { .. }),
+        } => println!("Left the server. The rules stay on this device, local only."),
+        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall | Cmd::Enroll { .. } => {}
     }
     Ok(())
+}
+
+/// The name people know this computer by.
+fn computer_name() -> String {
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    (if cfg!(target_os = "macos") {
+        run("scutil", &["--get", "ComputerName"])
+    } else {
+        None
+    })
+    .or_else(|| run("hostname", &["-s"]))
+    .unwrap_or_else(|| "computer".into())
+}
+
+fn print_sync(v: &Value) {
+    if v.is_null() {
+        println!("A sync is already under way: clockblockctl sync status");
+        return;
+    }
+    let message = v["message"].as_str().unwrap_or("");
+    match v["outcome"].as_str().unwrap_or("") {
+        "synced" => {
+            match v["joined"].as_str() {
+                Some("import") => {
+                    println!("Joined: this device's rules are now the server's (the first device).")
+                }
+                Some("merge") => println!(
+                    "Joined: merged with the server's rules (everything either had; the stricter version of each)."
+                ),
+                _ => {}
+            }
+            let changed: Vec<&str> = v["changed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if changed.is_empty() {
+                println!("Synced: nothing new.");
+            } else {
+                println!("Synced. Changed here:");
+                for c in changed {
+                    println!("  {c}");
+                }
+            }
+        }
+        "offline" => println!(
+            "Cannot reach the server ({message}). Changes stay queued and go out when it answers."
+        ),
+        "refused" => println!("{message}"),
+        "join_required" => println!("The server asked for this device's rules: syncing again."),
+        "revoked" => println!("{message}"),
+        "inactive" => println!("The server refused: {message}"),
+        _ => println!("Sync failed: {message}"),
+    }
+}
+
+fn print_sync_status(v: &Value) {
+    if v["enrolled"] != true {
+        println!(
+            "Not enrolled: rules stay on this device. Join a server: clockblockctl enroll <url> <code>"
+        );
+        return;
+    }
+    let s = |k: &str| v[k].as_str().unwrap_or("?");
+    println!("Server:   {}", s("server"));
+    println!("Account:  {}", s("user_name"));
+    println!("Device:   {} ({})", s("device_name"), s("device_id"));
+    let when = v["last_sync_ms"].as_i64().map_or("never".to_owned(), |ms| {
+        let secs = (chrono::Utc::now().timestamp_millis() - ms).max(0) as u64 / 1000;
+        format!("{} ago", dur(secs.max(1)))
+    });
+    println!(
+        "Synced:   {when}{}",
+        if v["joined"] == true {
+            v["version"]
+                .as_i64()
+                .map(|n| format!(" (version {n})"))
+                .unwrap_or_default()
+        } else {
+            " (not joined yet)".into()
+        }
+    );
+    if let Some(n) = v["queued"].as_u64().filter(|n| *n > 0) {
+        println!(
+            "Queued:   {n} change{} to send",
+            if n == 1 { "" } else { "s" }
+        );
+    }
+    if let Some(e) = v["last_error"].as_str() {
+        println!("Problem:  {e}");
+    }
 }
 
 fn prompt(q: &str) -> Res<String> {
