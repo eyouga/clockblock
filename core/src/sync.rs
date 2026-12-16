@@ -116,8 +116,9 @@ pub fn enroll(
         "platform": std::env::consts::OS,
         "client_version": env!("CARGO_PKG_VERSION"),
     });
-    let (status, text) =
-        request(&format!("{url}/api/v1/devices/enroll"), None, Some(&body)).map_err(refused)?;
+    // Name the address: a typo is the likeliest reason it fails.
+    let (status, text) = request(&format!("{url}/api/v1/devices/enroll"), None, Some(&body))
+        .map_err(|e| refused(format!("{url}: {e}")))?;
     if status != 201 {
         return Err(refused(server_message(status, &text)));
     }
