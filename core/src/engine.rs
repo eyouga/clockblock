@@ -11,9 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings, settings_change};
+use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
 use clockblock_model::category::{self, Categories, Category, CategoryId};
-use clockblock_model::change::{CategoryUse, Direction, category_change, rule_change};
+use clockblock_model::change::Direction;
 use clockblock_model::duration_text;
 use clockblock_model::ids::LineageId;
 use clockblock_model::level::Level;
@@ -21,6 +21,7 @@ use clockblock_model::localtime::{LocalDateTime, Window, iso_date};
 use clockblock_model::rules::{
     EvalContext, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, Ruleset,
 };
+use clockblock_model::scope::{self, Desired, Plan, Scope};
 use clockblock_model::target::{normalize_site, site_specificity, split_site};
 use clockblock_model::time::{Clock, MonotonicNanos, Timestamp, UnixMillis};
 
@@ -1163,96 +1164,22 @@ impl Engine {
                 presets::to_copy(c).map_err(EngineError::Bundle)?,
             );
         }
-        let cur_rules: BTreeMap<String, RuleDef> = self
-            .ruleset
-            .rules
-            .iter()
-            .map(|r| (r.def.id.clone(), r.def.clone()))
-            .collect();
-        let new_rules: BTreeMap<String, RuleDef> = bundle
-            .rules
-            .iter()
-            .map(|r| (r.id.clone(), r.clone()))
-            .collect();
-        let all_defs: Vec<&RuleDef> = cur_rules.values().chain(new_rules.values()).collect();
-
-        struct Proposed {
-            kind: ItemKind,
-            id: String,
-            new_def: Option<String>,
-            direction: Direction,
-            summary: String,
-        }
-        let mut proposed = Vec::new();
-        let mut unchanged = Vec::new();
-
-        if let Some(s) = &bundle.settings {
-            if *s == self.settings {
-                unchanged.push((ItemKind::Settings, "settings".to_owned()));
-            } else {
-                proposed.push(Proposed {
-                    kind: ItemKind::Settings,
-                    id: "settings".into(),
-                    new_def: Some(json(s)),
-                    direction: settings_change(&self.settings, s),
-                    summary: "change settings".into(),
-                });
-            }
-        }
-
-        let old_cats = &self.ruleset.categories;
-        let cat_ids: BTreeSet<&CategoryId> =
-            self.categories_raw.keys().chain(new_cats.keys()).collect();
-        for id in cat_ids {
-            let (old, new) = (self.categories_raw.get(id), new_cats.get(id));
-            if old == new {
-                unchanged.push((ItemKind::Category, id.0.clone()));
-                continue;
-            }
-            // A change reaches every category that includes this one.
-            let used = std::iter::once(id.clone())
-                .chain(category::ancestors(old_cats, id))
-                .chain(category::ancestors(&new_cats, id))
-                .fold(CategoryUse::default(), |u, c| {
-                    u.or(CategoryUse::of(&c, all_defs.iter().copied()))
-                });
-            let direction = category_change(old_cats.get(id), new, used);
-            let summary = match (old, new) {
-                (None, _) => format!("add category {}", id.0),
-                (_, None) => format!("remove category {}", id.0),
-                _ => format!("change category {}", id.0),
-            };
-            proposed.push(Proposed {
-                kind: ItemKind::Category,
-                id: id.0.clone(),
-                new_def: new.map(json),
-                direction,
-                summary,
-            });
-        }
-
-        let rule_ids: BTreeSet<&String> = cur_rules.keys().chain(new_rules.keys()).collect();
-        for id in rule_ids {
-            let (old, new) = (cur_rules.get(id), new_rules.get(id));
-            if old == new {
-                unchanged.push((ItemKind::Rule, id.clone()));
-                continue;
-            }
-            let summary = match (old, new) {
-                (None, Some(n)) => format!("add {} rule {id}", kind_name(n.spec.kind())),
-                (Some(_), None) => format!("remove rule {id}"),
-                (Some(o), Some(n)) if o.enabled && !n.enabled => format!("disable rule {id}"),
-                (Some(o), Some(n)) if !o.enabled && n.enabled => format!("enable rule {id}"),
-                _ => format!("change rule {id}"),
-            };
-            proposed.push(Proposed {
-                kind: ItemKind::Rule,
-                id: id.clone(),
-                new_def: new.map(json),
-                direction: rule_change(old, new),
-                summary,
-            });
-        }
+        let current = Scope {
+            settings: self.settings.clone(),
+            categories: self.ruleset.categories.clone(),
+            rules: self.ruleset.rules.iter().map(|r| r.def.clone()).collect(),
+        };
+        let Plan {
+            proposed,
+            unchanged,
+        } = scope::plan(
+            &current,
+            Desired {
+                settings: bundle.settings.as_ref(),
+                categories: &new_cats,
+                rules: &bundle.rules,
+            },
+        );
 
         let positions: HashMap<&str, i64> = bundle
             .rules
@@ -1294,7 +1221,7 @@ impl Engine {
                     Direction::Tighten => policy.tighten.delay(),
                     Direction::Loosen => policy.loosen.delay(),
                 };
-                let summary = format!("{} ({})", p.summary, direction_name(p.direction));
+                let summary = p.described();
                 if delay.is_zero() {
                     apply_change(
                         s,
@@ -1872,23 +1799,6 @@ fn parse_direction(s: &str) -> Direction {
         "neutral" => Direction::Neutral,
         "tighten" => Direction::Tighten,
         _ => Direction::Loosen,
-    }
-}
-
-fn kind_name(k: RuleKind) -> &'static str {
-    match k {
-        RuleKind::Budget => "budget",
-        RuleKind::Schedule => "schedule",
-        RuleKind::Focus => "focus",
-        RuleKind::Exception => "exception",
-    }
-}
-
-fn direction_name(d: Direction) -> &'static str {
-    match d {
-        Direction::Neutral => "no effect",
-        Direction::Tighten => "tighten",
-        Direction::Loosen => "loosen",
     }
 }
 

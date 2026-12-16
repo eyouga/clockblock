@@ -14,6 +14,7 @@ pub mod localtime;
 pub mod permissions;
 pub mod precedence;
 pub mod rules;
+pub mod scope;
 pub mod serde_ms;
 pub mod target;
 pub mod time;

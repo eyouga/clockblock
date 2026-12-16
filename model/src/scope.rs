@@ -1,0 +1,320 @@
+//! A scope's items, and how a desired state differs from it, item by item
+//! ([rules.md §6](../../docs/rules.md#6-change-requests),
+//! [ADR 0039](../../docs/adr/0039-personal-sync.md)).
+//!
+//! The core (standalone, and edits on an enrolled device) and the server
+//! (the authority once a device is enrolled) both judge changes here, so
+//! they always agree on what tightens and what loosens.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::bundle::{Settings, settings_change};
+use crate::category::{self, Categories, CategoryId};
+use crate::change::{CategoryUse, Direction, category_change, rule_change};
+use crate::rules::{RuleDef, RuleKind};
+
+/// What a scope is made of. `settings` is a single item, id `settings`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    Settings,
+    Category,
+    Rule,
+}
+
+impl ItemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemKind::Settings => "settings",
+            ItemKind::Category => "category",
+            ItemKind::Rule => "rule",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "settings" => Some(ItemKind::Settings),
+            "category" => Some(ItemKind::Category),
+            "rule" => Some(ItemKind::Rule),
+            _ => None,
+        }
+    }
+}
+
+/// The id of the settings item.
+pub const SETTINGS_ID: &str = "settings";
+
+/// The applied state of a scope. Categories are copies: presets already
+/// expanded ([ADR 0035](../../docs/adr/0035-category-includes-templates-site-sections.md)).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub settings: Settings,
+    pub categories: Categories,
+    /// In their order.
+    pub rules: Vec<RuleDef>,
+}
+
+/// One item that differs between the scope and the desired state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposed {
+    pub kind: ItemKind,
+    pub id: String,
+    /// The new definition as JSON; `None` removes the item.
+    pub new_def: Option<String>,
+    pub direction: Direction,
+    /// `add budget rule social`, `change settings`…
+    pub summary: String,
+}
+
+impl Proposed {
+    /// The summary with its direction: `remove rule social (loosen)`.
+    pub fn described(&self) -> String {
+        format!("{} ({})", self.summary, direction_name(self.direction))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub proposed: Vec<Proposed>,
+    /// Items the desired state names with their current definition.
+    pub unchanged: Vec<(ItemKind, String)>,
+}
+
+/// The desired state of a scope: like a bundle, settings absent meaning
+/// unchanged. Categories must be copies.
+#[derive(Debug, Clone, Copy)]
+pub struct Desired<'a> {
+    pub settings: Option<&'a Settings>,
+    pub categories: &'a Categories,
+    pub rules: &'a [RuleDef],
+}
+
+fn json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).expect("definitions always serialize")
+}
+
+/// Every difference between `current` and `desired`, each judged
+/// ([rules.md §6.2](../../docs/rules.md#62-direction)). Items `desired`
+/// leaves out are removed: it is a full state.
+pub fn plan(current: &Scope, desired: Desired<'_>) -> Plan {
+    let mut plan = Plan::default();
+
+    if let Some(s) = desired.settings {
+        if *s == current.settings {
+            plan.unchanged
+                .push((ItemKind::Settings, SETTINGS_ID.to_owned()));
+        } else {
+            plan.proposed.push(Proposed {
+                kind: ItemKind::Settings,
+                id: SETTINGS_ID.into(),
+                new_def: Some(json(s)),
+                direction: settings_change(&current.settings, s),
+                summary: "change settings".into(),
+            });
+        }
+    }
+
+    let cur_rules: BTreeMap<&str, &RuleDef> =
+        current.rules.iter().map(|r| (r.id.as_str(), r)).collect();
+    let new_rules: BTreeMap<&str, &RuleDef> =
+        desired.rules.iter().map(|r| (r.id.as_str(), r)).collect();
+    let all_defs: Vec<&RuleDef> = cur_rules
+        .values()
+        .chain(new_rules.values())
+        .copied()
+        .collect();
+
+    let (old_cats, new_cats) = (&current.categories, desired.categories);
+    let cat_ids: BTreeSet<&CategoryId> = old_cats.keys().chain(new_cats.keys()).collect();
+    for id in cat_ids {
+        let (old, new) = (old_cats.get(id), new_cats.get(id));
+        if old == new {
+            plan.unchanged.push((ItemKind::Category, id.0.clone()));
+            continue;
+        }
+        // A change reaches every category that includes this one.
+        let used = std::iter::once(id.clone())
+            .chain(category::ancestors(old_cats, id))
+            .chain(category::ancestors(new_cats, id))
+            .fold(CategoryUse::default(), |u, c| {
+                u.or(CategoryUse::of(&c, all_defs.iter().copied()))
+            });
+        let summary = match (old, new) {
+            (None, _) => format!("add category {}", id.0),
+            (_, None) => format!("remove category {}", id.0),
+            _ => format!("change category {}", id.0),
+        };
+        plan.proposed.push(Proposed {
+            kind: ItemKind::Category,
+            id: id.0.clone(),
+            new_def: new.map(json),
+            direction: category_change(old, new, used),
+            summary,
+        });
+    }
+
+    let rule_ids: BTreeSet<&str> = cur_rules.keys().chain(new_rules.keys()).copied().collect();
+    for id in rule_ids {
+        let (old, new) = (cur_rules.get(id).copied(), new_rules.get(id).copied());
+        if old == new {
+            plan.unchanged.push((ItemKind::Rule, id.to_owned()));
+            continue;
+        }
+        let summary = match (old, new) {
+            (None, Some(n)) => format!("add {} rule {id}", kind_name(n.spec.kind())),
+            (Some(_), None) => format!("remove rule {id}"),
+            (Some(o), Some(n)) if o.enabled && !n.enabled => format!("disable rule {id}"),
+            (Some(o), Some(n)) if !o.enabled && n.enabled => format!("enable rule {id}"),
+            _ => format!("change rule {id}"),
+        };
+        plan.proposed.push(Proposed {
+            kind: ItemKind::Rule,
+            id: id.to_owned(),
+            new_def: new.map(json),
+            direction: rule_change(old, new),
+            summary,
+        });
+    }
+    plan
+}
+
+pub fn kind_name(k: RuleKind) -> &'static str {
+    match k {
+        RuleKind::Budget => "budget",
+        RuleKind::Schedule => "schedule",
+        RuleKind::Focus => "focus",
+        RuleKind::Exception => "exception",
+    }
+}
+
+pub fn direction_name(d: Direction) -> &'static str {
+    match d {
+        Direction::Neutral => "no effect",
+        Direction::Tighten => "tighten",
+        Direction::Loosen => "loosen",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::Bundle;
+
+    fn bundle(json: &str) -> Bundle {
+        let b: Bundle = serde_json::from_str(json).unwrap();
+        b.validate().unwrap();
+        b
+    }
+
+    fn scope_of(b: &Bundle) -> Scope {
+        Scope {
+            settings: b.settings.clone().unwrap_or_default(),
+            categories: b
+                .categories
+                .iter()
+                .map(|c| (c.id.clone(), c.clone()))
+                .collect(),
+            rules: b.rules.clone(),
+        }
+    }
+
+    fn desired(b: &Bundle) -> (Option<&Settings>, Categories, &[RuleDef]) {
+        let cats = b
+            .categories
+            .iter()
+            .map(|c| (c.id.clone(), c.clone()))
+            .collect();
+        (b.settings.as_ref(), cats, &b.rules)
+    }
+
+    const BASE: &str = r#"{ "format": "clockblock.bundle/v1",
+      "categories": [ { "id": "social", "name": "Social",
+                        "matchers": [ { "kind": "domain", "pattern": "bsky.app" } ] } ],
+      "rules": [ { "id": "social-daily", "type": "budget",
+                   "spec": { "targets": [ { "category": "social" } ], "limit": "1h" } } ] }"#;
+
+    fn run(current: &str, wanted: &str) -> Plan {
+        let (cur, want) = (bundle(current), bundle(wanted));
+        let (s, cats, rules) = desired(&want);
+        plan(
+            &scope_of(&cur),
+            Desired {
+                settings: s,
+                categories: &cats,
+                rules,
+            },
+        )
+    }
+
+    fn directions(p: &Plan) -> Vec<(String, Direction)> {
+        p.proposed
+            .iter()
+            .map(|c| (c.described(), c.direction))
+            .collect()
+    }
+
+    #[test]
+    fn the_same_state_changes_nothing() {
+        let p = run(BASE, BASE);
+        assert!(p.proposed.is_empty());
+        assert_eq!(
+            p.unchanged,
+            [
+                (ItemKind::Category, "social".to_owned()),
+                (ItemKind::Rule, "social-daily".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn each_item_is_judged() {
+        let stricter = BASE
+            .replace("\"1h\"", "\"30m\"")
+            .replace(r#"{ "kind": "domain", "pattern": "bsky.app" }"#,
+                     r#"{ "kind": "domain", "pattern": "bsky.app" }, { "kind": "domain", "pattern": "x.com" }"#);
+        assert_eq!(
+            directions(&run(BASE, &stricter)),
+            [
+                (
+                    "change category social (tighten)".into(),
+                    Direction::Tighten
+                ),
+                (
+                    "change rule social-daily (tighten)".into(),
+                    Direction::Tighten
+                ),
+            ]
+        );
+        let emptied = r#"{ "format": "clockblock.bundle/v1" }"#;
+        assert_eq!(
+            directions(&run(BASE, emptied)),
+            [
+                ("remove category social (loosen)".into(), Direction::Loosen),
+                (
+                    "remove rule social-daily (loosen)".into(),
+                    Direction::Loosen
+                ),
+            ]
+        );
+        let with_settings = BASE.replace(
+            "\"format\": \"clockblock.bundle/v1\",",
+            "\"format\": \"clockblock.bundle/v1\", \"settings\": { \"day_start\": \"06:00\" },",
+        );
+        let p = run(BASE, &with_settings);
+        assert_eq!(p.proposed.len(), 1);
+        assert_eq!(
+            (p.proposed[0].kind, p.proposed[0].direction),
+            (ItemKind::Settings, Direction::Loosen)
+        );
+    }
+
+    #[test]
+    fn item_kinds_read_back() {
+        for k in [ItemKind::Settings, ItemKind::Category, ItemKind::Rule] {
+            assert_eq!(ItemKind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(ItemKind::parse("circle"), None);
+    }
+}

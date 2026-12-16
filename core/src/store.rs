@@ -71,33 +71,12 @@ CREATE TABLE screen_time (
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
 
-/// What a pending change targets.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ItemKind {
-    Settings,
-    Category,
-    Rule,
-}
+/// What a pending change targets: settings, categories and rules.
+pub use clockblock_model::scope::ItemKind;
 
-impl ItemKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            ItemKind::Settings => "settings",
-            ItemKind::Category => "category",
-            ItemKind::Rule => "rule",
-        }
-    }
-
-    fn parse(s: &str) -> Self {
-        match s {
-            "settings" => ItemKind::Settings,
-            "category" => ItemKind::Category,
-            _ => ItemKind::Rule,
-        }
-    }
+/// Rows written before a kind existed read as rules, as they always did.
+fn parse_kind(s: &str) -> ItemKind {
+    ItemKind::parse(s).unwrap_or(ItemKind::Rule)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,7 +324,7 @@ impl Store {
             id: r.get(0)?,
             created_ms: r.get(1)?,
             effective_ms: r.get(2)?,
-            kind: ItemKind::parse(&r.get::<_, String>(3)?),
+            kind: parse_kind(&r.get::<_, String>(3)?),
             item_id: r.get(4)?,
             new_def: r.get(5)?,
             summary: r.get(6)?,
@@ -447,7 +426,7 @@ impl Store {
             Ok(HistoryRow {
                 id: r.get(0)?,
                 at_ms: r.get(1)?,
-                kind: ItemKind::parse(&r.get::<_, String>(2)?),
+                kind: parse_kind(&r.get::<_, String>(2)?),
                 item_id: r.get(3)?,
                 old_def: r.get(4)?,
                 new_def: r.get(5)?,
