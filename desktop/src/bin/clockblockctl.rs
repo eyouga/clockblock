@@ -93,7 +93,7 @@ enum Cmd {
     /// week (all budgets, or one). Screen time is kept.
     ResetUsage { rule: Option<String> },
     /// Join a clockblock server with an enrollment code from its operator
-    /// (`clockblock-server user enroll-code <user>`). This device's rules
+    /// (`clockblock-server device code <user>`). This device's rules
     /// go to the server and sync with your other devices.
     Enroll {
         /// The server's address (`https://cb.example.org`; plain

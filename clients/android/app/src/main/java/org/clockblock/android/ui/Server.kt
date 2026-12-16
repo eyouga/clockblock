@@ -72,7 +72,7 @@ private fun Join(m: ControlCenter) {
         "Join a server",
         footer = "Your rules then sync with your other devices. The first device's rules become the server's; " +
             "a later one merges: everything either had, the stricter version of each. " +
-            "Get a code from the server's operator (clockblock-server user enroll-code <you>).",
+            "Get a code from the server's operator (clockblock-server device code <you>).",
     ) {
         OutlinedTextField(
             url, { url = it.trim() }, Modifier.fillMaxWidth(),
