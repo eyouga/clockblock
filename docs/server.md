@@ -19,6 +19,11 @@ PostgreSQL only ([ADR 0004](adr/0004-storage.md)).
 | `api` | REST (OpenAPI), WebSocket, serves web UI | |
 | `ops` | Health, readiness, Prometheus metrics, migrations, retention jobs | |
 
+Built so far: `ops`, `audit`, `auth` (device tokens), `directory` (users,
+devices, enrollment codes) and `scope`: the personal scopes, their change
+requests and their sync over HTTP, which `rules`, `changes` and `sync` take
+over as circles arrive ([ADR 0039](adr/0039-personal-sync.md)).
+
 Modules communicate through Rust interfaces inside the process, never by
 reaching into each other's tables. Cross-module effects use in-process
 domain events (e.g. `directory` emits `GrantChanged`; `rules` recomputes
@@ -117,6 +122,7 @@ Spec lives in `proto/openapi.yaml`, written before code.
 /api/v1/changes/*         change requests: list pending, approve, reject, veto, cancel
 /api/v1/devices/*         list, enroll (token), rename, revoke, capabilities, health
 /api/v1/device            the calling device (token check)
+/api/v1/sync              a device's personal sync over HTTP, until /sync/v1
 /api/v1/categories/*      CRUD, presets, matchers
 /api/v1/rules/*           CRUD (as change requests), explain, enforceability per device
 /api/v1/usage/*           history, rollups, live status
@@ -142,6 +148,7 @@ answer "why is this blocked / allowed".
   |---|---|---|
   | `listen` | `CLOCKBLOCK_LISTEN` | `127.0.0.1:8080` |
   | `public_url` | `CLOCKBLOCK_PUBLIC_URL` | none; `https://host[/path]` behind the proxy, gives devices their `sync_url` |
+  | `dev_mode` | `CLOCKBLOCK_DEV_MODE` | `false`; `true` honours devices in dev mode: their changes apply at once ([ADR 0039](adr/0039-personal-sync.md)). Only to try clockblock out |
   | `database.url` | `CLOCKBLOCK_DATABASE_URL` | required; libpq URL or `key=value` pairs |
   | `database.max_connections` | `CLOCKBLOCK_DATABASE_MAX_CONNECTIONS` | 10 |
   | (logs) | `CLOCKBLOCK_LOG` | `info,tokio_postgres=warn` (tracing filter) |

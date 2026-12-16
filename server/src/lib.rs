@@ -14,6 +14,7 @@ pub mod config;
 pub mod db;
 pub mod directory;
 pub mod ops;
+pub mod scope;
 #[cfg(test)]
 mod testing;
 
@@ -32,6 +33,8 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     /// `public_url` from the configuration, without a trailing slash.
     pub public_url: Option<String>,
+    /// `dev_mode` from the configuration.
+    pub dev_mode: bool,
 }
 
 impl AppState {

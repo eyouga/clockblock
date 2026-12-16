@@ -6,8 +6,9 @@ info:
     REST API of the clockblock sync server
     ([server.md §4](../docs/server.md#4-api-surface-outline)). Written
     before the code: the server's tests call every path and method here and
-    check the answer is one of the statuses listed. The `/sync/v1`
-    WebSocket comes with M4 slice 3.
+    check the answer is one of the statuses listed. Devices sync over
+    `POST /api/v1/sync` ([ADR 0039](../docs/adr/0039-personal-sync.md));
+    the `/sync/v1` WebSocket, with pushes from the server, comes later.
 
     Errors are JSON: `{"error": <code>, "message": <for people>}`.
 servers:
@@ -17,6 +18,8 @@ tags:
     description: Health and readiness, for systemd, Docker and Kubernetes probes.
   - name: devices
     description: Enrollment and device tokens (docs/protocol.md §5, docs/auth.md §3).
+  - name: sync
+    description: Personal rules shared by a person's devices (docs/protocol.md §5, ADR 0039).
 paths:
   /healthz:
     get:
@@ -119,6 +122,71 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /api/v1/sync:
+    post:
+      operationId: sync
+      tags: [sync]
+      summary: Sync the device's personal rules
+      description: |
+        Sends the device's edits, cancels and (dev mode) apply-nows, and
+        returns the account's scope unless the device already holds its
+        `version`. The server judges each edit against its own scope with
+        the account's policy: a tighten applies at once, a loosen waits.
+        Due waiting changes apply on the next sync of any of the account's
+        devices. The device's first sync must carry `join`: the account's
+        first device imports its scope, later ones merge theirs in.
+        Edits carry ids chosen by the device, so a retry is answered as the
+        first try was. Devices sync every 30 s while they reach the server,
+        and right after an edit.
+      security:
+        - deviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncRequest"
+      responses:
+        "200":
+          description: Synced.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResponse"
+        "400":
+          description: Malformed request or definition; nothing was kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized` or `revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_inactive`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`join_required`: the device's first sync must carry `join`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: |
+            `refused`: once every waiting change applied, the rules would
+            not be valid (a rule naming a removed category, an include
+            loop…). Nothing was kept: drop the edits, tell the person the
+            message, and sync again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   securitySchemes:
     deviceToken:
@@ -132,7 +200,15 @@ components:
       properties:
         error:
           type: string
-          enum: [bad_request, invalid_code, unauthorized, revoked, user_inactive, internal]
+          enum:
+            - bad_request
+            - invalid_code
+            - unauthorized
+            - revoked
+            - user_inactive
+            - join_required
+            - refused
+            - internal
         message:
           type: string
     EnrollRequest:
@@ -202,3 +278,166 @@ components:
           enum:
             - database unreachable
             - database schema not current
+    ItemKind:
+      type: string
+      enum: [settings, category, rule]
+    SentItem:
+      type: object
+      description: |
+        An item set to `def`, or removed with `remove: true`. The settings
+        item is called `settings` and can't be removed. Categories are
+        copies: never a `preset` name.
+      required: [kind, item_id]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ItemKind"
+        item_id:
+          type: string
+        def:
+          type: object
+          description: The definition, as in a bundle (docs/rules.md §9).
+        remove:
+          type: boolean
+    SentChange:
+      allOf:
+        - $ref: "#/components/schemas/SentItem"
+        - type: object
+          required: [id]
+          properties:
+            id:
+              type: string
+              format: uuid
+              description: Chosen by the device, once per edit.
+            position:
+              type: integer
+              description: The rule's place in the device's order.
+    SyncRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          description: The scope version the device holds.
+        dev_mode:
+          type: boolean
+          description: Honoured only if the server's `dev_mode` allows it.
+        join:
+          type: object
+          description: Required on the device's first sync, ignored after.
+          required: [bundle]
+          properties:
+            bundle:
+              type: object
+              description: The device's `clockblock.bundle/v1`, categories as copies.
+            pending:
+              type: array
+              description: |
+                Its waiting changes. On import they keep their due time,
+                within the policy; on merge their wait restarts.
+              items:
+                allOf:
+                  - $ref: "#/components/schemas/SentItem"
+                  - type: object
+                    required: [effective_at_ms]
+                    properties:
+                      effective_at_ms:
+                        type: integer
+            lineages:
+              type: object
+              description: Budget lineage (uuid) by rule id; kept on import.
+              additionalProperties:
+                type: string
+                format: uuid
+        changes:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/SentChange"
+        cancel:
+          type: array
+          maxItems: 1000
+          items:
+            type: string
+            format: uuid
+        apply_now:
+          type: array
+          maxItems: 1000
+          items:
+            type: string
+            format: uuid
+    Outcome:
+      type: object
+      required: [id, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [applied, pending, unchanged, superseded, cancelled, not_found, refused]
+        effective_at_ms:
+          type: integer
+        reason:
+          type: string
+    Waiting:
+      type: object
+      required: [id, kind, item_id, def, direction, summary, requested_at_ms, effective_at_ms]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/ItemKind"
+        item_id:
+          type: string
+        def:
+          type: [object, "null"]
+          description: Null when the item is removed.
+        direction:
+          type: string
+          enum: [tighten, loosen, neutral]
+        summary:
+          type: string
+        requested_at_ms:
+          type: integer
+        effective_at_ms:
+          type: integer
+    SyncResponse:
+      type: object
+      required: [version, results, scope, dev_mode, server_time_ms]
+      properties:
+        version:
+          type: integer
+        joined:
+          type: string
+          enum: [import, merge]
+          description: Only on the sync that joined the device.
+        results:
+          type: array
+          description: What became of each change, cancel and apply-now sent.
+          items:
+            $ref: "#/components/schemas/Outcome"
+        scope:
+          description: Null when the device already holds `version`.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [bundle, lineages, pending]
+              properties:
+                bundle:
+                  type: object
+                  description: The scope as a `clockblock.bundle/v1`.
+                lineages:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    format: uuid
+                pending:
+                  type: array
+                  description: Waiting changes, the soonest first.
+                  items:
+                    $ref: "#/components/schemas/Waiting"
+        dev_mode:
+          type: boolean
+          description: Whether this sync honoured the device's dev mode.
+        server_time_ms:
+          type: integer

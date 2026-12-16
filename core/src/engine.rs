@@ -1214,13 +1214,8 @@ impl Engine {
                 }
             }
             for p in &proposed {
-                let delay = match p.direction {
-                    // Dev mode: every change applies at once (ADR 0036).
-                    _ if dev => Duration::ZERO,
-                    Direction::Neutral => Duration::ZERO,
-                    Direction::Tighten => policy.tighten.delay(),
-                    Direction::Loosen => policy.loosen.delay(),
-                };
+                // Dev mode: every change applies at once (ADR 0036).
+                let delay = scope::delay(p.direction, &policy, dev);
                 let summary = p.described();
                 if delay.is_zero() {
                     apply_change(

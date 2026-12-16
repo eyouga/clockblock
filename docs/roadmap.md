@@ -49,10 +49,13 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    **Sign-in** follows once an identity provider is reachable: OIDC login
    with the admin claim, JIT users, sessions, link codes (an operator's
    account gets its login), a minimal page to issue codes.
-3. **Personal sync**: `/sync/v1` and the handshake; the personal scope
-   (rules, categories, settings) on the server, changed through change
-   requests with the personal policy; enrolling a standalone device uploads
-   it; sync in the core, the daemon and the Android app.
+3. **Personal sync** ([ADR 0039](adr/0039-personal-sync.md)): the personal
+   scope (rules, categories, settings) on the server, changed through
+   change requests with the personal policy; the first device imports its
+   scope, later ones merge (server side done: `POST /api/v1/sync`). Next:
+   enrolled mode in the core (outbox, adopting the server's scope), the
+   daemon and `clockblockctl enroll`, the Android app. HTTP polling first;
+   `/sync/v1` and the handshake later.
 4. **Combined budgets**: counters, aggregates, leases, offline allowance,
    debt ledger.
 5. **Directory**: circles, memberships, grants, incoming caps, effective

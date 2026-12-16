@@ -15,6 +15,7 @@ pub const ENV_LISTEN: &str = "CLOCKBLOCK_LISTEN";
 pub const ENV_PUBLIC_URL: &str = "CLOCKBLOCK_PUBLIC_URL";
 pub const ENV_DATABASE_URL: &str = "CLOCKBLOCK_DATABASE_URL";
 pub const ENV_DATABASE_MAX_CONNECTIONS: &str = "CLOCKBLOCK_DATABASE_MAX_CONNECTIONS";
+pub const ENV_DEV_MODE: &str = "CLOCKBLOCK_DEV_MODE";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -26,6 +27,11 @@ pub struct Config {
     /// reverse proxy: `https://clockblock.example.org`, a path allowed.
     /// Without it, enrolled devices use the address they enrolled with.
     pub public_url: Option<String>,
+    /// Honour devices in dev mode: their changes apply at once and they can
+    /// apply a waiting change now ([ADR 0036](../../docs/adr/0036-dev-mode.md),
+    /// [ADR 0039](../../docs/adr/0039-personal-sync.md)). For trying
+    /// clockblock out, never for people who rely on it. Off by default.
+    pub dev_mode: bool,
     pub database: Database,
 }
 
@@ -44,6 +50,7 @@ impl Default for Config {
         Self {
             listen: DEFAULT_LISTEN.parse().expect("valid default address"),
             public_url: None,
+            dev_mode: false,
             database: Database::default(),
         }
     }
@@ -129,6 +136,18 @@ impl Config {
         if let Some(v) = env(ENV_PUBLIC_URL) {
             config.public_url = Some(v).filter(|v| !v.trim().is_empty());
         }
+        if let Some(v) = env(ENV_DEV_MODE) {
+            config.dev_mode = match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => true,
+                "0" | "false" | "no" | "off" | "" => false,
+                _ => {
+                    return Err(ConfigError::Env {
+                        name: ENV_DEV_MODE,
+                        message: format!("not true or false: {v:?}"),
+                    });
+                }
+            };
+        }
         if let Some(v) = env(ENV_DATABASE_URL) {
             config.database.url = v;
         }
@@ -198,6 +217,7 @@ mod tests {
         let c = Config::from_parts(None, &env_of(&[(ENV_DATABASE_URL, "host=/tmp")])).unwrap();
         assert_eq!(c.listen, DEFAULT_LISTEN.parse().unwrap());
         assert_eq!(c.database.max_connections, DEFAULT_MAX_CONNECTIONS);
+        assert!(!c.dev_mode);
         assert!(matches!(
             Config::from_parts(None, &env_of(&[])),
             Err(ConfigError::MissingDatabaseUrl)
@@ -225,6 +245,26 @@ mod tests {
         assert_eq!(c.listen, "[::]:8081".parse().unwrap());
         assert_eq!(c.database.url, "host=/run/postgresql dbname=cb");
         assert_eq!(c.database.max_connections, 2);
+    }
+
+    #[test]
+    fn dev_mode_is_a_yes_or_no() {
+        let db = (ENV_DATABASE_URL, "host=/tmp");
+        let dev = |v: &str| {
+            Config::from_parts(None, &env_of(&[db, (ENV_DEV_MODE, v)]))
+                .map(|c| c.dev_mode)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(dev("true"), Ok(true));
+        assert_eq!(dev(" ON "), Ok(true));
+        assert_eq!(dev("0"), Ok(false));
+        assert!(dev("maybe").unwrap_err().contains(ENV_DEV_MODE));
+        let file = "dev_mode = true\n[database]\nurl = \"host=/tmp\"\n";
+        assert!(
+            Config::from_parts(Some(("c.toml", file)), &env_of(&[]))
+                .unwrap()
+                .dev_mode
+        );
     }
 
     #[test]

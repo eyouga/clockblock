@@ -32,8 +32,11 @@ phone is offline much of the day.
   with the server's. A loosen made offline therefore waits from the moment
   the server hears of it. Concurrent edits of one item: the last to reach
   the server wins, judged against what the server has, so it can never
-  loosen early. If a batch would leave the scope invalid (a rule naming a
-  missing category), the server refuses the batch and says why.
+  loosen early. The scope must stay valid with every waiting change
+  applied: if a sync would break that (a rule naming a removed category,
+  even through a cancel), the server refuses the whole sync and says why.
+- Rules keep a **budget lineage** per id, never reused, as on devices; an
+  import keeps the device's lineages, so its counters stay valid.
 - **Joining.** A device's first sync carries its whole scope:
   - first device of the account (the scope was never set): **import**.
     The server takes the scope as it is, waiting changes included, with

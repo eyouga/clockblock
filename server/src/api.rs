@@ -16,11 +16,13 @@ use crate::AppState;
 use crate::auth::{self, AuthError, DeviceAuth};
 use crate::db::DbError;
 use crate::directory::{self, DirectoryError, EnrollError, EnrollRequest};
+use crate::scope::{self, SyncError, SyncRequest, SyncResponse};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/devices/enroll", post(enroll))
         .route("/api/v1/device", get(this_device))
+        .route("/api/v1/sync", post(sync))
 }
 
 /// An error answer: `{"error": <code for programs>, "message": <for people>}`.
@@ -31,6 +33,10 @@ pub enum ApiError {
     Unauthorized,
     Revoked,
     UserInactive,
+    /// The device must join its account's rules first.
+    JoinRequired,
+    /// The changes would leave the rules invalid; nothing was kept.
+    Refused(String),
     /// Logged where it happened; the answer says nothing more.
     Internal,
 }
@@ -59,6 +65,12 @@ impl IntoResponse for ApiError {
                 "user_inactive",
                 AuthError::UserInactive.to_string(),
             ),
+            ApiError::JoinRequired => (
+                StatusCode::CONFLICT,
+                "join_required",
+                SyncError::JoinRequired.to_string(),
+            ),
+            ApiError::Refused(m) => (StatusCode::UNPROCESSABLE_ENTITY, "refused", m),
             ApiError::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
@@ -117,6 +129,17 @@ impl From<DirectoryError> for ApiError {
                 tracing::error!("{other}");
                 ApiError::Internal
             }
+        }
+    }
+}
+
+impl From<SyncError> for ApiError {
+    fn from(e: SyncError) -> Self {
+        match e {
+            SyncError::JoinRequired => ApiError::JoinRequired,
+            SyncError::Invalid(m) => ApiError::BadRequest(m),
+            SyncError::Refused(m) => ApiError::Refused(m),
+            SyncError::Db(e) => e.into(),
         }
     }
 }
@@ -210,6 +233,22 @@ async fn this_device(
         name: d.name,
         platform: d.platform,
     }))
+}
+
+/// A device's personal sync ([ADR 0039](../../docs/adr/0039-personal-sync.md)).
+async fn sync(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    body: Result<Json<SyncRequest>, JsonRejection>,
+) -> Result<Json<SyncResponse>, ApiError> {
+    let Json(req) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let mut db = state.pool.get().await?;
+    let device = auth.device;
+    let res = scope::sync(&mut db, state.clock.now().wall, auth, state.dev_mode, req).await?;
+    if res.joined.is_some() || res.scope.is_some() {
+        tracing::info!(device = %device.0, version = res.version, joined = ?res.joined, "synced");
+    }
+    Ok(Json(res))
 }
 
 #[cfg(test)]
@@ -355,5 +394,52 @@ mod tests {
         let (status, err) = call(&state, post_json("/api/v1/devices/enroll", body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(err["message"].as_str().unwrap().contains("platform"));
+    }
+
+    #[tokio::test]
+    async fn a_device_syncs_its_rules() {
+        let (state, _clock) = testing::state().await;
+        let code = new_code(&state).await;
+        let body = json!({ "code": code, "name": "biggie", "platform": "macos" });
+        let (_, enrolled) = call(
+            &state,
+            post_json("/api/v1/devices/enroll", &body.to_string()),
+        )
+        .await;
+        let token = enrolled["token"].as_str().unwrap().to_owned();
+        let sync = |body: Value| {
+            Request::post("/api/v1/sync")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let (status, err) = call(&state, sync(json!({}))).await;
+        assert_eq!(
+            (status, &err["error"]),
+            (StatusCode::CONFLICT, &json!("join_required"))
+        );
+        let bundle = json!({ "format": "clockblock.bundle/v1",
+            "categories": [ { "id": "social", "matchers": [ { "kind": "domain", "pattern": "bsky.app" } ] } ],
+            "rules": [ { "id": "social-daily", "type": "budget",
+                         "spec": { "targets": [ { "category": "social" } ], "limit": "1h" } } ] });
+        let (status, r) = call(&state, sync(json!({ "join": { "bundle": bundle } }))).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        assert_eq!((&r["joined"], &r["version"]), (&json!("import"), &json!(1)));
+        assert_eq!(r["scope"]["bundle"]["rules"][0]["id"], "social-daily");
+        assert_eq!(r["scope"]["pending"], json!([]));
+
+        let (status, r) = call(&state, sync(json!({ "version": 1 }))).await;
+        assert_eq!((status, &r["scope"]), (StatusCode::OK, &Value::Null));
+
+        let remove = json!({ "changes": [ { "id": Uuid::new_v4(), "kind": "category",
+                                            "item_id": "social", "remove": true } ] });
+        let (status, err) = call(&state, sync(remove)).await;
+        assert_eq!(
+            (status, &err["error"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!("refused"))
+        );
+        assert!(err["message"].as_str().unwrap().contains("social"));
     }
 }

@@ -38,6 +38,10 @@ offers premade categories.
   enrollment codes from the command line (`user add`, `device code`),
   `POST /api/v1/devices/enroll`, device tokens, revocation, audit log
   ([ADR 0038](docs/adr/0038-operator-bootstrap-and-token-hashing.md)).
+  Slice 3, server side: personal scopes and `POST /api/v1/sync` (import,
+  merge, change requests judged with `model::scope`, lazy due changes,
+  dev mode behind the server's `dev_mode`;
+  [ADR 0039](docs/adr/0039-personal-sync.md)).
   `proto/openapi.yaml` lists the routes; a test keeps the two in step.
   The owner's Authentik (on the NAS) is unreachable for now: OIDC waits.
 
@@ -58,13 +62,16 @@ PostgreSQL from the dev shell; to run the server by hand:
 
 ## Next
 
-1. M4 sync server, next slice ([roadmap](docs/roadmap.md#m4--sync-server)):
-   personal sync, so the owner's Mac and phone share rules. Clients enroll
-   first (`clockblockctl enroll`, Android settings).
+1. M4 slice 3, device side ([roadmap](docs/roadmap.md#m4--sync-server)):
+   enrolled mode in the core (server address, token, outbox, adopting the
+   server's scope), `clockblockctl enroll` and a sync loop in the daemon,
+   enrollment and sync in the Android app (INTERNET permission). The server
+   runs on the owner's Mac for now; the phone reaches it over the home
+   Wi-Fi, so plain `http://` is allowed in dev builds only.
 2. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
 3. The owner is dogfooding on the Mac and the phone. Fix what comes up.
-   Proposed ADRs 0029–0031 and 0033–0038 become Accepted once used.
+   Proposed ADRs 0029–0031 and 0033–0039 become Accepted once used.
 
 `docs/walkthrough.md` explains the design (written before the prototype;
 the specs win where they differ).

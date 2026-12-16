@@ -140,10 +140,14 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
                 version = env!("CARGO_PKG_VERSION"),
                 "clockblock-server ready"
             );
+            if config.dev_mode {
+                tracing::warn!("dev_mode is on: devices in dev mode skip every waiting period");
+            }
             let state = AppState {
                 pool,
                 clock,
                 public_url: config.public_url.clone(),
+                dev_mode: config.dev_mode,
             };
             clockblock_server::serve(listener, state, shutdown_signal()).await?;
             tracing::info!("stopped");

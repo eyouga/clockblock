@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-16
-- Related: [auth.md](../auth.md), [protocol.md §5](../protocol.md#5-rest-for-enrollment), [0005](0005-generic-oidc-admin-claim-only.md), [0007](0007-device-tokens-and-deprovisioning.md), [0037](0037-server-stack.md), [open-questions.md Q8](../open-questions.md)
+- Related: [auth.md](../auth.md), [protocol.md §5](../protocol.md#5-rest-for-enrollment-and-sync), [0005](0005-generic-oidc-admin-claim-only.md), [0007](0007-device-tokens-and-deprovisioning.md), [0037](0037-server-stack.md), [open-questions.md Q8](../open-questions.md)
 
 ## Context
 M4 goes "own devices first": the owner's Mac and phone enroll on the

@@ -60,7 +60,7 @@ come after Linux, macOS and Android.
 
 | Path | What |
 |---|---|
-| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0038) |
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0039) |
 | `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
 | `docs/open-questions.md` | Open decisions + small v0 items |
 | `model/` | Pure shared logic: clock, levels, permission evaluator, precedence, rule specs (tests incl. property tests) |
@@ -68,7 +68,7 @@ come after Linux, macOS and Android.
 | `desktop/` | `clockblockd`, `clockblockctl`, `clockblock-nmh` (JSON-RPC IPC) |
 | `clients/macos/`, `clients/browser/` | Swift menu-bar helper and control center window; Zen/Firefox extension |
 | `mobile/`, `clients/android/` | UniFFI bindings of the core; Android app (Kotlin, Compose, accessibility service) |
-| `server/`, `proto/` | Sync server (axum, tokio-postgres, own migrations; ADRs 0037–0038); OpenAPI spec |
+| `server/`, `proto/` | Sync server (axum, tokio-postgres, own migrations; ADRs 0037–0039); OpenAPI spec |
 
 Status: since 2026-12-14 the order is **local first** (ADR 0028): M1
 standalone core + macOS helper, M2 Zen (Firefox-family) extension, M3

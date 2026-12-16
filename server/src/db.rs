@@ -31,6 +31,9 @@ pub enum DbError {
     /// The schema is not one this server can run on or migrate.
     #[error("{0}")]
     Schema(String),
+    /// A stored definition this server cannot read.
+    #[error("stored data could not be read: {0}")]
+    Corrupt(String),
 }
 
 /// How long a request waits for a connection, and for a new one to open.

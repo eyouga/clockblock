@@ -65,3 +65,4 @@ Read in this order:
 | [0036](adr/0036-dev-mode.md) | Dev mode: developer tools for alpha testing (proposed) |
 | [0037](adr/0037-server-stack.md) | Server stack: axum, tokio-postgres, own migrations (proposed) |
 | [0038](adr/0038-operator-bootstrap-and-token-hashing.md) | Operator bootstrap, enrollment codes, device token hashing (proposed) |
+| [0039](adr/0039-personal-sync.md) | Personal sync: the server holds the scope, devices edit optimistically (proposed) |

@@ -112,6 +112,7 @@ mod tests {
             pool: testing::empty_database().await,
             clock: testing::clock(),
             public_url: None,
+            dev_mode: false,
         };
         let (status, body) = get_path(state.clone(), "/readyz").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

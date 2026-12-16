@@ -215,6 +215,11 @@ On application, permissions are checked again; if the requester (for a
 change) or the approver (for a request) no longer holds them, the CR
 `expires`.
 
+A standalone device judges its own changes. Once enrolled, the **server**
+judges them for the scope it holds, with the same code
+(`model::scope`); the device applies its edits optimistically and then
+adopts the server's result ([ADR 0039](adr/0039-personal-sync.md)).
+
 An approved **request** creates its effect on behalf of the owner. For
 "more time", that is a time-limited exception whose `may_override` is the
 owner's rules over the subject (it carries the request's authority, not the

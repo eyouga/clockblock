@@ -96,7 +96,7 @@ Every message: `{ "id": "<ulid>", "type": "...", "v": <schema version>, ... }`.
   versions monotonic.
 - **Backpressure**: server may answer `retry_after`.
 
-## 5. REST for enrollment
+## 5. REST for enrollment and sync
 
 ```
 POST /api/v1/devices/enroll
@@ -122,6 +122,39 @@ GET /api/v1/device          Authorization: Bearer <token>
   root/admin on the device, or a code issued by someone with `manage_devices`
   over its **current** owner. The logged-in user's `enroll` IPC intent alone is
   refused, so a child can't move their device to another account.
+
+### Personal sync over HTTP
+
+Until the WebSocket exists, a device syncs its personal scope with one
+request ([ADR 0039](adr/0039-personal-sync.md); fields in
+`proto/openapi.yaml`). Times are Unix milliseconds (`*_ms`).
+
+```
+POST /api/v1/sync           Authorization: Bearer <token>
+  { "version": 12, "dev_mode": false,
+    "join": { "bundle": {...}, "pending": [...], "lineages": {...} },   first sync only
+    "changes": [ { "id": "<uuid>", "kind": "rule", "item_id": "social-daily",
+                   "def": {...} | "remove": true, "position": 0 } ],
+    "cancel": ["<uuid>"], "apply_now": ["<uuid>"] }
+→ 200 { "version": 13, "joined": "import" | "merge", "results": [ {id, status, effective_at_ms} ],
+        "scope": { "bundle", "lineages", "pending" } | null, "dev_mode", "server_time_ms" }
+```
+
+- Every 30 s while the server is reachable, and right after an edit.
+- **Edits are optimistic**: the device judges an edit as in standalone mode
+  (a tighten applies at once, a loosen waits), queues it in an outbox, and
+  sends it as a change with an id it chose. The server judges it again
+  against its own scope; then the device **adopts the returned scope** and
+  its waiting changes, and drops the edits it got a result for. A retried
+  sync is answered as the first.
+- **Joining**: the first sync carries the device's whole scope. The
+  account's first device imports it as it is (waiting changes keep their
+  due times, within the policy). A later device merges: each of its items
+  becomes a change, nothing is removed, a category both have becomes the
+  union of their matchers.
+- `409 join_required`: send `join`. `422 refused`: with every waiting
+  change applied the rules would be invalid; nothing was kept, the device
+  drops its edits, shows the message and syncs again.
 
 ## 6. Local IPC (desktop)
 

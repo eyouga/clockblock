@@ -162,6 +162,7 @@ pub async fn state() -> (AppState, Arc<FakeClock>) {
         pool: database().await,
         clock: clock.clone(),
         public_url: None,
+        dev_mode: false,
     };
     (state, clock)
 }

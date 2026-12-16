@@ -41,6 +41,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "auth",
         sql: include_str!("../../migrations/0004_auth.sql"),
     },
+    Migration {
+        version: 5,
+        name: "personal_scope",
+        sql: include_str!("../../migrations/0005_personal_scope.sql"),
+    },
 ];
 
 /// Held while migrating, so two servers (or a server and a migration job)

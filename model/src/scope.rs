@@ -7,9 +7,10 @@
 //! they always agree on what tightens and what loosens.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-use crate::bundle::{Settings, settings_change};
-use crate::category::{self, Categories, CategoryId};
+use crate::bundle::{Policies, Settings, settings_change};
+use crate::category::{self, Categories, Category, CategoryId};
 use crate::change::{CategoryUse, Direction, category_change, rule_change};
 use crate::rules::{RuleDef, RuleKind};
 
@@ -180,6 +181,39 @@ pub fn plan(current: &Scope, desired: Desired<'_>) -> Plan {
     plan
 }
 
+/// Two devices' versions of one category, merged when a device joins
+/// ([ADR 0039](../../docs/adr/0039-personal-sync.md)): everything either
+/// matches, minus only what both exclude. It can only grow, so it never
+/// drops what `kept` already covered. Name and template stay `kept`'s.
+pub fn union_category(kept: &Category, other: &Category) -> Category {
+    let mut c = kept.clone();
+    for m in &other.matchers {
+        if !c.matchers.contains(m) {
+            c.matchers.push(m.clone());
+        }
+    }
+    for i in &other.includes {
+        if !c.includes.contains(i) && i != &c.id {
+            c.includes.push(i.clone());
+        }
+    }
+    c.excludes.retain(|x| other.excludes.contains(x));
+    c
+}
+
+/// How long a change waits under `policy`
+/// ([rules.md §6.3](../../docs/rules.md#63-policies)). `neutral` never
+/// waits; in dev mode nothing does
+/// ([ADR 0036](../../docs/adr/0036-dev-mode.md)).
+pub fn delay(direction: Direction, policy: &Policies, dev_mode: bool) -> Duration {
+    match direction {
+        _ if dev_mode => Duration::ZERO,
+        Direction::Neutral => Duration::ZERO,
+        Direction::Tighten => policy.tighten.delay(),
+        Direction::Loosen => policy.loosen.delay(),
+    }
+}
+
 pub fn kind_name(k: RuleKind) -> &'static str {
     match k {
         RuleKind::Budget => "budget",
@@ -308,6 +342,39 @@ mod tests {
             (p.proposed[0].kind, p.proposed[0].direction),
             (ItemKind::Settings, Direction::Loosen)
         );
+    }
+
+    #[test]
+    fn a_union_only_grows() {
+        let mac: Category = serde_json::from_str(
+            r#"{ "id": "social", "name": "Social",
+                 "matchers": [ { "kind": "domain", "pattern": "bsky.app" },
+                               { "kind": "app_id", "pattern": "com.tinyspeck.slackmacgap" } ],
+                 "excludes": [ { "kind": "domain", "pattern": "x.com" },
+                               { "kind": "domain", "pattern": "docs.rs" } ] }"#,
+        )
+        .unwrap();
+        let phone: Category = serde_json::from_str(
+            r#"{ "id": "social", "name": "Social apps", "includes": ["video"],
+                 "matchers": [ { "kind": "domain", "pattern": "bsky.app" },
+                               { "kind": "app_id", "pattern": "com.instagram.android" } ],
+                 "excludes": [ { "kind": "domain", "pattern": "docs.rs" } ] }"#,
+        )
+        .unwrap();
+        let u = union_category(&mac, &phone);
+        assert_eq!(u.name, "Social");
+        assert_eq!(u.matchers.len(), 3);
+        assert_eq!(u.includes, [CategoryId("video".into())]);
+        assert_eq!(u.excludes, phone.excludes);
+        let used = CategoryUse {
+            restricts: true,
+            relaxes: false,
+        };
+        assert_eq!(
+            category_change(Some(&mac), Some(&u), used),
+            Direction::Tighten
+        );
+        assert_eq!(union_category(&u, &u), u);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Directory: users, devices and enrollment codes
 //! ([server.md §1](../../docs/server.md#1-modules),
 //! [auth.md §3](../../docs/auth.md#3-devices),
-//! [protocol.md §5](../../docs/protocol.md#5-rest-for-enrollment)).
+//! [protocol.md §5](../../docs/protocol.md#5-rest-for-enrollment-and-sync)).
 //! Circles, memberships and grants come with M4 slice 5; until then the
 //! operator issues codes ([ADR 0038](../../docs/adr/0038-operator-bootstrap-and-token-hashing.md)).
 //!
@@ -384,7 +384,7 @@ pub async fn issue_code(
     })
 }
 
-/// What a device sends to enroll ([protocol.md §5](../../docs/protocol.md#5-rest-for-enrollment)).
+/// What a device sends to enroll ([protocol.md §5](../../docs/protocol.md#5-rest-for-enrollment-and-sync)).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EnrollRequest {
     pub code: String,
