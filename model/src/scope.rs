@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::bundle::{Policies, Settings, settings_change};
 use crate::category::{self, Categories, Category, CategoryId};
 use crate::change::{CategoryUse, Direction, category_change, rule_change};
-use crate::rules::{RuleDef, RuleKind};
+use crate::rules::{OverrideRef, RuleDef, RuleKind, RuleSpec};
 
 /// What a scope is made of. `settings` is a single item, id `settings`.
 #[derive(
@@ -201,6 +201,34 @@ pub fn union_category(kept: &Category, other: &Category) -> Category {
     c
 }
 
+/// `base`, or `base-2`, `base-3`… : the first id `taken` refuses, within
+/// [`crate::rules::valid_id`]'s 64 characters. For a joining device's rule
+/// that clashes with another rule of the same id (ADR 0039).
+pub fn free_id(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(base) {
+        return base.to_owned();
+    }
+    let stem: String = base.chars().take(56).collect();
+    let stem = stem.trim_end_matches(['-', '_']);
+    (2u32..)
+        .map(|n| format!("{stem}-{n}"))
+        .find(|id| !taken(id))
+        .expect("some id is free")
+}
+
+/// Points an exception's `overrides` at renamed rules (old id → new id).
+pub fn rename_rule_refs(rule: &mut RuleDef, renamed: &BTreeMap<String, String>) {
+    if let RuleSpec::Exception(e) = &mut rule.spec {
+        for o in &mut e.overrides {
+            if let OverrideRef::Rule { rule } = o {
+                if let Some(new) = renamed.get(rule.as_str()) {
+                    rule.clone_from(new);
+                }
+            }
+        }
+    }
+}
+
 /// How long a change waits under `policy`
 /// ([rules.md §6.3](../../docs/rules.md#63-policies)). `neutral` never
 /// waits; in dev mode nothing does
@@ -234,6 +262,45 @@ pub fn direction_name(d: Direction) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_ids_count_up() {
+        let taken = ["budget", "budget-2", "x"];
+        let t = |id: &str| taken.contains(&id);
+        assert_eq!(free_id("social", t), "social");
+        assert_eq!(free_id("budget", t), "budget-3");
+        let long = "a".repeat(64);
+        let id = free_id(&long, |id| id == long);
+        assert_eq!(id, format!("{}-2", "a".repeat(56)));
+        assert!(crate::rules::valid_id(&id));
+    }
+
+    #[test]
+    fn exceptions_follow_renamed_rules() {
+        let mut r: RuleDef = serde_json::from_value(serde_json::json!({
+            "id": "keep", "type": "exception",
+            "spec": { "targets": [ { "category": "chat" } ],
+                      "overrides": [ { "rule": "budget" }, { "rule": "other" }, "focus" ] }
+        }))
+        .unwrap();
+        let renamed = BTreeMap::from([("budget".to_owned(), "budget-2".to_owned())]);
+        rename_rule_refs(&mut r, &renamed);
+        let RuleSpec::Exception(e) = &r.spec else {
+            panic!()
+        };
+        assert_eq!(
+            e.overrides,
+            [
+                OverrideRef::Rule {
+                    rule: "budget-2".into()
+                },
+                OverrideRef::Rule {
+                    rule: "other".into()
+                },
+                OverrideRef::Kind(RuleKind::Focus),
+            ]
+        );
+    }
     use crate::bundle::Bundle;
 
     fn bundle(json: &str) -> Bundle {

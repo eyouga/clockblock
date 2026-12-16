@@ -40,6 +40,7 @@ categories:
     matchers: [ { kind: app_id, pattern: com.google.android.youtube } ]
 rules:
   - id: social-daily
+    name: Social
     type: budget
     spec: { targets: [ { category: social } ], limit: 30m }
   - id: video-daily
@@ -153,14 +154,18 @@ fn bundle(core: &Core) -> Value {
     core.lock().unwrap().bundle_value()
 }
 
-fn limit(core: &Core, rule: &str) -> Value {
+fn rule_of(core: &Core, rule: &str) -> Value {
     let b = bundle(core);
     let r = b["rules"]
         .as_array()
         .unwrap()
         .iter()
         .find(|r| r["id"] == rule);
-    r.map_or(Value::Null, |r| r["spec"]["limit"].clone())
+    r.cloned().unwrap_or(Value::Null)
+}
+
+fn limit(core: &Core, rule: &str) -> Value {
+    rule_of(core, rule)["spec"]["limit"].clone()
 }
 
 fn apply(core: &Core, bundle: &str) {
@@ -187,19 +192,23 @@ async fn the_mac_and_the_phone_share_their_rules() {
     s.enroll(&phone, "pixel").await;
     let r = sync_now(&phone).await;
     assert_eq!(r.joined.as_deref(), Some("merge"));
-    // The phone keeps its stricter limit and its own category and rule.
-    assert_eq!(limit(&phone, "social-daily"), "30m");
+    // Both made a `social-daily`: two rules, neither replaces the other.
+    // The phone's moves to a free id, named after the phone.
+    assert_eq!(limit(&phone, "social-daily"), "1h");
+    assert_eq!(limit(&phone, "social-daily-2"), "30m");
     assert_eq!(limit(&phone, "video-daily"), "45m");
+    assert_eq!(rule_of(&phone, "social-daily-2")["name"], "Social (pixel)");
 
-    // The Mac gets the phone's additions and stricter limit.
+    // The Mac gets the phone's rules and keeps its own.
     let r = sync_now(&mac).await;
     assert!(
         r.changed
-            .contains(&"change rule social-daily (tighten)".to_owned()),
+            .contains(&"add budget rule social-daily-2 (tighten)".to_owned()),
         "{:?}",
         r.changed
     );
-    assert_eq!(limit(&mac, "social-daily"), "30m");
+    assert_eq!(limit(&mac, "social-daily"), "1h");
+    assert_eq!(limit(&mac, "social-daily-2"), "30m");
     assert_eq!(limit(&mac, "video-daily"), "45m");
     let social = &bundle(&mac)["categories"]
         .as_array()
@@ -219,11 +228,11 @@ async fn the_mac_and_the_phone_share_their_rules() {
     // A loosen on the Mac waits, on the server and so on the phone.
     let looser = bundle(&mac).to_string().replace("\"30m\"", "\"2h\"");
     apply(&mac, &looser);
-    assert_eq!(limit(&mac, "social-daily"), "30m");
+    assert_eq!(limit(&mac, "social-daily-2"), "30m");
     sync_now(&mac).await;
     sync_now(&phone).await;
-    assert_eq!(limit(&phone, "social-daily"), "30m");
-    assert_eq!(waiting(&phone), ["change rule social-daily (loosen)"]);
+    assert_eq!(limit(&phone, "social-daily-2"), "30m");
+    assert_eq!(waiting(&phone), ["change rule social-daily-2 (loosen)"]);
 
     // The phone withdraws it; the Mac hears.
     let id = phone.lock().unwrap().pending().unwrap()[0].id;

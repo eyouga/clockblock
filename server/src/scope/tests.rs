@@ -206,22 +206,23 @@ async fn a_later_device_merges_without_removing() {
         .unwrap();
     assert_eq!(social.matchers.len(), 2, "the union of both devices'");
     assert_eq!(s.bundle.categories.len(), 3);
-    // Stricter: applied at once. Looser, or waiting on the phone: 24 h.
-    assert_eq!(limit(&r, "social-daily"), "30m");
+    // Same ids, other rules (made apart): both kept, the phone's under a
+    // free id. A new budget is stricter: at once. What waited on the phone
+    // follows its rule and waits 24 h again.
+    assert_eq!(limit(&r, "social-daily"), "1h");
+    assert_eq!(limit(&r, "social-daily-2"), "30m");
     assert_eq!(limit(&r, "news-daily"), "20m");
+    assert_eq!(limit(&r, "news-daily-2"), "40m");
     assert_eq!(limit(&r, "video-daily"), "45m");
     assert_eq!(
         pending(&r),
-        [
-            ("change rule news-daily (loosen)".to_owned(), 24 * HOUR),
-            ("change rule social-daily (loosen)".to_owned(), 24 * HOUR),
-        ]
+        [("change rule social-daily-2 (loosen)".to_owned(), 24 * HOUR)]
     );
 
     // The Mac picks the merged scope up on its next sync.
     let back = w.ok(mac, json!({ "version": 1 })).await;
     assert_eq!(back.version, r.version);
-    assert_eq!(limit(&back, "social-daily"), "30m");
+    assert_eq!(limit(&back, "social-daily-2"), "30m");
 }
 
 #[tokio::test]
@@ -240,9 +241,76 @@ async fn in_dev_mode_a_merge_applies_at_once() {
         )
         .await;
     assert!(r.dev_mode);
-    assert_eq!(limit(&r, "news-daily"), "40m", "looser, yet at once");
+    assert_eq!(limit(&r, "news-daily"), "20m", "another rule: not replaced");
+    assert_eq!(limit(&r, "news-daily-2"), "40m");
     assert_eq!(limit(&r, "social-daily"), "1h", "still nothing removed");
     assert!(pending(&r).is_empty());
+
+    // The same rule (its lineage says so), looser: at once in dev mode.
+    let news = r.scope.as_ref().unwrap().lineages["news-daily"];
+    let tablet = w.device(w.user, "tablet").await;
+    let bundle = json!({ "format": "clockblock.bundle/v1",
+        "categories": [ category("news", &[("domain", "lemonde.fr")]) ],
+        "rules": [ budget("news-daily", "news", "1h") ] });
+    let join = json!({ "bundle": bundle, "lineages": { "news-daily": news } });
+    let r = w
+        .ok(tablet, json!({ "dev_mode": true, "join": join }))
+        .await;
+    assert_eq!(limit(&r, "news-daily"), "1h", "looser, yet at once");
+    assert_eq!(r.scope.unwrap().bundle.rules.len(), 3, "no copy");
+}
+
+#[tokio::test]
+async fn clashing_rules_are_both_kept() {
+    let w = world().await;
+    imported(&w).await;
+    let phone = w.device(w.user, "pixel").await;
+    let mine = Uuid::new_v4();
+    let named = |limit: &str| {
+        let mut r = budget("social-daily", "social", limit);
+        r["name"] = json!("Social");
+        r
+    };
+    let social = named("45m");
+    let keep = json!({ "id": "keep-chat", "type": "exception",
+        "spec": { "targets": [ { "category": "social" } ],
+                  "overrides": [ { "rule": "social-daily" } ] } });
+    let join = json!({
+        "bundle": { "format": "clockblock.bundle/v1",
+                    "categories": [ category("social", &[("domain", "bsky.app")]) ],
+                    "rules": [ social, keep ] },
+        "lineages": { "social-daily": mine },
+        "pending": [ { "kind": "rule", "item_id": "social-daily",
+                       "def": named("50m"),
+                       "effective_at_ms": T0.0 + HOUR } ],
+    });
+    let r = w.ok(phone, json!({ "join": join })).await;
+    let s = r.scope.as_ref().unwrap();
+    assert_eq!(rule(&r, "social-daily-2").name, "Social (pixel)");
+    assert_eq!(limit(&r, "social-daily"), "1h", "the Mac's, untouched");
+    // Its budget counters stay the phone's.
+    assert_eq!(s.lineages["social-daily-2"], mine);
+    assert_ne!(s.lineages["social-daily"], mine);
+    // The phone's exception relaxed the phone's rule: it still does. A new
+    // exception is looser: it waits.
+    assert_eq!(
+        pending(&r),
+        [
+            (
+                "add exception rule keep-chat (loosen)".to_owned(),
+                24 * HOUR
+            ),
+            ("change rule social-daily-2 (loosen)".to_owned(), 24 * HOUR),
+        ]
+    );
+    let keep = s.pending.iter().find(|p| p.item_id == "keep-chat").unwrap();
+    let overrides = &keep.def.as_ref().unwrap()["spec"]["overrides"];
+    assert_eq!(overrides, &json!([{ "rule": "social-daily-2" }]));
+    let later = s.pending.iter().find(|p| p.item_id == "social-daily-2");
+    assert_eq!(
+        later.unwrap().def.as_ref().unwrap()["name"],
+        "Social (pixel)"
+    );
 }
 
 #[tokio::test]

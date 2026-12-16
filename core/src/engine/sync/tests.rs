@@ -205,6 +205,40 @@ fn the_servers_scope_replaces_the_local_one() {
     );
 }
 
+#[test]
+fn usage_follows_its_lineage_to_a_renamed_rule() {
+    // The phone's `social-daily` clashed with another device's: the server
+    // kept the phone's as `social-daily-2`, with the phone's lineage, and
+    // `social-daily` is now the other device's rule.
+    let mut t = T::joined();
+    let phone = t.engine.store.lineage_of("social-daily").unwrap().unwrap();
+    let today = t.engine.today();
+    let ten = Duration::from_secs(600);
+    t.engine.store.put_usage(phone, today, ten).unwrap();
+    let out = t.engine.sync_request().unwrap().unwrap();
+    let mut bundle = t.engine.bundle_value();
+    bundle["categories"] = out_categories(&t);
+    let mut theirs = bundle["rules"][0].clone();
+    theirs["spec"]["limit"] = json!("2h");
+    bundle["rules"][0]["id"] = json!("social-daily-2");
+    bundle["rules"].as_array_mut().unwrap().insert(0, theirs);
+    let other = Uuid::new_v4();
+    let answer = json!({ "version": 2, "scope": { "bundle": bundle,
+        "lineages": { "social-daily": other, "social-daily-2": phone.0 } } });
+    t.answer(&out, 200, answer);
+
+    assert_eq!(t.limit("social-daily"), "2h");
+    assert_eq!(t.limit("social-daily-2"), "30m");
+    let s = &t.engine.store;
+    assert_eq!(s.lineage_of("social-daily-2").unwrap(), Some(phone));
+    assert_eq!(
+        s.lineage_of("social-daily").unwrap(),
+        Some(LineageId(other))
+    );
+    // Not moved onto the other device's rule.
+    assert_eq!(s.usage(0).unwrap(), [(phone, today, ten)]);
+}
+
 fn out_categories(t: &T) -> Value {
     serde_json::to_value(t.engine.ruleset.categories.values().collect::<Vec<_>>()).unwrap()
 }

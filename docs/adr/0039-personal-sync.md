@@ -50,6 +50,17 @@ phone is offline much of the day.
     differ are judged (tighten now, loosen after 24 h, cancellable). Its
     waiting changes follow as changes. Both devices end with the union;
     while a looser version waits, the stricter one applies on both.
+  - **Rules are told apart by lineage, not only by id.** Ids are unique
+    within a device, so two devices may each have made a `budget`. A
+    joining device's rule is the server's rule of the same id only if it is
+    identical or has the same budget lineage (a device that left and joins
+    again). Otherwise both are kept: the device's moves to a free id
+    (`budget-2`), keeps its lineage (and so its usage), gets the device's
+    name after its own (`Social (pixel)`), and its exceptions and waiting
+    changes follow the new id. Categories of one id are still one category
+    (the union of both): their ids come from their names.
+  - Apps give new rules ids with a random part (`budget-k7mq2x`), so rules
+    made apart do not clash in the first place, while syncing or offline.
 - **Transport, v0: HTTP.** `POST /api/v1/sync` with the device token,
   answered at once. The device syncs every 30 s while it can reach the
   server, and right after each edit. Messages follow protocol.md's shapes,
@@ -87,6 +98,11 @@ phone is offline much of the day.
 - When the second device joins, the first device's rules win: what only the
   second had would have to be removed, which is a loosen, so it could not
   happen at once anyway; merging is simpler and loses nothing.
+- A rule of the same id is the same rule, judged as a change (the first
+  version of this ADR): on the owner's devices, two unrelated rules both
+  named `budget` by the apps became one, and in dev mode the joining
+  device's replaced the other at once. Telling rules apart by their
+  targets instead would still let one schedule's hours replace another's.
 - WebSocket first: server push is nicer but a held connection is more
   work on Android; a 30 s poll is enough for one person's devices.
 

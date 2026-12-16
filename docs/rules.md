@@ -47,7 +47,10 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
 ## 2. Rule types
 
 All rules have: `id`, `owner` (§3), `subject` (§3), `type`, `spec`,
-`schema_version`, `enabled`, `author`, `effective_at`.
+`schema_version`, `enabled`, `author`, `effective_at`. The apps give a new
+rule an id with a random part (`budget-k7mq2x`), so rules made on two
+devices never share one ([ADR 0039](adr/0039-personal-sync.md)); files may
+use any valid id.
 
 | Type | Spec (indicative) |
 |---|---|

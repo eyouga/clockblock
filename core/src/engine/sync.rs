@@ -559,9 +559,12 @@ impl Engine {
                 }
             }
             s.replace_pending(&pending)?;
-            for (rule, l) in &scope.lineages {
-                s.adopt_lineage(rule, LineageId(*l))?;
-            }
+            let lineages = scope
+                .lineages
+                .iter()
+                .map(|(rule, l)| (rule.clone(), LineageId(*l)))
+                .collect();
+            s.adopt_lineages(&lineages)?;
             s.audit(
                 now.wall.0,
                 "scope_synced",

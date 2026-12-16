@@ -23,7 +23,9 @@ use clockblock_model::category::{Category, CategoryId};
 use clockblock_model::change::Direction;
 use clockblock_model::ids::{DeviceId, UserId};
 use clockblock_model::rules::RuleDef;
-use clockblock_model::scope::{self, Desired, ItemKind, SETTINGS_ID, Scope, union_category};
+use clockblock_model::scope::{
+    self, Desired, ItemKind, SETTINGS_ID, Scope, free_id, rename_rule_refs, union_category,
+};
 use clockblock_model::time::UnixMillis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -838,8 +840,107 @@ async fn import(db: &impl GenericClient, ctx: &Ctx, join: ParsedJoin) -> Result<
 
 /// A later device: each of its items is a change to the account's scope,
 /// never a removal. A category both have becomes their union.
-async fn merge(db: &impl GenericClient, ctx: &Ctx, join: ParsedJoin) -> Result<(), SyncError> {
+/// The account's budget lineages by rule id, retired ids included.
+async fn all_lineages(
+    db: &impl GenericClient,
+    user: UserId,
+) -> Result<BTreeMap<String, Uuid>, DbError> {
+    Ok(db
+        .query(
+            "SELECT rule_id, lineage FROM rule_lineages WHERE user_id = $1",
+            &[&user.0],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get::<_, String>(0), r.get::<_, Uuid>(1)))
+        .collect())
+}
+
+/// A joining device's rules that clash with the account's: same id, but
+/// another rule (not the same definition, not the same budget lineage).
+/// Both are kept: the device's gets a free id, old id → new id.
+fn clashes(
+    current: &Scope,
+    lineages: &BTreeMap<String, Uuid>,
+    join: &ParsedJoin,
+) -> BTreeMap<String, String> {
+    let mut taken: HashSet<String> = lineages.keys().cloned().collect();
+    taken.extend(current.rules.iter().map(|r| r.id.clone()));
+    taken.extend(join.bundle.rules.iter().map(|r| r.id.clone()));
+    let mut renamed = BTreeMap::new();
+    for r in &join.bundle.rules {
+        let Some(theirs) = current.rules.iter().find(|t| t.id == r.id) else {
+            continue;
+        };
+        let same_lineage = join
+            .lineages
+            .get(&r.id)
+            .is_some_and(|l| lineages.get(&r.id) == Some(l));
+        if theirs == r || same_lineage {
+            continue;
+        }
+        let id = free_id(&r.id, |id| taken.contains(id));
+        taken.insert(id.clone());
+        renamed.insert(r.id.clone(), id);
+    }
+    renamed
+}
+
+async fn merge(db: &impl GenericClient, ctx: &Ctx, mut join: ParsedJoin) -> Result<(), SyncError> {
     let current = load(db, ctx.user).await?;
+    let lineages = all_lineages(db, ctx.user).await?;
+    // Rules are told apart by id within a device only: two devices can each
+    // have made a `budget`. Keep both rather than letting one replace the
+    // other (ADR 0039).
+    let renamed = clashes(&current, &lineages, &join);
+    let rename = |id: &mut String| {
+        if let Some(new) = renamed.get(id.as_str()) {
+            id.clone_from(new);
+        }
+    };
+    let device: Option<String> = if renamed.is_empty() {
+        None
+    } else {
+        db.query_opt("SELECT name FROM devices WHERE id = $1", &[&ctx.device.0])
+            .await?
+            .map(|row| row.get(0))
+    };
+    // Two rules of one name otherwise: say where this one came from.
+    let relabel = |r: &mut RuleDef| {
+        if let (true, false, Some(d)) = (renamed.contains_key(&r.id), r.name.is_empty(), &device) {
+            r.name = format!("{} ({d})", r.name);
+        }
+        rename(&mut r.id);
+        rename_rule_refs(r, &renamed);
+    };
+    join.bundle.rules.iter_mut().for_each(relabel);
+    for e in &mut join.pending {
+        if e.kind == ItemKind::Rule {
+            rename(&mut e.item_id);
+        }
+        if let Some(Def::Rule(r)) = &mut e.def {
+            relabel(r);
+        }
+    }
+    let mut by_id: BTreeMap<&str, &Uuid> = BTreeMap::new();
+    for (id, l) in &join.lineages {
+        by_id.insert(renamed.get(id).map_or(id.as_str(), String::as_str), l);
+    }
+    // A rule new to the account keeps the device's lineage, so its usage
+    // stays its own; a lineage already in use is never shared.
+    let used: HashSet<&Uuid> = lineages.values().collect();
+    for r in &join.bundle.rules {
+        if let Some(l) = by_id.get(r.id.as_str()) {
+            if !lineages.contains_key(&r.id) && !used.contains(l) {
+                db.execute(
+                    "INSERT INTO rule_lineages (user_id, rule_id, lineage) VALUES ($1, $2, $3) \
+                     ON CONFLICT DO NOTHING",
+                    &[&ctx.user.0, &r.id, *l],
+                )
+                .await?;
+            }
+        }
+    }
     let b = join.bundle;
     let mut edits = Vec::new();
     if let Some(s) = b.settings {
@@ -884,6 +985,7 @@ async fn merge(db: &impl GenericClient, ctx: &Ctx, join: ParsedJoin) -> Result<(
             "applied": count(Status::Applied),
             "pending": count(Status::Pending),
             "unchanged": count(Status::Unchanged),
+            "renamed": renamed,
         }),
     )
     .await?;

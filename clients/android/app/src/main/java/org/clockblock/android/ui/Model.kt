@@ -393,7 +393,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     fun ruleName(id: String): String = rule(id)["name"].str?.takeIf { it.isNotEmpty() } ?: id
 
     fun addRule(type: String, target: JsonElement? = null) {
-        val id = uniqueId(type, ruleIds.toSet())
+        val id = newRuleId(type)
         val targets = listOfNotNull(target)
         val workdays = listOf("mon", "tue", "wed", "thu", "fri")
         var name: String
@@ -612,6 +612,17 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             ?: t["app"].str?.let { AppCatalog.name(it) }
             ?: t["domain"].str
             ?: "?"
+
+    /**
+     * `budget-k7mq2x`: the random part keeps rules made apart, on two devices
+     * of one account, from sharing an id; a merge would otherwise take one for
+     * a change of the other (ADR 0039). Unambiguous letters and digits only.
+     */
+    private fun newRuleId(type: String): String {
+        val alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
+        val suffix = (1..6).map { alphabet.random() }.joinToString("")
+        return uniqueId("$type-$suffix", ruleIds.toSet())
+    }
 
     private fun uniqueId(base: String, taken: Set<String>): String {
         var n = 1

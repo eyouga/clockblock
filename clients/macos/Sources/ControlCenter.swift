@@ -337,7 +337,7 @@ final class ControlCenter: ObservableObject {
     }
 
     func addRule(_ type: String, target: JSON? = nil) {
-        let id = uniqueId(type, taken: Set(ruleIds))
+        let id = newRuleId(type)
         let targets: JSON = target.map { .array([$0]) } ?? .array([])
         let workdays: JSON = ["mon", "tue", "wed", "thu", "fri"]
         var spec: JSON
@@ -578,6 +578,15 @@ final class ControlCenter: ObservableObject {
         if let a = t["app"].string { return AppCatalog.shared.name(a) }
         if let d = t["domain"].string { return d }
         return "?"
+    }
+
+    /// `budget-k7mq2x`: the random part keeps rules made apart, on two
+    /// devices of one account, from sharing an id; a merge would otherwise
+    /// take one for a change of the other (ADR 0039).
+    private func newRuleId(_ type: String) -> String {
+        let alphabet = Array("abcdefghijkmnpqrstuvwxyz23456789")
+        let suffix = String((0..<6).map { _ in alphabet.randomElement()! })
+        return uniqueId("\(type)-\(suffix)", taken: Set(ruleIds))
     }
 
     private func uniqueId(_ base: String, taken: Set<String>) -> String {

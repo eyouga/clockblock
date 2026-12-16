@@ -3,6 +3,7 @@
 //! Plain rows with JSON definitions. Every write that belongs to one logical
 //! change goes through [`Store::transaction`].
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -269,14 +270,19 @@ impl Store {
         Ok(found.and_then(|s| s.parse().ok()).map(LineageId))
     }
 
-    /// Gives a rule the server's lineage; its usage follows
-    /// ([ADR 0039](../../docs/adr/0039-personal-sync.md)).
-    pub fn adopt_lineage(&self, rule_id: &str, lineage: LineageId) -> Result<()> {
-        let new = lineage.0.to_string();
-        if let Some(old) = self.lineage_of(rule_id)? {
+    /// Takes the server's lineages by rule id (ADR 0039). Usage follows
+    /// its lineage: kept when the lineage lives on (under this rule id or
+    /// another), moved to the rule's new lineage when the server dropped it.
+    pub fn adopt_lineages(&self, server: &BTreeMap<String, LineageId>) -> Result<()> {
+        let kept: HashSet<String> = server.values().map(|l| l.0.to_string()).collect();
+        for (rule_id, lineage) in server {
+            let new = lineage.0.to_string();
+            let Some(old) = self.lineage_of(rule_id)? else {
+                continue;
+            };
             let old = old.0.to_string();
-            if old == new {
-                return Ok(());
+            if old == new || kept.contains(&old) {
+                continue;
             }
             self.conn.execute(
                 "INSERT INTO usage (lineage, window_day, ms)
@@ -287,13 +293,18 @@ impl Store {
             self.conn
                 .execute("DELETE FROM usage WHERE lineage = ?1", [&old])?;
         }
-        // The id another rule held it under, if any, gets a fresh one later.
-        self.conn
-            .execute("DELETE FROM lineages WHERE lineage = ?1", [&new])?;
-        self.conn.execute(
-            "INSERT OR REPLACE INTO lineages (rule_id, lineage) VALUES (?1, ?2)",
-            params![rule_id, new],
-        )?;
+        for (rule_id, lineage) in server {
+            let new = lineage.0.to_string();
+            // A lineage belongs to one rule id.
+            self.conn.execute(
+                "DELETE FROM lineages WHERE lineage = ?1 AND rule_id != ?2",
+                params![new, rule_id],
+            )?;
+            self.conn.execute(
+                "INSERT OR REPLACE INTO lineages (rule_id, lineage) VALUES (?1, ?2)",
+                params![rule_id, new],
+            )?;
+        }
         Ok(())
     }
 

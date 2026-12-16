@@ -156,7 +156,9 @@ POST /api/v1/sync           Authorization: Bearer <token>
   account's first device imports it as it is (waiting changes keep their
   due times, within the policy). A later device merges: each of its items
   becomes a change, nothing is removed, a category both have becomes the
-  union of their matchers.
+  union of their matchers. A rule with an id the server has, but neither
+  identical nor of the same lineage (`join.lineages`), is another rule:
+  both are kept, the device's under a free id (`budget-2`).
 - `409 join_required`: send `join`. `422 refused`: with every waiting
   change applied the rules would be invalid; nothing was kept, the device
   drops its edits, shows the message and syncs again. `401`: the device was
