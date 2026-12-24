@@ -48,7 +48,11 @@ offers premade categories.
   `server/src/scope/device_tests.rs` runs two real cores against the
   server.
   `proto/openapi.yaml` lists the routes; a test keeps the two in step.
-  The owner's Authentik (on the NAS) is unreachable for now: OIDC waits.
+  The owner's identity provider is Authelia, on the `def-jam` cluster:
+  reachable, so OIDC sign-in can start. It has no back-channel logout
+  ([ADR 0007](docs/adr/0007-device-tokens-and-deprovisioning.md)): only
+  re-validation covers it.
+  `nix build .#server-image` makes the container image (ADR 0040).
 
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.

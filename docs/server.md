@@ -176,6 +176,15 @@ answer "why is this blocked / allowed".
   (database answers within 2 s and has this server's schema; `503` with a
   generic reason otherwise, details in the log).
 - Stops on SIGTERM or Ctrl-C after open requests finish.
+- Container image ([ADR 0040](adr/0040-container-image.md)):
+  `nix build .#server-image` (amd64; `.#server-image-arm64`), on Linux or
+  macOS. It holds one static binary and nothing else: no shell, no root, no
+  writable path. It listens on `0.0.0.0:8080` and runs `serve --migrate`;
+  give it `CLOCKBLOCK_DATABASE_URL`, and `CLOCKBLOCK_PUBLIC_URL` behind a
+  proxy. `scripts/push-server-image.sh <registry>/<owner>/clockblock-server`
+  pushes it and prints the reference to deploy, by digest.
+- Operator commands in the container go through the binary itself:
+  `kubectl exec deploy/clockblock -- /bin/clockblock-server user list`.
 - Metrics: request rates, sync sessions, ingest lag, rollup lag, devices not
   reporting, push failures.
 - Horizontal scaling: not a goal for v1; single instance + Postgres. Keep

@@ -61,8 +61,10 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    debt ledger.
 5. **Directory**: circles, memberships, grants, incoming caps, effective
    permissions, child profiles, approvals, push.
-6. **Packaging**: Docker image and NixOS module (earlier if dogfooding
-   needs it).
+6. **Packaging**: container image, built ahead of its turn to run the
+   server on the owner's cluster
+   ([ADR 0040](adr/0040-container-image.md)): `nix build .#server-image`.
+   Next: NixOS module.
 
 Scope:
 - `auth`: OIDC login (web), admin claim, JIT users.

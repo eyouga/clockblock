@@ -4,6 +4,11 @@
   # Development shell: `nix develop` (Rust with the Android targets,
   # cargo-ndk, JDK 17, Gradle, Node for the extension tests, PostgreSQL
   # for the server tests and `scripts/dev-postgres.sh`).
+  # Packages: `clockblock-server`, a static Linux binary, and
+  # `server-image`, a container image holding only that binary
+  # (docs/server.md §6). Both build on macOS too: the server is pure Rust,
+  # so cross-compiling needs no C toolchain. `scripts/push-server-image.sh`
+  # sends the image to a registry.
   # The Android SDK itself comes from Android Studio (ANDROID_HOME); the
   # Gradle build installs the NDK it needs into it.
   inputs = {
@@ -14,13 +19,89 @@
     };
   };
 
-  outputs = { nixpkgs, fenix, ... }:
+  outputs = { self, nixpkgs, fenix, ... }:
     let
       systems = [ "aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system:
         f nixpkgs.legacyPackages.${system} fenix.packages.${system});
+      version = (nixpkgs.lib.importTOML ./Cargo.toml).workspace.package.version;
+
+      # The Rust workspace only: a change to the apps or the docs doesn't
+      # rebuild the server. Cargo wants every member's manifest and sources.
+      serverSource = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./model
+          ./core
+          ./desktop
+          ./mobile
+          ./server
+        ];
+      };
+
+      # The server for one Linux architecture: "x86_64" or "aarch64".
+      serverFor = pkgs: fx: arch:
+        let
+          target = "${arch}-unknown-linux-musl";
+          rust = fx.combine [
+            fx.stable.cargo
+            fx.stable.rustc
+            fx.targets.${target}.stable.rust-std
+          ];
+        in
+        pkgs.stdenv.mkDerivation {
+          pname = "clockblock-server";
+          inherit version;
+          src = serverSource;
+          cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+          nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook ];
+          # Rust's own linker and musl: static, whatever builds it.
+          env."CARGO_TARGET_${pkgs.lib.toUpper arch}_UNKNOWN_LINUX_MUSL_LINKER" = "rust-lld";
+          buildPhase = ''
+            runHook preBuild
+            cargo build --release --offline --locked --target ${target} -p clockblock-server
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 target/${target}/release/clockblock-server -t $out/bin
+            runHook postInstall
+          '';
+          # The tests need a PostgreSQL server: `cargo test`, not here.
+          doCheck = false;
+          # A Linux binary; the build machine's strip may not know it.
+          dontStrip = true;
+          dontPatchELF = true;
+          meta.mainProgram = "clockblock-server";
+        };
+
+      # No shell, no libc, no root: `kubectl exec … -- /bin/clockblock-server`
+      # is the way in.
+      imageFor = pkgs: fx: arch:
+        pkgs.dockerTools.buildLayeredImage {
+          name = "clockblock-server";
+          # Which commit it is, not just which version.
+          tag = "${version}-${self.shortRev or "dirty"}";
+          architecture = { x86_64 = "amd64"; aarch64 = "arm64"; }.${arch};
+          contents = [ (serverFor pkgs fx arch) ];
+          config = {
+            Entrypoint = [ "/bin/clockblock-server" ];
+            Cmd = [ "serve" "--migrate" ];
+            Env = [ "CLOCKBLOCK_LISTEN=0.0.0.0:8080" ];
+            ExposedPorts."8080/tcp" = { };
+            User = "65532:65532";
+          };
+        };
     in
     {
+      packages = forAll (pkgs: fx: {
+        clockblock-server = serverFor pkgs fx "x86_64";
+        server-image = imageFor pkgs fx "x86_64";
+        server-image-arm64 = imageFor pkgs fx "aarch64";
+      });
+
       devShells = forAll (pkgs: fx:
         let
           rust = fx.combine [
