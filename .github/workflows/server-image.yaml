@@ -1,0 +1,46 @@
+# Tests the server, builds its container image and publishes it as
+# ghcr.io/<owner>/clockblock-server:<version> (ADR 0040), when a tag
+# `server-v<version>` is pushed:
+#
+#   git tag server-v0.0.1 && git push origin server-v0.0.1
+#
+# The run's summary has the reference to deploy, by digest.
+name: server image
+
+on:
+  push:
+    tags: ["server-v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency: server-image
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: The tag is Cargo.toml's version
+        run: |
+          version=$(nix eval --raw .#clockblock-server.version)
+          if [ "$GITHUB_REF_NAME" != "server-v$version" ]; then
+            echo "::error::$GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+      - name: Tests
+        run: nix develop .#server -c cargo test --locked -p clockblock-model -p clockblock-server
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/clockblock-server
+        run: |
+          echo "$GH_TOKEN" | nix run --inputs-from . nixpkgs#skopeo -- login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ref=$(scripts/push-server-image.sh "$IMAGE" "${GITHUB_REF_NAME#server-v}")
+          # Four spaces: a code block in the summary.
+          echo "    $ref" | tee -a "$GITHUB_STEP_SUMMARY"

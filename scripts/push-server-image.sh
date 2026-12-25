@@ -2,8 +2,11 @@
 # Builds the server's container image from the last commit and pushes it to a
 # registry, then prints the reference to deploy, by digest (ADR 0040).
 #
-#   scripts/push-server-image.sh <registry>/<owner>/clockblock-server
+#   scripts/push-server-image.sh <registry>/<owner>/clockblock-server [<tag>]
 #   scripts/push-server-image.sh          only builds, and prints the digest
+#
+# The tag is <version>-<commit> unless given. Releases go through
+# .github/workflows/server-image.yaml, which calls this.
 #
 # Sign in once first, with a token that can write packages:
 #   nix run nixpkgs#skopeo -- login <registry>
@@ -20,7 +23,7 @@ skopeo() { nix shell --inputs-from . nixpkgs#skopeo -c skopeo --insecure-policy 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 nix build .#server-image -o "$tmp/image"
-tag=$(nix eval --raw .#server-image.imageTag)
+tag=${2:-$(nix eval --raw .#server-image.imageTag)}
 # Through a local layout, so the digest is known before anything is sent.
 skopeo copy --quiet --digestfile "$tmp/digest" "docker-archive:$tmp/image" "oci:$tmp/layout:$tag"
 if [ -n "$dest" ]; then

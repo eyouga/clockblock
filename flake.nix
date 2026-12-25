@@ -92,6 +92,7 @@
             Env = [ "CLOCKBLOCK_LISTEN=0.0.0.0:8080" ];
             ExposedPorts."8080/tcp" = { };
             User = "65532:65532";
+            Labels."org.opencontainers.image.source" = "https://github.com/eyouga/clockblock";
           };
         };
     in
@@ -121,6 +122,11 @@
               export ANDROID_HOME="''${ANDROID_HOME:-$HOME/Library/Android/sdk}"
               export JAVA_HOME="${pkgs.jdk17.home}"
             '';
+          };
+          # Only what the server's tests need, for CI. A newer PostgreSQL than
+          # the default shell's, so both get tested.
+          server = pkgs.mkShell {
+            packages = [ fx.stable.cargo fx.stable.rustc pkgs.postgresql_18 ];
           };
         });
     };

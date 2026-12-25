@@ -4,7 +4,8 @@
 
 ADR 0028 switched to **local first**. Usable standalone clients exist on
 macOS (with the Zen/Firefox extension) and Android, and the owner runs them
-daily. Everything is merged into `main`; there is no remote yet.
+daily. Public since 2026-12-25 at <https://github.com/eyouga/clockblock>, with
+no license yet (Q1). `main` is behind `server-skeleton`, where M4 is.
 
 Since the first clients: test blocks (ADR 0034), categories with includes,
 exceptions, site sections and premade templates (ADR 0035, one file per
@@ -52,7 +53,9 @@ offers premade categories.
   reachable, so OIDC sign-in can start. It has no back-channel logout
   ([ADR 0007](docs/adr/0007-device-tokens-and-deprovisioning.md)): only
   re-validation covers it.
-  `nix build .#server-image` makes the container image (ADR 0040).
+  `nix build .#server-image` makes the container image (ADR 0040); a
+  `server-v*` tag publishes it. How a cluster deploys it isn't in
+  this repository.
 
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.

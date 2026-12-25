@@ -63,8 +63,9 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    permissions, child profiles, approvals, push.
 6. **Packaging**: container image, built ahead of its turn to run the
    server on the owner's cluster
-   ([ADR 0040](adr/0040-container-image.md)): `nix build .#server-image`.
-   Next: NixOS module.
+   ([ADR 0040](adr/0040-container-image.md)): `nix build .#server-image`,
+   published on ghcr.io by GitHub for each `server-v*` tag. Next: NixOS
+   module.
 
 Scope:
 - `auth`: OIDC login (web), admin claim, JIT users.

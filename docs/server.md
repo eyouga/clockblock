@@ -181,8 +181,10 @@ answer "why is this blocked / allowed".
   macOS. It holds one static binary and nothing else: no shell, no root, no
   writable path. It listens on `0.0.0.0:8080` and runs `serve --migrate`;
   give it `CLOCKBLOCK_DATABASE_URL`, and `CLOCKBLOCK_PUBLIC_URL` behind a
-  proxy. `scripts/push-server-image.sh <registry>/<owner>/clockblock-server`
-  pushes it and prints the reference to deploy, by digest.
+  proxy. Published as `ghcr.io/eyouga/clockblock-server:<version>` when a tag
+  `server-v<version>` is pushed; deploy it by the digest the run prints.
+  `scripts/push-server-image.sh <registry>/<owner>/clockblock-server` pushes a
+  build of your own.
 - Operator commands in the container go through the binary itself:
   `kubectl exec deploy/clockblock -- /bin/clockblock-server user list`.
 - Metrics: request rates, sync sessions, ingest lag, rollup lag, devices not
