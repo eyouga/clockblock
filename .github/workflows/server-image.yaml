@@ -2,7 +2,7 @@
 # ghcr.io/<owner>/clockblock-server:<version> (ADR 0040), when a tag
 # `server-v<version>` is pushed:
 #
-#   git tag server-v0.0.1 && git push origin server-v0.0.1
+#   git tag server-v0.0.2 && git push origin server-v0.0.2
 #
 # The run's summary has the reference to deploy, by digest.
 name: server image
@@ -33,8 +33,23 @@ jobs:
             echo "::error::$GITHUB_REF_NAME, but Cargo.toml says $version"
             exit 1
           fi
+      # Exceptions, with the reason, in .cargo/audit.toml.
+      - name: No known vulnerability in the dependencies
+        run: nix run --inputs-from . nixpkgs#cargo-audit -- audit
       - name: Tests
         run: nix develop .#server -c cargo test --locked -p clockblock-model -p clockblock-server
+      # Not the test build: the static binary that goes in the image. No
+      # database here, so `check` as a whole fails; the provider must answer.
+      - name: The binary starts and speaks HTTPS
+        env:
+          CLOCKBLOCK_DATABASE_URL: host=/nonexistent
+          CLOCKBLOCK_PUBLIC_URL: https://clockblock.example.org
+          CLOCKBLOCK_OIDC_ISSUER: https://accounts.google.com
+          CLOCKBLOCK_OIDC_CLIENT_ID: none
+        run: |
+          nix build .#clockblock-server
+          result/bin/clockblock-server check | tee found || true
+          grep -q '^ok .*oidc' found
       - name: Build and publish
         env:
           GH_TOKEN: ${{ github.token }}
