@@ -108,12 +108,7 @@ mod tests {
 
     #[tokio::test]
     async fn not_ready_until_migrated() {
-        let state = AppState {
-            pool: testing::empty_database().await,
-            clock: testing::clock(),
-            public_url: None,
-            dev_mode: false,
-        };
+        let state = testing::state_on(testing::empty_database().await, testing::clock());
         let (status, body) = get_path(state.clone(), "/readyz").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body.contains("schema not current"), "{body}");

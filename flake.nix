@@ -6,9 +6,9 @@
   # for the server tests and `scripts/dev-postgres.sh`).
   # Packages: `clockblock-server`, a static Linux binary, and
   # `server-image`, a container image holding only that binary
-  # (docs/server.md §6). Both build on macOS too: the server is pure Rust,
-  # so cross-compiling needs no C toolchain. `scripts/push-server-image.sh`
-  # sends the image to a registry.
+  # (docs/server.md §6). Both build on macOS too: the only C is ring's, and
+  # clang alone compiles it. `scripts/push-server-image.sh` sends the image
+  # to a registry.
   # The Android SDK itself comes from Android Studio (ANDROID_HOME); the
   # Gradle build installs the NDK it needs into it.
   inputs = {
@@ -45,6 +45,7 @@
       serverFor = pkgs: fx: arch:
         let
           target = "${arch}-unknown-linux-musl";
+          targetVar = "${arch}_unknown_linux_musl";
           rust = fx.combine [
             fx.stable.cargo
             fx.stable.rustc
@@ -58,7 +59,16 @@
           cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
           nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook ];
           # Rust's own linker and musl: static, whatever builds it.
-          env."CARGO_TARGET_${pkgs.lib.toUpper arch}_UNKNOWN_LINUX_MUSL_LINKER" = "rust-lld";
+          # ring (TLS) has C and assembly: clang targets Linux from anywhere,
+          # and ring needs no libc headers when told so. The last flag skips
+          # mm_malloc.h, which clang's x86 intrinsics include and which wants
+          # stdlib.h.
+          env = {
+            "CARGO_TARGET_${pkgs.lib.toUpper targetVar}_LINKER" = "rust-lld";
+            "CC_${targetVar}" = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+            "AR_${targetVar}" = "${pkgs.llvmPackages.bintools-unwrapped}/bin/llvm-ar";
+            "CFLAGS_${targetVar}" = "-nostdlibinc -DRING_CORE_NOSTDLIBINC=1 -D__MM_MALLOC_H";
+          };
           buildPhase = ''
             runHook preBuild
             cargo build --release --offline --locked --target ${target} -p clockblock-server

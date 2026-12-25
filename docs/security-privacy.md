@@ -56,7 +56,9 @@ Every view of someone else's durations/titles/URLs/bypass reasons is
 | Admin overreach | Admin usage visibility off by default, audited |
 | Server compromise | Secrets encrypted at rest (refresh tokens), DB credentials separate, minimal push payloads, optional DB encryption at rest (deployment) |
 | Push relay | Opaque payloads only |
-| Web attacks | CSRF, strict CSP, SameSite cookies, input validation via OpenAPI types |
+| Web attacks | CSRF tokens, strict CSP, `__Host-` SameSite cookies, input validation via OpenAPI types |
+| Stolen or injected sign-in code | PKCE, state, nonce, issuer check; the callback only works in the browser that started ([ADR 0041](adr/0041-web-sign-in-and-hardening.md)) |
+| Guessing enrollment codes, flooding | Limits per client address, size and time limits; only trusted proxies are believed about addresses |
 | Local IPC abuse | Socket permissions; UI user can only send intents |
 
 ## 5. Secrets
@@ -64,7 +66,9 @@ Every view of someone else's durations/titles/URLs/bypass reasons is
 - Device tokens: random 256-bit, stored as SHA-256 only
   ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
   Enrollment codes: 40-bit, single use, short-lived, stored as SHA-256.
-- OIDC refresh tokens: encrypted with a server key (env/secret, rotatable).
+- Web sessions: random 256-bit, stored as SHA-256 only.
+- The OIDC client secret: from the environment or a file, never logged.
+- OIDC refresh tokens (later): encrypted with a server key (env/secret, rotatable).
 - Client tokens in OS secure storage.
 
 ## 6. GDPR / data rights

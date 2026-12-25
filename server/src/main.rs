@@ -13,10 +13,12 @@ use clockblock_model::localtime::{LocalDateTime, iso_date};
 use clockblock_model::time::{Clock, SystemClock, UnixMillis};
 use clockblock_model::{duration_text, ids::UserId};
 use clockblock_server::audit::{self, Actor};
+use clockblock_server::check::{self, Level};
 use clockblock_server::config::Config;
 use clockblock_server::db::{self, Pool, migrate};
 use clockblock_server::{AppState, directory, ops};
 use tokio::net::TcpListener;
+use tokio_postgres::Client;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -43,6 +45,9 @@ enum Cmd {
     Migrate,
     /// Show the database schema state; exit status 1 unless it is current.
     Schema,
+    /// Check the settings, the database and the identity provider; exit
+    /// status 1 if something is broken. Changes nothing.
+    Check,
     /// Accounts.
     #[command(subcommand)]
     User(UserCmd),
@@ -66,6 +71,17 @@ enum UserCmd {
     },
     /// List accounts.
     List,
+    /// Shut an account: signed out at once, can't sign in, devices refused.
+    /// Nothing is deleted.
+    Disable {
+        /// User id, or name if only one user has it.
+        user: String,
+    },
+    /// Open a disabled account again.
+    Enable {
+        /// User id, or name if only one user has it.
+        user: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -131,6 +147,7 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     match command {
         Cmd::Serve { migrate } => {
+            let state = AppState::new(pool.clone(), clock, &config)?;
             migrate::prepare(&pool, migrate).await?;
             let instance = ops::instance_id(&*pool.get().await?).await?;
             let listener = TcpListener::bind(config.listen).await?;
@@ -140,15 +157,17 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
                 version = env!("CARGO_PKG_VERSION"),
                 "clockblock-server ready"
             );
-            if config.dev_mode {
-                tracing::warn!("dev_mode is on: devices in dev mode skip every waiting period");
+            check::settings(&config)
+                .iter()
+                .for_each(check::Finding::log);
+            if let Some(provider) = state.oidc.clone() {
+                // Aside: devices don't need the provider, so nor does starting.
+                let now = state.clock.now().wall;
+                tokio::spawn(async move {
+                    let found = check::provider(&provider, now).await;
+                    found.iter().for_each(check::Finding::log);
+                });
             }
-            let state = AppState {
-                pool,
-                clock,
-                public_url: config.public_url.clone(),
-                dev_mode: config.dev_mode,
-            };
             clockblock_server::serve(listener, state, shutdown_signal()).await?;
             tracing::info!("stopped");
             Ok(ExitCode::SUCCESS)
@@ -180,6 +199,27 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
+            })
+        }
+        Cmd::Check => {
+            let mut found = check::settings(&config);
+            found.push(check::database(&pool).await);
+            let state = AppState::new(pool, clock, &config)?;
+            if let Some(provider) = &state.oidc {
+                found.extend(check::provider(provider, state.clock.now().wall).await);
+            }
+            for f in &found {
+                let level = match f.level {
+                    Level::Ok => "ok     ",
+                    Level::Warning => "warning",
+                    Level::Broken => "BROKEN ",
+                };
+                println!("{level}  {}: {}", f.about, f.message);
+            }
+            Ok(if found.iter().any(|f| f.level == Level::Broken) {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
             })
         }
         Cmd::User(cmd) => {
@@ -237,13 +277,30 @@ async fn user_command(pool: &Pool, now: UnixMillis, cmd: UserCmd) -> Result<(), 
                         u.display_name,
                         u.status,
                         if u.has_login { "yes" } else { "no" }.into(),
+                        if u.is_admin { "yes" } else { "no" }.into(),
                         when(u.created_at),
                     ]
                 })
                 .collect();
-            table(&["ID", "NAME", "STATUS", "LOGIN", "CREATED"], rows);
+            table(&["ID", "NAME", "STATUS", "LOGIN", "ADMIN", "CREATED"], rows);
         }
+        UserCmd::Disable { user } => enable(&mut db, now, &user, false).await?,
+        UserCmd::Enable { user } => enable(&mut db, now, &user, true).await?,
     }
+    Ok(())
+}
+
+async fn enable(
+    db: &mut Client,
+    now: UnixMillis,
+    user: &str,
+    enabled: bool,
+) -> Result<(), Box<dyn Error>> {
+    let user = directory::find_user(db, user).await?;
+    let changed = directory::set_user_enabled(db, now, Actor::Operator, user.id, enabled).await?;
+    let state = if enabled { "enabled" } else { "disabled" };
+    let already = if changed { "now" } else { "already" };
+    println!("{} ({}) is {already} {state}", user.display_name, user.id.0);
     Ok(())
 }
 

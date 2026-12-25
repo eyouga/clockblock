@@ -111,7 +111,8 @@ GET /api/v1/device          Authorization: Bearer <token>
   anyone with `manage_devices` over them, or by an operator on the command
   line ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
   Format and errors in `proto/openapi.yaml`; every failure to use a code is
-  `invalid_code`. Codes only for now; app login with PKCE comes with the
+  `invalid_code`. Too many attempts from one address answer
+  `429 too_many_requests` with `Retry-After`. Codes only for now; app login with PKCE comes with the
   mobile and desktop apps.
 - `sync_url` is null when the server has no `public_url`: the device derives
   it from the address it enrolled with (`http`→`ws`, `https`→`wss`, plus

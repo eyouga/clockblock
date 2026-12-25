@@ -46,9 +46,10 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
 2. **Devices** (done): operator accounts and enrollment codes on the
    command line, enrollment, device tokens, revocation, audit log
    ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
-   **Sign-in** follows once an identity provider is reachable: OIDC login
-   with the admin claim, JIT users, sessions, link codes (an operator's
-   account gets its login), a minimal page to issue codes.
+   **Sign-in** (done, [ADR 0041](adr/0041-web-sign-in-and-hardening.md)):
+   OIDC login with the admin claim, JIT users, sessions, a minimal page to
+   issue codes, limits per client address, `check`. Next: link codes (an
+   operator's account gets its login), re-validation, back-channel logout.
 3. **Personal sync** ([ADR 0039](adr/0039-personal-sync.md)): the personal
    scope (rules, categories, settings) on the server, changed through
    change requests with the personal policy; the first device imports its

@@ -113,6 +113,7 @@ recategorisation); history views recompute. Option per instance:
 Spec lives in `proto/openapi.yaml`, written before code.
 
 ```
+/                         the page: your devices, a code for a new one (ADR 0041)
 /api/v1/auth/*            login, callback, logout, backchannel-logout
 /api/v1/me                current user, circles, grants held and granted
 /api/v1/users/*           admin user management
@@ -148,13 +149,23 @@ answer "why is this blocked / allowed".
   |---|---|---|
   | `listen` | `CLOCKBLOCK_LISTEN` | `127.0.0.1:8080` |
   | `public_url` | `CLOCKBLOCK_PUBLIC_URL` | none; `https://host[/path]` behind the proxy, gives devices their `sync_url` |
+  | `trusted_proxies` | `CLOCKBLOCK_TRUSTED_PROXIES` | none; networks or addresses (comma-separated in the variable) whose `X-Forwarded-For` is believed. Set it behind a proxy: limits are per client address |
   | `dev_mode` | `CLOCKBLOCK_DEV_MODE` | `false`; `true` honours devices in dev mode: their changes apply at once ([ADR 0039](adr/0039-personal-sync.md)). Only to try clockblock out |
   | `database.url` | `CLOCKBLOCK_DATABASE_URL` | required; libpq URL or `key=value` pairs |
   | `database.max_connections` | `CLOCKBLOCK_DATABASE_MAX_CONNECTIONS` | 10 |
+  | `oidc.issuer` | `CLOCKBLOCK_OIDC_ISSUER` | none: no signing in. Exactly as the provider writes it; needs an `https://` `public_url` |
+  | `oidc.client_id` | `CLOCKBLOCK_OIDC_CLIENT_ID` | required with an issuer |
+  | `oidc.client_secret` | `CLOCKBLOCK_OIDC_CLIENT_SECRET` | none: a public client |
+  | `oidc.client_secret_file` | `CLOCKBLOCK_OIDC_CLIENT_SECRET_FILE` | none; read at startup, instead of `client_secret` |
+  | `oidc.scopes` | `CLOCKBLOCK_OIDC_SCOPES` | `profile`, on top of `openid` (space-separated in the variable) |
+  | `oidc.admin_claim` | `CLOCKBLOCK_OIDC_ADMIN_CLAIM` | none; a claim, or a path to one (`realm_access.roles`) |
+  | `oidc.admin_value` | `CLOCKBLOCK_OIDC_ADMIN_VALUE` | none; goes with `admin_claim` |
+  | `oidc.name` | `CLOCKBLOCK_OIDC_NAME` | the issuer's host; for the sign-in button |
+  | `oidc.ca_file` | `CLOCKBLOCK_OIDC_CA_FILE` | none; PEM authorities to trust instead of the public ones |
   | (logs) | `CLOCKBLOCK_LOG` | `info,tokio_postgres=warn` (tracing filter) |
 
-  Coming with their slices: OIDC issuer/client, admin claim, retention
-  maxima, push relay URL.
+  An empty `CLOCKBLOCK_OIDC_*` variable counts as not set. Coming with their
+  slices: retention maxima, push relay URL.
 - Everything user-facing (rules, defaults, circles) in the DB via UI/API.
 - Optional git mode: a directory of rule bundles applied on startup/reload,
   see [rules.md](rules.md#9-ui-export-import-git-mode).
@@ -162,9 +173,12 @@ answer "why is this blocked / allowed".
 ## 6. Operations
 
 - Commands: `clockblock-server serve [--migrate]`, `migrate`, `schema`
-  (state of the schema; exit status 1 unless current).
+  (state of the schema; exit status 1 unless current), `check` (settings,
+  database, identity provider; prints the redirect address to register; exit
+  status 1 if something is broken). `serve` logs the same findings.
 - Operator commands ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)),
   audited as `operator`: `user add <name>`, `user list`,
+  `user disable <user>`, `user enable <user>`,
   `device code <user> [--ttl 15m]`, `device list [--user <user>]`,
   `device revoke <device>`, `audit [--limit 20]`. Users and devices are
   named by id, or by name when only one has it.
@@ -175,13 +189,20 @@ answer "why is this blocked / allowed".
 - Probes: `/healthz` (process up, never touches the database), `/readyz`
   (database answers within 2 s and has this server's schema; `503` with a
   generic reason otherwise, details in the log).
+- The identity provider is not part of readiness: when it is down, devices
+  keep syncing and only signing in fails.
+- Put a reverse proxy in front for TLS and HSTS. The server limits tries per
+  client address, body sizes and request times itself
+  ([ADR 0041](adr/0041-web-sign-in-and-hardening.md)).
+- Outgoing connections: PostgreSQL, and the identity provider over HTTPS.
 - Stops on SIGTERM or Ctrl-C after open requests finish.
 - Container image ([ADR 0040](adr/0040-container-image.md)):
   `nix build .#server-image` (amd64; `.#server-image-arm64`), on Linux or
   macOS. It holds one static binary and nothing else: no shell, no root, no
   writable path. It listens on `0.0.0.0:8080` and runs `serve --migrate`;
-  give it `CLOCKBLOCK_DATABASE_URL`, and `CLOCKBLOCK_PUBLIC_URL` behind a
-  proxy. Published as `ghcr.io/eyouga/clockblock-server:<version>` when a tag
+  give it `CLOCKBLOCK_DATABASE_URL`, and behind a proxy
+  `CLOCKBLOCK_PUBLIC_URL`, `CLOCKBLOCK_TRUSTED_PROXIES` and the
+  `CLOCKBLOCK_OIDC_*` settings. Published as `ghcr.io/eyouga/clockblock-server:<version>` when a tag
   `server-v<version>` is pushed; deploy it by the digest the run prints.
   `scripts/push-server-image.sh <registry>/<owner>/clockblock-server` pushes a
   build of your own.

@@ -2,7 +2,7 @@
 //! Handlers parse, call a domain module and answer; they decide nothing.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequestParts, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -16,13 +16,17 @@ use crate::AppState;
 use crate::auth::{self, AuthError, DeviceAuth};
 use crate::db::DbError;
 use crate::directory::{self, DirectoryError, EnrollError, EnrollRequest};
+use crate::net::{self, TooMany};
 use crate::scope::{self, SyncError, SyncRequest, SyncResponse};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/devices/enroll", post(enroll))
         .route("/api/v1/device", get(this_device))
-        .route("/api/v1/sync", post(sync))
+        .route(
+            "/api/v1/sync",
+            post(sync).layer(DefaultBodyLimit::max(net::SYNC_BODY_LIMIT)),
+        )
 }
 
 /// An error answer: `{"error": <code for programs>, "message": <for people>}`.
@@ -37,12 +41,14 @@ pub enum ApiError {
     JoinRequired,
     /// The changes would leave the rules invalid; nothing was kept.
     Refused(String),
+    TooManyRequests(TooMany),
     /// Logged where it happened; the answer says nothing more.
     Internal,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let mut wait = None;
         let (status, code, message) = match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m),
             ApiError::InvalidCode => (
@@ -71,6 +77,15 @@ impl IntoResponse for ApiError {
                 SyncError::JoinRequired.to_string(),
             ),
             ApiError::Refused(m) => (StatusCode::UNPROCESSABLE_ENTITY, "refused", m),
+            ApiError::TooManyRequests(e) => {
+                let secs = e.seconds();
+                wait = Some(secs);
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too_many_requests",
+                    format!("too many tries: wait {secs} seconds"),
+                )
+            }
             ApiError::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
@@ -81,6 +96,10 @@ impl IntoResponse for ApiError {
         if status == StatusCode::UNAUTHORIZED {
             res.headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(secs) = wait {
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
         }
         res
     }
@@ -144,6 +163,18 @@ impl From<SyncError> for ApiError {
     }
 }
 
+/// Counts an attempt to enroll, before its body is read.
+struct EnrollAttempt;
+
+impl FromRequestParts<AppState> for EnrollAttempt {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        net::check(state, parts, &state.limits.enroll).map_err(ApiError::TooManyRequests)?;
+        Ok(EnrollAttempt)
+    }
+}
+
 /// `Authorization: Bearer <device token>`.
 impl FromRequestParts<AppState> for DeviceAuth {
     type Rejection = ApiError;
@@ -185,6 +216,7 @@ struct EnrolledBody {
 
 async fn enroll(
     State(state): State<AppState>,
+    _: EnrollAttempt,
     body: Result<Json<EnrollBody>, JsonRejection>,
 ) -> Result<(StatusCode, Json<EnrolledBody>), ApiError> {
     let Json(body) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
@@ -441,5 +473,78 @@ mod tests {
             (StatusCode::UNPROCESSABLE_ENTITY, &json!("refused"))
         );
         assert!(err["message"].as_str().unwrap().contains("social"));
+    }
+
+    #[tokio::test]
+    async fn enrollment_attempts_are_limited() {
+        let (state, clock) = testing::state().await;
+        let body = r#"{"code": "ABCD-EFGH", "name": "x", "platform": "macos"}"#;
+        for _ in 0..10 {
+            let (status, _) = call(&state, post_json("/api/v1/devices/enroll", body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        let res = crate::router(state.clone())
+            .oneshot(post_json("/api/v1/devices/enroll", body))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()[header::RETRY_AFTER], "6");
+        // Requests with a token neither count nor are stopped.
+        let (status, _) = call(&state, get_with(Some("cbd_0000"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        clock.advance(std::time::Duration::from_secs(6));
+        let (status, _) = call(&state, post_json("/api/v1/devices/enroll", body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn only_sync_takes_large_bodies() {
+        let (state, _clock) = testing::state().await;
+        let large = json!({ "name": "x".repeat(net::BODY_LIMIT) }).to_string();
+        let (status, err) = call(&state, post_json("/api/v1/devices/enroll", &large)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(err["message"].as_str().unwrap().contains("limit"), "{err}");
+
+        let code = new_code(&state).await;
+        let body = json!({ "code": code, "name": "biggie", "platform": "macos" });
+        let (_, enrolled) = call(
+            &state,
+            post_json("/api/v1/devices/enroll", &body.to_string()),
+        )
+        .await;
+        let token = enrolled["token"].as_str().unwrap();
+        let req = Request::post("/api/v1/sync")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(large))
+            .unwrap();
+        // Read whole; the device just hasn't joined yet.
+        let (status, err) = call(&state, req).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{err}");
+    }
+
+    /// RUSTSEC-2026-0650: strings inside strings used to get past the JSON
+    /// parser's depth limit and take the whole server down, with no code or
+    /// token needed.
+    #[tokio::test]
+    async fn hostile_json_is_an_error_not_a_crash() {
+        let (state, _clock) = testing::state().await;
+        // As deep as fits in a request.
+        let mut nested = "1".to_owned();
+        loop {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            let deeper = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+            if deeper.len() > net::BODY_LIMIT - 100 {
+                break;
+            }
+            nested = deeper;
+        }
+        let body = format!(
+            r#"{{"code":"ABCD-EFGH","name":"x","platform":"macos","capabilities":{nested}}}"#
+        );
+        let (status, err) = call(&state, post_json("/api/v1/devices/enroll", &body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
     }
 }

@@ -49,10 +49,14 @@ offers premade categories.
   `server/src/scope/device_tests.rs` runs two real cores against the
   server.
   `proto/openapi.yaml` lists the routes; a test keeps the two in step.
-  The owner's identity provider is Authelia, on the `def-jam` cluster:
-  reachable, so OIDC sign-in can start. It has no back-channel logout
-  ([ADR 0007](docs/adr/0007-device-tokens-and-deprovisioning.md)): only
-  re-validation covers it.
+  Web sign-in ([ADR 0041](docs/adr/0041-web-sign-in-and-hardening.md)):
+  `server/src/auth/oidc.rs` (any OIDC provider, by the standards),
+  `auth/session.rs`, `web.rs` (one page: devices and codes), `net.rs`
+  (limits per client address, headers), `check.rs`. Tests use the provider in
+  `server/src/testing/idp.rs`, which can misbehave. The owner's own provider
+  is Authelia: no back-channel logout
+  ([ADR 0007](docs/adr/0007-device-tokens-and-deprovisioning.md)), so
+  re-validation will have to cover removed people.
   `nix build .#server-image` makes the container image (ADR 0040); a
   `server-v*` tag publishes it. How a cluster deploys it isn't in
   this repository.
@@ -74,11 +78,11 @@ PostgreSQL from the dev shell; to run the server by hand:
 
 ## Next
 
-1. Try slice 3 on the owner's devices: the server on the Mac
-   (`CLOCKBLOCK_LISTEN=0.0.0.0:8080 CLOCKBLOCK_DEV_MODE=true`), the Mac
-   enrolls first (imports), then the phone over the home Wi-Fi (merges).
-   Plain `http://` works in dev builds only. Then the Mac helper's view of
-   syncing, and slice 4 (combined budgets).
+1. Run the server for real, with sign-in, and move the owner's Mac and phone
+   to it (`clockblockctl sync leave`, then `enroll`; More → Server on the
+   phone) with codes from the page. Both tried slice 3 against a server on
+   the Mac, which no longer runs. Then link codes and re-validation (ADR
+   0041), the Mac helper's view of syncing, and slice 4 (combined budgets).
 2. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
 3. The owner is dogfooding on the Mac and the phone. Fix what comes up.

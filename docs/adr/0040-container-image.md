@@ -14,15 +14,16 @@ on GitHub, which can build and host images.
 - `flake.nix` builds the image: `packages.<system>.server-image` (amd64) and
   `server-image-arm64`, from Linux or macOS.
 - The binary is cross-compiled to `<arch>-unknown-linux-musl` with Rust's own
-  `rust-lld`: static, no C toolchain. This holds as long as the server has no
-  C dependency (today: none; rustls or a SQLite would change that).
+  `rust-lld`: static. The only C is in `ring` (TLS, since
+  [0041](0041-web-sign-in-and-hardening.md)); clang alone compiles it, without
+  a sysroot. Another C dependency (a SQLite) may need a real cross toolchain.
 - The image holds the binary and nothing else. It runs as a non-root user,
   writes nowhere, listens on `0.0.0.0:8080`, and starts `serve --migrate`: one
   instance is the v1 design, so there is no separate migration job to order.
 - Published images come from GitHub: pushing a tag `server-v<version>` runs
   `.github/workflows/server-image.yaml`. It refuses a version other than
   Cargo.toml's, runs the model's and the server's tests (on PostgreSQL 18; the
-  dev shell has 17), then publishes `ghcr.io/eyouga/clockblock-server:<version>`
+  dev shell has 17), starts the built binary, then publishes `ghcr.io/eyouga/clockblock-server:<version>`
   and prints it with its digest, which deployments pin. amd64 only for now.
 - `scripts/push-server-image.sh` does the publishing, and works by hand with
   any other registry; the tag is then `<version>-<commit>`. It runs no tests.
@@ -37,8 +38,7 @@ on GitHub, which can build and host images.
 - nixpkgs' `pkgsCross.musl64`: builds a whole C cross toolchain on macOS for a
   program without C.
 - A distroless or Alpine base: adds files to patch; a static binary needs none
-  of them. TLS roots will be compiled in when the server makes outgoing HTTPS
-  requests (OIDC).
+  of them. The public TLS authorities are compiled in.
 
 ## Consequences
 - A server release needs its version raised in `Cargo.toml`, which every crate

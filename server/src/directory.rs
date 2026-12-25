@@ -17,7 +17,8 @@ use tokio_postgres::{Client, GenericClient, Row};
 use uuid::Uuid;
 
 use crate::audit::{self, Actor};
-use crate::auth::{self, hash_secret, random_bytes};
+use crate::auth::oidc::Identity;
+use crate::auth::{self, hash_secret, random_bytes, session};
 use crate::db::{DbError, from_sql_time, sql_time};
 
 pub const PLATFORMS: &[&str] = &["macos", "linux", "windows", "android", "ios"];
@@ -58,10 +59,13 @@ pub struct User {
     pub status: String,
     /// Has an identity-provider login.
     pub has_login: bool,
+    /// An instance admin, as of the last sign-in.
+    pub is_admin: bool,
     pub created_at: UnixMillis,
 }
 
-const USER_FIELDS: &str = "id, display_name, is_minor, status, oidc_sub IS NOT NULL, created_at";
+const USER_FIELDS: &str =
+    "id, display_name, is_minor, status, oidc_sub IS NOT NULL, is_admin_cached, created_at";
 
 fn user_from(r: &Row) -> User {
     User {
@@ -70,7 +74,8 @@ fn user_from(r: &Row) -> User {
         is_minor: r.get(2),
         status: r.get(3),
         has_login: r.get(4),
-        created_at: from_sql_time(r.get(5)),
+        is_admin: r.get(5),
+        created_at: from_sql_time(r.get(6)),
     }
 }
 
@@ -154,6 +159,135 @@ pub async fn create_user(
     .await?;
     tx.commit().await?;
     Ok(user_from(&row))
+}
+
+/// The account of someone the identity provider vouches for, made now if this
+/// is their first time ([auth.md §1](../../docs/auth.md#1-oidc)). Whether they
+/// are an admin is the provider's call, at every sign-in. Runs in the
+/// caller's transaction. The account may not be active: that is for the
+/// caller to check.
+pub async fn user_signing_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    now: UnixMillis,
+    who: &Identity,
+) -> Result<User, DirectoryError> {
+    let name = provider_name(who.name.as_deref());
+    // Two first sign-ins at once: one makes the account, both use it.
+    let created = tx
+        .query_opt(
+            &format!(
+                "INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin_cached, \
+                 created_at) VALUES ($1, $2, $3, $4, $5, $6) \
+                 ON CONFLICT (oidc_issuer, oidc_sub) DO NOTHING RETURNING {USER_FIELDS}"
+            ),
+            &[
+                &UserId::random().0,
+                &who.issuer,
+                &who.subject,
+                &name,
+                &who.admin,
+                &sql_time(now),
+            ],
+        )
+        .await?;
+    if let Some(row) = created {
+        let user = user_from(&row);
+        audit::record(
+            tx,
+            now,
+            Actor::User(user.id),
+            "user.create",
+            ("user", Some(user.id.0)),
+            json!({ "display_name": name, "issuer": who.issuer, "admin": who.admin }),
+        )
+        .await?;
+        return Ok(user);
+    }
+    let row = tx
+        .query_one(
+            &format!(
+                "SELECT {USER_FIELDS} FROM users WHERE oidc_issuer = $1 AND oidc_sub = $2 \
+                 FOR UPDATE"
+            ),
+            &[&who.issuer, &who.subject],
+        )
+        .await?;
+    let mut user = user_from(&row);
+    if user.is_admin != who.admin {
+        user.is_admin = who.admin;
+        tx.execute(
+            "UPDATE users SET is_admin_cached = $2 WHERE id = $1",
+            &[&user.id.0, &who.admin],
+        )
+        .await?;
+        audit::record(
+            tx,
+            now,
+            Actor::System,
+            "user.admin",
+            ("user", Some(user.id.0)),
+            json!({ "admin": who.admin }),
+        )
+        .await?;
+    }
+    Ok(user)
+}
+
+/// A provider's name for someone, made to fit ours. Nobody is refused over
+/// their name.
+fn provider_name(given: Option<&str>) -> String {
+    let name: String = given
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
+    match name.trim() {
+        "" => "Someone".into(),
+        name => name.to_owned(),
+    }
+}
+
+/// Disables or enables an account. A disabled one is signed out at once and
+/// can't sign in; its devices stay enrolled but are answered `user_inactive`.
+/// `false` if it already was so.
+pub async fn set_user_enabled(
+    db: &mut Client,
+    now: UnixMillis,
+    actor: Actor,
+    id: UserId,
+    enabled: bool,
+) -> Result<bool, DirectoryError> {
+    let tx = db.transaction().await?;
+    let user = find_user(&tx, &id.0.to_string()).await?;
+    let status = if enabled { "active" } else { "disabled" };
+    if user.status == status {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE users SET status = $2, disabled_at = $3 WHERE id = $1",
+        &[&id.0, &status, &(!enabled).then(|| sql_time(now))],
+    )
+    .await?;
+    if !enabled {
+        session::end_all(&tx, id).await?;
+    }
+    audit::record(
+        &tx,
+        now,
+        actor,
+        if enabled {
+            "user.enable"
+        } else {
+            "user.disable"
+        },
+        ("user", Some(id.0)),
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub async fn users(db: &impl GenericClient) -> Result<Vec<User>, DirectoryError> {

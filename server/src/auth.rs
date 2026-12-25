@@ -1,11 +1,15 @@
-//! Device tokens ([auth.md §3](../../docs/auth.md#3-devices),
+//! Who is calling. Devices show a token ([auth.md §3](../../docs/auth.md#3-devices),
 //! [ADR 0007](../../docs/adr/0007-device-tokens-and-deprovisioning.md),
-//! [ADR 0038](../../docs/adr/0038-operator-bootstrap-and-token-hashing.md)).
-//! OIDC sign-in, sessions and token rotation come later.
+//! [ADR 0038](../../docs/adr/0038-operator-bootstrap-and-token-hashing.md));
+//! people sign in with an identity provider ([`oidc`]) and get a
+//! [`session`]. Token rotation comes later.
 //!
 //! A token is 256 random bits; the server keeps only its SHA-256. With that
 //! much entropy a leaked hash can't be turned back into a token, so a slow
 //! hash or a pepper would add nothing.
+
+pub mod oidc;
+pub mod session;
 
 use clockblock_model::ids::{DeviceId, UserId};
 use clockblock_model::time::UnixMillis;
@@ -32,12 +36,28 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
     bytes
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 256 random bits.
+pub fn random_hex() -> String {
+    hex(&random_bytes::<32>())
+}
+
+/// A value that only the holder of `secret` can produce, and that does not
+/// give `secret` away. Each `purpose` gets its own.
+pub fn derive_secret(purpose: &str, secret: &str) -> String {
+    hex(&hash_secret(&format!("{purpose}:{secret}")))
+}
+
+/// Equal? In a time that says nothing about where they differ.
+pub fn same_secret(a: &str, b: &str) -> bool {
+    hash_secret(a) == hash_secret(b)
+}
+
 fn new_token() -> String {
-    let mut token = String::from(TOKEN_PREFIX);
-    for b in random_bytes::<32>() {
-        token.push_str(&format!("{b:02x}"));
-    }
-    token
+    format!("{TOKEN_PREFIX}{}", random_hex())
 }
 
 /// Gives `device` a new token and returns it. The only time it is seen.

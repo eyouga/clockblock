@@ -10,20 +10,31 @@
 pub mod api;
 pub mod audit;
 pub mod auth;
+pub mod check;
 pub mod config;
 pub mod db;
 pub mod directory;
+pub mod net;
 pub mod ops;
 pub mod scope;
 #[cfg(test)]
 mod testing;
+pub mod web;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::StatusCode;
+use axum::{Router, middleware};
 use clockblock_model::time::Clock;
+use ipnet::IpNet;
 use tokio::net::TcpListener;
+use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
+
+use auth::oidc::{OidcError, Provider};
+use config::Config;
 
 /// What request handlers share.
 #[derive(Clone)]
@@ -35,9 +46,48 @@ pub struct AppState {
     pub public_url: Option<String>,
     /// `dev_mode` from the configuration.
     pub dev_mode: bool,
+    /// `trusted_proxies` from the configuration.
+    pub trusted_proxies: Arc<[IpNet]>,
+    /// Where people sign in, if anywhere.
+    pub oidc: Option<Arc<Provider>>,
+    pub limits: Arc<net::Limits>,
 }
 
 impl AppState {
+    pub fn new(pool: db::Pool, clock: Arc<dyn Clock>, config: &Config) -> Result<Self, OidcError> {
+        let oidc = match (&config.oidc, &config.public_url) {
+            (Some(oidc), Some(url)) => Some(Arc::new(Provider::new(oidc, url)?)),
+            _ => None,
+        };
+        Ok(Self {
+            pool,
+            clock,
+            public_url: config.public_url.clone(),
+            dev_mode: config.dev_mode,
+            trusted_proxies: config.trusted_proxies.clone().into(),
+            oidc,
+            limits: Arc::default(),
+        })
+    }
+
+    /// Whether browsers reach the server over HTTPS.
+    pub fn is_https(&self) -> bool {
+        self.public_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://"))
+    }
+
+    /// `path` as browsers must ask for it: below `public_url`'s own path.
+    pub fn link(&self, path: &str) -> String {
+        let base = self
+            .public_url
+            .as_deref()
+            .and_then(|u| u.split_once("://"))
+            .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+            .unwrap_or("");
+        format!("{base}{path}")
+    }
+
     /// Where devices open `/sync/v1`, if the public URL is known.
     pub fn sync_url(&self) -> Option<String> {
         let base = self.public_url.as_deref()?;
@@ -51,10 +101,25 @@ impl AppState {
 
 /// Every HTTP route. Paths and answers follow `proto/openapi.yaml`.
 pub fn router(state: AppState) -> Router {
+    let trace = TraceLayer::new_for_http().make_span_with(|req: &Request| {
+        // Never the query: it can hold a sign-in code.
+        tracing::debug_span!("request", method = %req.method(), path = req.uri().path())
+    });
+    let pages = web::router().layer(middleware::from_fn_with_state(
+        state.clone(),
+        web::draw_problems,
+    ));
     Router::new()
         .merge(ops::router())
         .merge(api::router())
-        .layer(TraceLayer::new_for_http())
+        .merge(pages)
+        .layer(DefaultBodyLimit::max(net::BODY_LIMIT))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::SERVICE_UNAVAILABLE,
+            net::REQUEST_TIMEOUT,
+        ))
+        .layer(middleware::from_fn(net::secure_headers))
+        .layer(trace)
         .with_state(state)
 }
 
@@ -64,7 +129,9 @@ pub async fn serve(
     state: AppState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router(state))
+    // With each connection's address, for the limits per client.
+    let service = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service)
         .with_graceful_shutdown(shutdown)
         .await
 }

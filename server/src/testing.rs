@@ -10,6 +10,8 @@
 //! instead (a CI service container). Its user needs `CREATEDB`; the test
 //! databases (`cbtest_*`) are left behind there.
 
+pub mod idp;
+
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, OnceLock};
@@ -19,6 +21,7 @@ use clockblock_model::time::{FakeClock, UnixMillis};
 use tokio_postgres::NoTls;
 
 use crate::AppState;
+use crate::config::Config;
 use crate::db::{self, Pool};
 
 struct Cluster {
@@ -158,11 +161,10 @@ pub fn clock() -> Arc<FakeClock> {
 /// Server state on a migrated database, with a fake clock at [`T0`].
 pub async fn state() -> (AppState, Arc<FakeClock>) {
     let clock = clock();
-    let state = AppState {
-        pool: database().await,
-        clock: clock.clone(),
-        public_url: None,
-        dev_mode: false,
-    };
-    (state, clock)
+    (state_on(database().await, clock.clone()), clock)
+}
+
+/// Server state with the default settings.
+pub fn state_on(pool: Pool, clock: Arc<FakeClock>) -> AppState {
+    AppState::new(pool, clock, &Config::default()).expect("default settings")
 }

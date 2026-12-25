@@ -4,8 +4,12 @@
 //! user-facing (rules, circles, defaults) lives in the database instead.
 
 use std::fmt;
-use std::net::SocketAddr;
-use std::path::Path;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use ipnet::IpNet;
+use serde::Deserialize;
+use url::Url;
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 pub const DEFAULT_MAX_CONNECTIONS: usize = 10;
@@ -16,6 +20,16 @@ pub const ENV_PUBLIC_URL: &str = "CLOCKBLOCK_PUBLIC_URL";
 pub const ENV_DATABASE_URL: &str = "CLOCKBLOCK_DATABASE_URL";
 pub const ENV_DATABASE_MAX_CONNECTIONS: &str = "CLOCKBLOCK_DATABASE_MAX_CONNECTIONS";
 pub const ENV_DEV_MODE: &str = "CLOCKBLOCK_DEV_MODE";
+pub const ENV_TRUSTED_PROXIES: &str = "CLOCKBLOCK_TRUSTED_PROXIES";
+pub const ENV_OIDC_ISSUER: &str = "CLOCKBLOCK_OIDC_ISSUER";
+pub const ENV_OIDC_CLIENT_ID: &str = "CLOCKBLOCK_OIDC_CLIENT_ID";
+pub const ENV_OIDC_CLIENT_SECRET: &str = "CLOCKBLOCK_OIDC_CLIENT_SECRET";
+pub const ENV_OIDC_CLIENT_SECRET_FILE: &str = "CLOCKBLOCK_OIDC_CLIENT_SECRET_FILE";
+pub const ENV_OIDC_SCOPES: &str = "CLOCKBLOCK_OIDC_SCOPES";
+pub const ENV_OIDC_ADMIN_CLAIM: &str = "CLOCKBLOCK_OIDC_ADMIN_CLAIM";
+pub const ENV_OIDC_ADMIN_VALUE: &str = "CLOCKBLOCK_OIDC_ADMIN_VALUE";
+pub const ENV_OIDC_NAME: &str = "CLOCKBLOCK_OIDC_NAME";
+pub const ENV_OIDC_CA_FILE: &str = "CLOCKBLOCK_OIDC_CA_FILE";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -32,7 +46,79 @@ pub struct Config {
     /// [ADR 0039](../../docs/adr/0039-personal-sync.md)). For trying
     /// clockblock out, never for people who rely on it. Off by default.
     pub dev_mode: bool,
+    /// Reverse proxies whose `X-Forwarded-For` is believed: networks
+    /// (`10.42.0.0/16`) or single addresses. Limits per client address need
+    /// it behind a proxy; without it everyone looks like the proxy.
+    #[serde(deserialize_with = "networks")]
+    pub trusted_proxies: Vec<IpNet>,
     pub database: Database,
+    /// The identity provider people sign in with
+    /// ([auth.md §1](../../docs/auth.md#1-oidc)). Without it nobody can
+    /// sign in on the web, and only an operator can issue device codes.
+    pub oidc: Option<Oidc>,
+}
+
+/// An OpenID Connect client, registered at the provider with the redirect
+/// address `<public_url>/api/v1/auth/callback`.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Oidc {
+    /// Exactly as the provider writes it, trailing slash included.
+    pub issuer: String,
+    pub client_id: String,
+    /// Or `client_secret_file`. Neither: a public client, PKCE alone.
+    pub client_secret: Option<String>,
+    /// Read when the server starts, into `client_secret`.
+    pub client_secret_file: Option<PathBuf>,
+    /// Asked for on top of `openid`. The standard's `profile` gives a name;
+    /// a claim for admins often needs another, named by the provider.
+    pub scopes: Vec<String>,
+    /// The claim that says who is an instance admin, and the value it must
+    /// have or contain. A path (`realm_access.roles`) reaches inside
+    /// objects. No standard names one, so there is no default: without both,
+    /// nobody is an admin.
+    pub admin_claim: Option<String>,
+    pub admin_value: Option<String>,
+    /// What the sign-in button calls the provider; its host by default.
+    pub name: Option<String>,
+    /// PEM file of the authorities to trust for the provider's certificate,
+    /// instead of the public ones.
+    pub ca_file: Option<PathBuf>,
+}
+
+impl Default for Oidc {
+    fn default() -> Self {
+        Self {
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret: None,
+            client_secret_file: None,
+            scopes: vec!["profile".into()],
+            admin_claim: None,
+            admin_value: None,
+            name: None,
+            ca_file: None,
+        }
+    }
+}
+
+/// Never print the secret.
+impl fmt::Debug for Oidc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Oidc")
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("scopes", &self.scopes)
+            .field("admin_claim", &self.admin_claim)
+            .field("admin_value", &self.admin_value)
+            .field("name", &self.name)
+            .field("ca_file", &self.ca_file)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Deserialize)]
@@ -51,7 +137,9 @@ impl Default for Config {
             listen: DEFAULT_LISTEN.parse().expect("valid default address"),
             public_url: None,
             dev_mode: false,
+            trusted_proxies: Vec::new(),
             database: Database::default(),
+            oidc: None,
         }
     }
 }
@@ -94,6 +182,8 @@ pub enum ConfigError {
     MaxConnections,
     #[error("public_url: {0}")]
     PublicUrl(String),
+    #[error("oidc.{key}: {message}")]
+    Oidc { key: &'static str, message: String },
 }
 
 impl Config {
@@ -157,11 +247,27 @@ impl Config {
                 message: format!("not a number: {v:?}"),
             })?;
         }
+        if let Some(v) = env(ENV_TRUSTED_PROXIES) {
+            config.trusted_proxies = v
+                .split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(network)
+                .collect::<Result<_, _>>()
+                .map_err(|message| ConfigError::Env {
+                    name: ENV_TRUSTED_PROXIES,
+                    message,
+                })?;
+        }
         config.public_url = config
             .public_url
             .as_deref()
             .map(clean_public_url)
             .transpose()?;
+        oidc_from_env(&mut config.oidc, env);
+        if let Some(oidc) = &mut config.oidc {
+            oidc.finish(config.public_url.as_deref())?;
+        }
         config.postgres()?;
         if config.database.max_connections == 0 {
             return Err(ConfigError::MaxConnections);
@@ -180,6 +286,118 @@ impl Config {
             .parse()
             .map_err(|e: tokio_postgres::Error| ConfigError::DatabaseUrl(e.to_string()))
     }
+}
+
+/// An empty variable is one that is not set, as deployment tools write it.
+fn oidc_from_env(oidc: &mut Option<Oidc>, env: &dyn Fn(&str) -> Option<String>) {
+    let mut set = |name: &str, apply: &dyn Fn(&mut Oidc, String)| {
+        if let Some(v) = env(name).map(|v| v.trim().to_owned())
+            && !v.is_empty()
+        {
+            apply(oidc.get_or_insert_with(Oidc::default), v);
+        }
+    };
+    set(ENV_OIDC_ISSUER, &|o, v| o.issuer = v);
+    set(ENV_OIDC_CLIENT_ID, &|o, v| o.client_id = v);
+    // A secret given one way replaces one the file gave the other way.
+    set(ENV_OIDC_CLIENT_SECRET, &|o, v| {
+        o.client_secret = Some(v);
+        o.client_secret_file = None;
+    });
+    set(ENV_OIDC_CLIENT_SECRET_FILE, &|o, v| {
+        o.client_secret_file = Some(v.into());
+        if env(ENV_OIDC_CLIENT_SECRET).is_none_or(|s| s.trim().is_empty()) {
+            o.client_secret = None;
+        }
+    });
+    set(ENV_OIDC_SCOPES, &|o, v| {
+        o.scopes = v.split_whitespace().map(str::to_owned).collect();
+    });
+    set(ENV_OIDC_ADMIN_CLAIM, &|o, v| o.admin_claim = Some(v));
+    set(ENV_OIDC_ADMIN_VALUE, &|o, v| o.admin_value = Some(v));
+    set(ENV_OIDC_NAME, &|o, v| o.name = Some(v));
+    set(ENV_OIDC_CA_FILE, &|o, v| o.ca_file = Some(v.into()));
+}
+
+impl Oidc {
+    /// Checks the settings against each other and reads the secret's file.
+    fn finish(&mut self, public_url: Option<&str>) -> Result<(), ConfigError> {
+        let bad = |key, message: &str| {
+            Err(ConfigError::Oidc {
+                key,
+                message: message.to_owned(),
+            })
+        };
+        if self.issuer.is_empty() {
+            return bad("issuer", "missing");
+        }
+        if self.client_id.is_empty() {
+            return bad("client_id", "missing");
+        }
+        if !encrypted_or_local(&self.issuer) {
+            return bad("issuer", "must start with https://");
+        }
+        // Session cookies only travel encrypted, and the provider sends
+        // people back to this address.
+        match public_url {
+            None => return bad("issuer", "signing in needs public_url"),
+            Some(url) if !encrypted_or_local(url) => {
+                return bad("issuer", "signing in needs an https:// public_url");
+            }
+            Some(_) => {}
+        }
+        if let Some(path) = &self.client_secret_file {
+            if self.client_secret.is_some() {
+                return bad("client_secret", "client_secret_file is set too: keep one");
+            }
+            let secret = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+                path: path.display().to_string(),
+                source,
+            })?;
+            self.client_secret = Some(secret.trim().to_owned());
+        }
+        if self.client_secret.as_deref() == Some("") {
+            return bad("client_secret", "empty");
+        }
+        match (&self.admin_claim, &self.admin_value) {
+            (Some(_), None) => return bad("admin_value", "admin_claim is set: which value?"),
+            (None, Some(_)) => return bad("admin_claim", "admin_value is set: in which claim?"),
+            _ => {}
+        }
+        self.scopes.retain(|s| s != "openid");
+        Ok(())
+    }
+}
+
+/// `https://`, or plain `http://` to this very machine.
+pub fn encrypted_or_local(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => true,
+        "http" => match url.host() {
+            Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+            Some(url::Host::Ipv4(a)) => a.is_loopback(),
+            Some(url::Host::Ipv6(a)) => a.is_loopback(),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// `10.42.0.0/16`, or one address.
+fn network(text: &str) -> Result<IpNet, String> {
+    text.parse::<IpNet>()
+        .or_else(|_| text.parse::<IpAddr>().map(IpNet::from))
+        .map_err(|_| format!("not a network or an address: {text:?}"))
+}
+
+fn networks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<IpNet>, D::Error> {
+    Vec::<String>::deserialize(d)?
+        .iter()
+        .map(|t| network(t).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 /// `http(s)://host[:port][/path]`, without a trailing slash.
@@ -339,5 +557,126 @@ mod tests {
         let env = env_of(&[(ENV_DATABASE_URL, "postgresql://u:hunter22@db:x/cb")]);
         let err = Config::from_parts(None, &env).unwrap_err();
         assert!(!err.to_string().contains("hunter22"), "{err}");
+    }
+
+    const DB: (&str, &str) = (ENV_DATABASE_URL, "host=/tmp");
+
+    fn oidc_with(vars: &[(&str, &str)]) -> Result<Option<Oidc>, String> {
+        let mut all = vec![
+            DB,
+            (ENV_PUBLIC_URL, "https://cb.example.org"),
+            (ENV_OIDC_ISSUER, "https://auth.example.org"),
+            (ENV_OIDC_CLIENT_ID, "clockblock"),
+        ];
+        all.retain(|(k, _)| vars.iter().all(|(name, _)| name != k));
+        all.extend_from_slice(vars);
+        Config::from_parts(None, &env_of(&all))
+            .map(|c| c.oidc)
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn an_identity_provider_is_optional_and_complete() {
+        // Empty variables are what a template leaves behind: not set.
+        let none = [
+            (ENV_OIDC_ISSUER, ""),
+            (ENV_OIDC_CLIENT_ID, " "),
+            (ENV_OIDC_CLIENT_SECRET, ""),
+        ];
+        assert_eq!(oidc_with(&none), Ok(None));
+
+        let o = oidc_with(&[
+            (ENV_OIDC_CLIENT_SECRET, "hunter22"),
+            (ENV_OIDC_ADMIN_CLAIM, "roles"),
+            (ENV_OIDC_ADMIN_VALUE, "admins"),
+            (ENV_OIDC_SCOPES, "openid profile  email"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(o.client_secret.as_deref(), Some("hunter22"));
+        assert_eq!(o.scopes, ["profile", "email"]);
+        assert_eq!(
+            (o.admin_claim.as_deref(), o.admin_value.as_deref()),
+            (Some("roles"), Some("admins"))
+        );
+        assert!(!format!("{o:?}").contains("hunter22"));
+
+        for (vars, expected) in [
+            (vec![(ENV_OIDC_CLIENT_ID, "")], "client_id"),
+            (vec![(ENV_OIDC_ISSUER, "")], "issuer"),
+            (vec![(ENV_OIDC_ADMIN_CLAIM, "roles")], "which value"),
+            (vec![(ENV_OIDC_ADMIN_VALUE, "admins")], "which claim"),
+            (vec![(ENV_OIDC_ISSUER, "http://auth.example.org")], "https"),
+            (vec![(ENV_PUBLIC_URL, "http://192.168.1.20:8080")], "https"),
+            (vec![(ENV_PUBLIC_URL, "")], "public_url"),
+            (
+                vec![(ENV_OIDC_CLIENT_SECRET_FILE, "/nonexistent/secret")],
+                "/nonexistent/secret",
+            ),
+        ] {
+            let err = oidc_with(&vars).unwrap_err();
+            assert!(err.contains(expected), "{vars:?}: {err}");
+        }
+        // Trying it out on one machine needs no certificate.
+        let local = [
+            (ENV_PUBLIC_URL, "http://localhost:8080"),
+            (ENV_OIDC_ISSUER, "http://127.0.0.1:9091"),
+        ];
+        assert!(oidc_with(&local).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_client_secret_can_come_from_a_file() {
+        let path = std::env::temp_dir().join(format!("cb-secret-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "hunter22\n").unwrap();
+        let file = path.to_str().unwrap();
+        let o = oidc_with(&[(ENV_OIDC_CLIENT_SECRET_FILE, file)]);
+        assert_eq!(
+            o.unwrap().unwrap().client_secret.as_deref(),
+            Some("hunter22")
+        );
+        let both = oidc_with(&[
+            (ENV_OIDC_CLIENT_SECRET_FILE, file),
+            (ENV_OIDC_CLIENT_SECRET, "x"),
+        ]);
+        assert!(both.unwrap_err().contains("keep one"));
+        std::fs::write(&path, "\n").unwrap();
+        let empty = oidc_with(&[(ENV_OIDC_CLIENT_SECRET_FILE, file)]);
+        assert!(empty.unwrap_err().contains("empty"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_file_can_describe_all_of_it() {
+        let file = r#"
+            public_url = "https://cb.example.org"
+            trusted_proxies = ["10.42.0.0/16", "192.168.1.201"]
+            [database]
+            url = "host=/tmp"
+            [oidc]
+            issuer = "https://auth.example.org/realms/home/"
+            client_id = "clockblock"
+            admin_claim = "realm_access.roles"
+            admin_value = "clockblock-admins"
+        "#;
+        let c = Config::from_parts(Some(("c.toml", file)), &env_of(&[])).unwrap();
+        assert_eq!(c.trusted_proxies.len(), 2);
+        assert_eq!(c.trusted_proxies[1].to_string(), "192.168.1.201/32");
+        let o = c.oidc.unwrap();
+        assert_eq!(o.issuer, "https://auth.example.org/realms/home/");
+        assert_eq!(o.scopes, ["profile"]);
+    }
+
+    #[test]
+    fn trusted_proxies_are_networks() {
+        let of = |v: &str| {
+            Config::from_parts(None, &env_of(&[DB, (ENV_TRUSTED_PROXIES, v)]))
+                .map(|c| c.trusted_proxies.iter().map(IpNet::to_string).collect())
+                .map_err(|e| e.to_string())
+        };
+        let expect: Vec<String> = vec!["10.42.0.0/16".into(), "::1/128".into()];
+        assert_eq!(of("10.42.0.0/16, ::1"), Ok(expect));
+        assert_eq!(of(""), Ok(vec![]));
+        assert!(of("traefik").unwrap_err().contains("traefik"));
     }
 }
