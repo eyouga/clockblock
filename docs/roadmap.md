@@ -66,10 +66,10 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    WebSocket. The debt ledger can wait (owner, 2026-12-26), and may share its
    design with earned time ([open-questions.md](open-questions.md#deferred-ideas)).
 
-   **History** (wanted by the owner, 2026-12-26; its place in the order and
-   its ADR to settle): devices send what they did, the server keeps it for as
-   long as the admin says, and each device can show every device's last two
-   weeks in detail (Q15).
+   **History**, next ([ADR 0043](adr/0043-history.md), proposed): devices
+   record what they did in detail, the server keeps it for as long as the
+   admin and the user say, every device shows all of them, and the web page
+   goes back to the first day.
 5. **Directory**: circles, memberships, grants, incoming caps, effective
    permissions, child profiles, approvals, push.
 6. **Packaging**: container image, built ahead of its turn to run the

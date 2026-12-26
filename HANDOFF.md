@@ -84,7 +84,8 @@ PostgreSQL from the dev shell; to run the server by hand:
 
 ## Next
 
-1. History (docs/open-questions.md, Q15), then slice 5; debt can wait.
+1. History ([ADR 0043](docs/adr/0043-history.md), waiting for the owner's
+   yes), then slice 5; debt can wait.
    Combined budgets are in use on the owner's server (0.0.4), Mac and phone
    since 2026-12-26. Not in an image yet: the server waits for its database
    when it starts, and logs why it can't reach it. Also open on the server:

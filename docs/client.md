@@ -40,10 +40,9 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 
 ## 3. Local retention
 
-- Default: 14 days of raw events, of every device of the account (owner,
-  2026-12-26; not built, see [open-questions.md](open-questions.md) Q15).
-  Older ones are on the server only.
-- User/admin configurable.
+- Default: 14 days of detail (raw events), of every device of the account.
+  The user can change it per device; older detail is read from the server
+  ([ADR 0043](adr/0043-history.md), proposed, not built).
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.
 - Local rollups kept as long as the longest window plus one.
