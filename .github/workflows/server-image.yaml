@@ -40,6 +40,7 @@ jobs:
         run: nix develop .#server -c cargo test --locked -p clockblock-model -p clockblock-server
       # Not the test build: the static binary that goes in the image. No
       # database here, so `check` as a whole fails; the provider must answer.
+      # Writes outside the checkout: publishing refuses one with changes.
       - name: The binary starts and speaks HTTPS
         env:
           CLOCKBLOCK_DATABASE_URL: host=/nonexistent
@@ -47,9 +48,9 @@ jobs:
           CLOCKBLOCK_OIDC_ISSUER: https://accounts.google.com
           CLOCKBLOCK_OIDC_CLIENT_ID: none
         run: |
-          nix build .#clockblock-server
-          result/bin/clockblock-server check | tee found || true
-          grep -q '^ok .*oidc' found
+          nix build --out-link "$RUNNER_TEMP/server" .#clockblock-server
+          "$RUNNER_TEMP/server/bin/clockblock-server" check | tee "$RUNNER_TEMP/found" || true
+          grep -q '^ok .*oidc' "$RUNNER_TEMP/found"
       - name: Build and publish
         env:
           GH_TOKEN: ${{ github.token }}
