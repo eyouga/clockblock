@@ -614,6 +614,10 @@ fn print_status(v: &Value) {
                     ""
                 }
             );
+            let elsewhere = b["elsewhere_secs"].as_u64().unwrap_or(0);
+            if elsewhere >= 60 {
+                println!("  {:<28} {:>6} of it on other devices", "", dur(elsewhere));
+            }
         }
     }
     if let Some(active) = v["active"].as_array().filter(|a| !a.is_empty()) {

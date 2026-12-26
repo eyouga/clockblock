@@ -267,6 +267,12 @@ func targetRef(_ t: JSON) -> JSON {
     return .null
 }
 
+/// The part of a combined budget other devices used, from a minute up.
+func usedElsewhere(_ budget: JSON) -> String? {
+    guard let secs = budget["elsewhere_secs"].int, secs >= 60 else { return nil }
+    return humanDuration(secs)
+}
+
 struct BudgetRow: View {
     @EnvironmentObject var m: ControlCenter
     let budget: JSON
@@ -300,8 +306,12 @@ struct BudgetRow: View {
             }
             ShareBar(fraction: Double(used) / Double(limit),
                      color: used >= limit ? .red : (Double(used) >= 0.8 * Double(limit) ? .orange : .accentColor))
-            Text("Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
-                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
+                Spacer()
+                if let elsewhere = usedElsewhere(budget) { Text("\(elsewhere) on other devices") }
+            }
+            .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
     }

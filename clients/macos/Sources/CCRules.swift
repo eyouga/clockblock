@@ -185,6 +185,9 @@ struct BudgetFields: View {
                 LabeledContent("Used now") {
                     Text("\(humanDuration(b["used_secs"].int ?? 0)) of \(humanDuration(b["limit_secs"].int ?? 0))")
                 }
+                if let elsewhere = usedElsewhere(b) {
+                    LabeledContent("On other devices") { Text(elsewhere) }
+                }
             }
         }
     }

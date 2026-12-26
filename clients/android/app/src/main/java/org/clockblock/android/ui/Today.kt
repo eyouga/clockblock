@@ -241,6 +241,10 @@ fun targetRef(t: JsonElement): JsonElement =
         ?: t["host"].str?.let { jobj("domain" to it) }
         ?: jobj()
 
+/** The part of a combined budget other devices used, from a minute up. */
+fun usedElsewhere(b: JsonElement): String? =
+    b["elsewhere_secs"].long?.takeIf { it >= 60 }?.let { humanDuration(it) }
+
 @Composable
 fun BudgetRow(m: ControlCenter, b: JsonElement) {
     val used = b["used_secs"].long ?: 0
@@ -269,6 +273,7 @@ fun BudgetRow(m: ControlCenter, b: JsonElement) {
             else -> MaterialTheme.colorScheme.primary
         }
         ShareBar(used.toDouble() / limit, color)
+        usedElsewhere(b)?.let { Secondary("$it on other devices") }
         Row {
             Secondary("Resets in ${humanDuration(b["resets_in_secs"].long ?: 0)}", Modifier.weight(1f))
             if (level != JsonPrimitive("allow")) {

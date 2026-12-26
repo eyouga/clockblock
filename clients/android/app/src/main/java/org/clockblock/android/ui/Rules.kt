@@ -291,6 +291,7 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
         }
         m.budget(id)?.let { b ->
             LabeledRow("Used now") { Text("${humanDuration(b["used_secs"].long ?: 0)} of ${humanDuration(b["limit_secs"].long ?: 0)}") }
+            usedElsewhere(b)?.let { LabeledRow("On other devices") { Text(it) } }
         }
     }
 }
