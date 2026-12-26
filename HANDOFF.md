@@ -91,9 +91,10 @@ PostgreSQL from the dev shell; to run the server by hand:
    deletion cuts), `server/src/history.rs`, `core/src/engine/history.rs`.
    `server/src/history/device_tests.rs` lets three devices record, delete and
    exchange at random: run it after any change there. It needs server
-   0.0.5. Next is step 4: totals on the server and the web page. Then
+   0.0.5. Next is step 4: Screen Time worked out from the detail
+   (the hourly counters go, their past is converted) and the web page. Then
    slice 5; debt can wait.
-   Combined budgets are in use on the owner's server (0.0.4), Mac and phone
+   Combined budgets are in use on the owner's server (0.0.5), Mac and phone
    since 2026-12-26. Since 0.0.5 the server also waits for its database
    when it starts, and logs why it can't reach it. Also open on the server:
    link codes and re-validation (ADR 0041), and the Mac helper's view of

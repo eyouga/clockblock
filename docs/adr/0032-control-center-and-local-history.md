@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-14
+- Amended by: [0043](0043-history.md) (Screen Time is to come from the timeline; the hourly counters go once that is built)
 - Related: [ADR 0028](0028-local-first-standalone-mode.md), [ADR 0029](0029-local-ipc-json-rpc.md), [ADR 0030](0030-macos-and-firefox-mechanisms.md), [client.md](../client.md), [protocol.md §6](../protocol.md#6-local-ipc-desktop)
 
 ## Context

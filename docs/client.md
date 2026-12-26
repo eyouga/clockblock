@@ -50,7 +50,9 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 - Local rollups kept as long as the longest window plus one.
 - v0 standalone ([ADR 0032](adr/0032-control-center-and-local-history.md)):
   hourly screen time per app, per site and in total, kept
-  400 days; budget counters per window; the history of every applied rule,
+  400 days (until Screen Time is worked out from the timeline,
+  [ADR 0043](adr/0043-history.md) step 4); budget counters per window; the
+  history of every applied rule,
   category and settings change (before and after), kept without limit.
 
 ## 4. Adapter interfaces

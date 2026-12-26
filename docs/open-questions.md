@@ -18,7 +18,8 @@ Resolve each with an ADR when decided.
 | Q12 | ~~`count_once` exactness~~ | Proposed: spans per counter, at most 1000, union on the server; clients are at most two syncs behind ([ADR 0042](adr/0042-combined-budgets.md)). | — |
 | Q13 | Push relay ownership | Who runs the APNs relay; funding; self-host option. | iOS |
 | Q14 | Upstreaming | What to propose upstream to ActivityWatch (e.g. watcher improvements). | Ongoing |
-| Q15 | ~~History on the server~~ | Approved (owner, 2026-12-26), detail built: hourly totals and detail with titles, each kept for as long as the admin and the user say; nothing is sent before the user agrees ([ADR 0043](adr/0043-history.md)). | — |
+| Q15 | ~~History on the server~~ | Approved (owner, 2026-12-26), recording and sharing built: a detailed record with titles, from which totals will be worked out, kept for as long as the admin and the user say; nothing is sent before the user agrees ([ADR 0043](adr/0043-history.md)). | — |
+| Q16 | Deleting history on a managed account | Deleting lowers Screen Time too ([ADR 0043](adr/0043-history.md)). May a child delete, or only the guardian? Or may they, with the guardian told? | Slice 5 |
 
 ## Before and during v0 (from the final design review)
 

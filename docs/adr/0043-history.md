@@ -1,4 +1,4 @@
-# 0043 — History: totals and detail, kept for as long as the admin and the user say
+# 0043 — History: a detailed record, kept for as long as the admin and the user say
 
 - Status: Proposed
 - Date: 2026-12-26 (approved by the owner the same day; steps 1 to 3 built)
@@ -37,30 +37,65 @@ Space decides nothing here. Privacy does.
 
 ## Decision
 
-### Two layers
-- **Totals** answer "how much, on what" for any day since the first.
-- **Detail** answers "what was I doing at 15:40". A stretch is one app or
+### One record, totals worked out from it
+Changed by the owner on 2026-12-26, before totals were uploaded; first it was
+two layers, with hourly totals stored next to the detail. Built with step 4:
+until then devices still count hourly totals, and Screen Time reads them.
+
+- **Detail** is the only record of what was used: a stretch is one app or
   site on one device from start to end, with its title and address; the time
   between is AFK or off.
+- **Totals** ("how much, on what") are worked out from the stretches when
+  reading, as ActivityWatch does, per hour, day, week, month or year. The
+  timeline and Screen Time can't disagree, and time on two devices at once
+  can be counted once.
+- Totals include the visits under a minute that the timeline leaves out.
+- If long views turn out slow, totals of past days may be **cached**. A cache
+  is never a record: it can be thrown away and rebuilt, and a deletion or a
+  late upload clears the days it touches.
 - Totals name apps and sites only: of a site its host, or a section that a
   rule names ([ADR 0035](0035-category-includes-templates-site-sections.md)).
 - Categories are worked out when reading, as today: a new category also shows
   its past.
-- History never feeds budgets; they have their own counters (0042).
+- What follows from one record: deleting a stretch lowers Screen Time, Screen
+  Time goes back as far as the detail kept, and with detail `off` there is
+  none. The delete dialog and the setting say so.
+- **History never feeds budgets**; they have their own counters (0042).
+  Deleting history gives no time back.
+- The hourly totals of before become part of the record (owner), below. Then
+  the counters and their `screen_time` table go.
+
+### Hourly totals of before
+An hourly total knows how long, not when within the hour. Each becomes a
+stretch in its hour whose **length is right and whose place is not**, with the
+reserved source `hourly` and no title:
+- Laid out so that the hour adds up as it did: apps one after the other,
+  browsers last, sites over the end, where the browsers are. More apps than
+  time (two at once) wrap around.
+- The timeline says so: "14:00 – 15:00, 20 min", drawn paler.
+- Within one device they add up like any others. Across devices their places
+  would make up time at once, or hide some: there they are **added**, an hour
+  never being more than an hour.
+- Only the time before a device's first stretch is converted, once, when the
+  engine opens. If something was deleted from the timeline before, that day
+  and later are left out: what was deleted doesn't come back.
+- They are stretches like any others: shared, limited and deleted with them.
+  Servers and devices that don't know the source take them as they are.
+- Apps used before devices sent names: the adapter is asked for the names of
+  the apps in the record that have none.
 
 ### Who decides what is kept
 Every limit is a setting: `off`, a length (`90d`, `2y`) or `forever`.
 
 | Setting | Who | Default |
 |---|---|---|
-| `history.max_totals`, `history.max_detail` on the server | the admin, in the server's configuration | `forever` |
-| Totals kept on the server | the user | `forever` |
+| `history.max_detail` on the server | the admin, in the server's configuration | `forever` |
 | Detail kept on the server | the user | `forever` |
 | Detail kept on this device, of every device | the user, per device | `1y` |
 | Titles and addresses in the detail | the user; the admin can refuse them on the server | on |
 
 - **The shorter of the two applies**: the admin's is a maximum, the user
-  chooses within it. With `off` devices don't send that layer at all.
+  chooses within it. With `off` devices don't send any.
 - **Asked first**: an account sends no history until its user has said yes,
   once, in an app or on the web page. The question shows the defaults above,
   and that titles are part of it, with a switch to leave them out.
@@ -117,8 +152,7 @@ Every limit is a setting: `off`, a length (`90d`, `2y`) or `forever`.
 ### Several devices at once
 The timeline shows all devices or one of them. A total over all of them
 counts time at once once, from the stretches. A browser steps back only for
-the sites of its own device. Hourly screen time stays each device's own until
-step 4.
+the sites of its own device. Screen Time shows each device's own until step 4.
 
 ### Who sees it
 - The account's own devices, and its user on the web page.
@@ -168,22 +202,27 @@ question. They are the most private data there is, so:
   `timeline.delete` ([protocol.md](../protocol.md)) serve the Mac, the phone and
   `clockblockctl timeline`. What a device keeps is its own setting, applied
   at once: neither a rule nor a change request.
-- Deleting removes detail only; the hourly totals follow with step 4.
+- Until step 4, deleting leaves the hourly totals as they are.
 
 ### Steps
 Each is usable on its own:
 1. Devices record detail and show a timeline of their own day. Built.
 2. The question, uploading, limits, deleting. Built, for detail.
 3. Every device shows all devices. Built.
-4. Totals: uploading them (the first time what the device still has, 400 days
-   at most), their limits, and reading: the web page, any day since the
-   first, by day, week, month and year. Until then only detail is sent, and
-   the settings above on totals don't exist.
+4. Totals from the detail: Screen Time on the devices, of one or all of them,
+   and the web page, any day since the first, by day, week, month and year.
+   The hourly totals of before are converted. New days are still counted
+   both ways, to compare them on real days; then the counters and their
+   table go.
 5. Import from ActivityWatch, for the time before clockblock.
 
 ## Alternatives considered
-- One layer of events, totals worked out from them: a year's view would read
-  120 000 rows per device, and limiting detail would lose the totals.
+- Hourly totals as a second record, uploaded too (the first decision): they
+  survive deleting and limiting detail, and a year's view reads less than
+  120 000 rows per device. But two records can disagree, need two
+  limits and two exchanges, and hourly sums can't tell time on two devices at
+  once. Reading can be cached instead.
+- Totals only in the budgets' counters: nothing on what has no budget.
 - A year of detail on the server by default, two weeks on devices: less to
   lose if either is broken into. The owner prefers looking back without
   limits; each is one setting away.
@@ -224,4 +263,6 @@ Each is usable on its own:
   revoking it ends that.
 - A deletion made while the server can't be reached waits on the device. If
   the device leaves then, the server keeps what was deleted; leaving says so.
+- A child who can delete history can hide Screen Time: who may delete on a
+  managed account is decided with slice 5 (Q16).
 - One endpoint, five tables on the server, an hourly job that deletes.
