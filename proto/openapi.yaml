@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: clockblock server
-  version: 0.0.4
+  version: 0.0.5
   description: |
     REST API of the clockblock sync server
     ([server.md §4](../docs/server.md#4-api-surface-outline)). Written

@@ -90,13 +90,12 @@ PostgreSQL from the dev shell; to run the server by hand:
    server once the user said yes: `model/src/history.rs` (format, how a
    deletion cuts), `server/src/history.rs`, `core/src/engine/history.rs`.
    `server/src/history/device_tests.rs` lets three devices record, delete and
-   exchange at random: run it after any change there. It needs a server newer
-   than 0.0.4. Next is step 4: totals on the server and the web page. Then
+   exchange at random: run it after any change there. It needs server
+   0.0.5. Next is step 4: totals on the server and the web page. Then
    slice 5; debt can wait.
    Combined budgets are in use on the owner's server (0.0.4), Mac and phone
-   since 2026-12-26. Not in an image yet: sharing history, and the server
-   waiting for its database when it starts, logging why it can't reach it.
-   Also open on the server:
+   since 2026-12-26. Since 0.0.5 the server also waits for its database
+   when it starts, and logs why it can't reach it. Also open on the server:
    link codes and re-validation (ADR 0041), and the Mac helper's view of
    syncing.
 2. Mac control center UI rework: the owner is writing a list of how it
