@@ -7,21 +7,24 @@
 //! in standalone mode and are queued in an outbox; each answer replaces the
 //! local scope and waiting changes with the server's.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner};
 use clockblock_model::category::Categories;
 use clockblock_model::change::Direction;
 use clockblock_model::ids::LineageId;
+use clockblock_model::rules::RuleSpec;
 use clockblock_model::scope::{self, Desired, ItemKind, Scope};
 use clockblock_model::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Change, Engine, EngineError, Result, apply_change, direction_key};
-use crate::store::{PendingRow, Store};
+use super::{
+    Change, Engine, EngineError, Result, USAGE_DAYS, WindowKey, apply_change, direction_key,
+};
+use crate::store::{PendingRow, SharedUsage, Store};
 
 /// How often an enrolled device syncs while nothing else asks it to.
 pub const SYNC_EVERY: Duration = Duration::from_secs(30);
@@ -38,6 +41,12 @@ const VERSION: &str = "sync.version";
 const JOINED: &str = "sync.joined";
 const LAST_OK: &str = "sync.last_ok_ms";
 const LAST_ERROR: &str = "sync.last_error";
+/// The server's clock less this device's, in ms.
+const CLOCK_OFFSET: &str = "sync.clock_offset_ms";
+/// The most budget windows and spans in one request, well within what the
+/// server takes (`MAX_BATCH`, `SYNC_BODY_LIMIT`).
+const MAX_WINDOWS: usize = 500;
+const MAX_SPANS_SENT: usize = 20_000;
 const KEYS: &[&str] = &[
     URL,
     TOKEN,
@@ -49,14 +58,48 @@ const KEYS: &[&str] = &[
     JOINED,
     LAST_OK,
     LAST_ERROR,
+    CLOCK_OFFSET,
 ];
 
-/// In memory only: when to sync next, and whether a sync is under way.
+/// In memory only: when to sync next, whether a sync is under way, and the
+/// server's time.
 #[derive(Debug, Default)]
 pub(super) struct SyncClock {
     next_ms: i64,
     failures: u32,
     in_flight: bool,
+    /// Something new to send or hear since the last request was built.
+    asked: bool,
+    /// The server's time at a moment of this run.
+    heard: Option<(Timestamp, i64)>,
+    /// From an earlier run: the server's clock less this device's.
+    offset_ms: i64,
+}
+
+impl SyncClock {
+    /// After a restart, with what the last run knew.
+    pub(super) fn resume(store: &Store) -> crate::store::Result<Self> {
+        let offset = store.meta(CLOCK_OFFSET)?.and_then(|v| v.parse().ok());
+        Ok(Self {
+            offset_ms: offset.unwrap_or(0),
+            ..Self::default()
+        })
+    }
+
+    /// The time on the server's clock, so that devices agree on when they
+    /// counted (ADR 0042). Since the last answer, the wall clock may have
+    /// been set back, and the monotonic one stops while a device sleeps:
+    /// the one that moved further is right.
+    pub(super) fn server_ms(&self, now: Timestamp) -> i64 {
+        match self.heard {
+            Some((at, server)) => {
+                let wall = now.wall.0.saturating_sub(at.wall.0);
+                let mono = now.mono.saturating_since(at.mono).as_millis() as i64;
+                server.saturating_add(wall.max(mono))
+            }
+            None => now.wall.0.saturating_add(self.offset_ms),
+        }
+    }
 }
 
 /// A device's enrollment, as the server answered it.
@@ -98,6 +141,9 @@ pub struct Outgoing {
     /// What this request settles once answered.
     changes: Vec<String>,
     ops: Vec<i64>,
+    /// This device's time in each budget window sent.
+    usage: HashMap<WindowKey, Duration>,
+    resets: Vec<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -148,6 +194,20 @@ struct Answer {
     joined: Option<String>,
     #[serde(default)]
     scope: Option<ScopeAnswer>,
+    /// Absent from servers before 0.0.4.
+    #[serde(default)]
+    usage: Option<Vec<UsageAnswer>>,
+    #[serde(default)]
+    server_time_ms: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageAnswer {
+    lineage: Uuid,
+    window_day: i32,
+    generation: i64,
+    used_ms: u64,
+    combined_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -267,10 +327,15 @@ impl Engine {
             )
         })?;
         self.sync_clock = SyncClock::default();
+        // Another server, or another device to it: it has nothing of ours.
+        for u in self.usage.values_mut() {
+            u.confirmed = false;
+        }
         Ok(())
     }
 
-    /// Back to standalone: the rules and waiting changes stay, local.
+    /// Back to standalone: the rules and waiting changes stay, local. So
+    /// does time other devices counted: leaving gives none back.
     pub fn leave_sync(&mut self) -> Result<()> {
         let now = self.clock.now().wall.0;
         let server = self.meta_of(URL)?;
@@ -297,6 +362,7 @@ impl Engine {
     /// Asks for a sync soon (after an edit).
     pub(super) fn sync_soon(&mut self) {
         self.sync_clock.next_ms = 0;
+        self.sync_clock.asked = true;
     }
 
     /// What to send, if enrolled and no sync is under way.
@@ -307,6 +373,11 @@ impl Engine {
         let (Some(url), Some(token)) = (self.meta_of(URL)?, self.meta_of(TOKEN)?) else {
             return Ok(None);
         };
+        // On disk before it is sent: a crash must not lose what the server
+        // was told.
+        let now = self.clock.now();
+        self.account(now);
+        self.flush()?;
         let joined = self.meta_of(JOINED)?.as_deref() == Some("1");
         let outbox = self.store.outbox()?;
         let ops = self.store.sync_ops()?;
@@ -342,14 +413,118 @@ impl Engine {
             // The whole scope goes with the join: queued edits are in it.
             body["join"] = self.join_payload()?;
         }
+        let (entries, usage) = self.usage_payload(now);
+        body["usage"] = Value::Array(entries);
+        let resets = self.store.usage_resets()?;
+        if !resets.is_empty() {
+            body["reset_usage"] = resets
+                .iter()
+                .map(|(_, l, day)| json!({ "lineage": l.0, "window_day": day }))
+                .collect();
+        }
         self.sync_clock.in_flight = true;
+        self.sync_clock.asked = false;
         Ok(Some(Outgoing {
             url: format!("{url}/api/v1/sync"),
             token,
             body,
             changes: outbox.into_iter().map(|o| o.id).collect(),
             ops: ops.into_iter().map(|(seq, _, _)| seq).collect(),
+            usage,
+            resets: resets.into_iter().map(|(seq, _, _)| seq).collect(),
         }))
+    }
+
+    /// The budgets that count every device's time.
+    pub(super) fn combined_budgets(&self) -> BTreeSet<LineageId> {
+        self.ruleset
+            .rules
+            .iter()
+            .filter(|r| r.def.enabled)
+            .filter(|r| matches!(&r.def.spec, RuleSpec::Budget(b) if b.combined))
+            .map(|r| r.lineage)
+            .collect()
+    }
+
+    /// The open window of each combined budget.
+    fn open_windows(&self, now: Timestamp) -> BTreeSet<WindowKey> {
+        let combined = self.combined_budgets();
+        self.with_ctx(now, |rs, ctx| {
+            rs.rules
+                .iter()
+                .filter(|r| combined.contains(&r.lineage))
+                .filter_map(|r| Some((r.lineage, rs.budget_window(r, ctx)?)))
+                .collect()
+        })
+    }
+
+    /// This device's counters, whole ([ADR 0042](../../../docs/adr/0042-combined-budgets.md)):
+    /// every open window, and closed ones the server has not heard the end
+    /// of. Spans only where they are news.
+    fn usage_payload(&self, now: Timestamp) -> (Vec<Value>, HashMap<WindowKey, Duration>) {
+        let ms = |d: Duration| d.as_millis() as u64;
+        let open = self.open_windows(now);
+        let combined = self.combined_budgets();
+        let from = self.local(now).day - USAGE_DAYS;
+        let mut closed: Vec<WindowKey> = self
+            .usage
+            .iter()
+            .filter(|(k, _)| !open.contains(k))
+            .filter(|((l, day), _)| combined.contains(l) && *day >= from)
+            .filter(|(_, u)| ms(u.own.used) > u.shared.map_or(0, |s| ms(s.own)))
+            .map(|(k, _)| *k)
+            .collect();
+        closed.sort_unstable_by_key(|(l, day)| (std::cmp::Reverse(*day), *l));
+        // The server refuses a sync that is too large, and it would be as
+        // large the next time: what doesn't fit goes with that one.
+        let keys: Vec<WindowKey> = open.into_iter().chain(closed).take(MAX_WINDOWS).collect();
+        let mut room = MAX_SPANS_SENT;
+        let mut entries = Vec::with_capacity(keys.len());
+        let mut sent = HashMap::with_capacity(keys.len());
+        for k in keys {
+            let u = self.usage.get(&k).cloned().unwrap_or_default();
+            let used = ms(u.own.used);
+            let mut e = json!({ "lineage": k.0.0, "window_day": k.1,
+                                "generation": u.generation, "used_ms": used });
+            if !u.confirmed || u.shared.is_none_or(|s| ms(s.own) != used) {
+                let Some(left) = room.checked_sub(u.own.spans.len()) else {
+                    continue;
+                };
+                room = left;
+                e["spans"] = json!(u.own.spans);
+            }
+            entries.push(e);
+            sent.insert(k, u.own.used);
+        }
+        (entries, sent)
+    }
+
+    /// Takes the combined time of the windows `out` carried.
+    fn take_usage(&mut self, out: &Outgoing, answers: &[UsageAnswer]) {
+        let ms = Duration::from_millis;
+        for a in answers {
+            let k = (LineageId(a.lineage), a.window_day);
+            let Some(sent) = out.usage.get(&k) else {
+                continue;
+            };
+            let u = self.usage.entry(k).or_default();
+            let since = u.own.used.saturating_sub(*sent);
+            // The server may know of more (counted before a crash) or, after
+            // a reset, of less.
+            if a.used_ms != sent.as_millis() as u64 {
+                u.own.used = ms(a.used_ms) + since;
+            }
+            if a.generation != u.generation {
+                u.generation = a.generation;
+                u.own.spans = Default::default();
+            }
+            u.shared = Some(SharedUsage {
+                combined: ms(a.combined_ms),
+                own: ms(a.used_ms),
+            });
+            u.confirmed = true;
+            self.dirty.insert(k);
+        }
     }
 
     /// This device's scope, waiting changes and budget lineages. Categories
@@ -453,7 +628,7 @@ impl Engine {
                 self.store.set_meta(LAST_ERROR, m)?;
             }
         }
-        let wait = if report.again {
+        let wait = if report.again || (ok && self.sync_clock.asked) {
             Duration::ZERO
         } else if ok {
             SYNC_EVERY
@@ -469,10 +644,23 @@ impl Engine {
     fn synced(&mut self, out: &Outgoing, a: Answer, now: Timestamp) -> Result<SyncReport> {
         self.store.transaction(|s| {
             settle(s, out)?;
+            for seq in &out.resets {
+                s.usage_reset_remove(*seq)?;
+            }
             s.set_meta(JOINED, "1")?;
             s.set_meta(LAST_OK, &now.wall.0.to_string())?;
+            if let Some(t) = a.server_time_ms {
+                s.set_meta(CLOCK_OFFSET, &t.saturating_sub(now.wall.0).to_string())?;
+            }
             s.delete_meta(LAST_ERROR)
         })?;
+        if let Some(t) = a.server_time_ms {
+            self.sync_clock.heard = Some((now, t));
+        }
+        // Before the scope: it may move this time to other lineages.
+        self.take_usage(out, a.usage.as_deref().unwrap_or_default());
+        self.flush()?;
+        self.recompute(now, false)?;
         let mut report = SyncReport {
             joined: a.joined,
             ..SyncReport::new(SyncOutcome::Synced, None)
@@ -486,6 +674,13 @@ impl Engine {
         }
         if let Some(scope) = a.scope {
             report.changed = self.adopt(scope, now)?;
+            // New budgets, or ones the server knows by another lineage: what
+            // other devices counted toward them is not here yet. Once: the
+            // next answer carries no scope.
+            let unheard = |k: &WindowKey| self.usage.get(k).is_none_or(|u| u.shared.is_none());
+            if a.usage.is_some() && self.open_windows(now).iter().any(unheard) {
+                self.sync_soon();
+            }
         }
         self.store.set_meta(VERSION, &a.version.to_string())?;
         Ok(report)
@@ -572,12 +767,8 @@ impl Engine {
             )
         })?;
         self.reload()?;
-        // Lineages may have moved: read usage again.
-        self.usage.clear();
-        let today = self.local(now).day;
-        for (l, d, u) in self.store.usage(today - 8)? {
-            self.usage.insert((l, d), u);
-        }
+        // Lineages may have moved.
+        self.load_usage(now)?;
         self.recompute(now, false)?;
         self.seed_budget_levels(now);
         Ok(changed)

@@ -4,9 +4,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use clockblock_core::engine::{Engine, EngineConfig, SyncOutcome, SyncReport};
+use clockblock_core::engine::{
+    ActivityReport, Engine, EngineConfig, SourceKind, SyncOutcome, SyncReport,
+};
+use clockblock_core::ports::ActivityState;
 use clockblock_core::store::Store;
 use clockblock_core::sync;
+use clockblock_model::level::Level;
+use clockblock_model::target::Target;
 use clockblock_model::time::{Clock, FakeClock};
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -268,4 +273,174 @@ async fn a_waiting_change_applies_on_both_when_due() {
     sync_now(&phone).await;
     assert_eq!(limit(&phone, "social-daily"), "3h");
     assert!(waiting(&phone).is_empty() && waiting(&mac).is_empty());
+}
+
+// ---- combined budgets (ADR 0042) --------------------------------------------------
+
+const ONE_HOUR: &str = r#"
+format: clockblock.bundle/v1
+categories:
+  - id: social
+    matchers: [ { kind: domain, pattern: bsky.app } ]
+rules:
+  - id: social-daily
+    type: budget
+    spec: { targets: [ { category: social } ], limit: 1h, levels: strict }
+"#;
+
+const STEP: Duration = Duration::from_secs(5);
+
+/// A device in a simulation: what it shows, and whether it has a network.
+struct Sim<'a> {
+    core: &'a Core,
+    on_social: bool,
+    online: bool,
+}
+
+fn using(core: &Core) -> Sim<'_> {
+    Sim {
+        core,
+        on_social: true,
+        online: true,
+    }
+}
+
+fn idle(core: &Core) -> Sim<'_> {
+    Sim {
+        on_social: false,
+        ..using(core)
+    }
+}
+
+fn offline(sim: Sim<'_>) -> Sim<'_> {
+    Sim {
+        online: false,
+        ..sim
+    }
+}
+
+fn show(core: &Core, social: bool) {
+    let targets = if social {
+        vec![Target::domain("bsky.app")]
+    } else {
+        vec![]
+    };
+    let report = ActivityReport {
+        source: "sim".into(),
+        kind: SourceKind::Browser,
+        state: ActivityState::Active,
+        targets,
+    };
+    core.lock().unwrap().report_activity(report).unwrap();
+}
+
+/// Minutes pass, with each device ticking and syncing on its own schedule,
+/// as the daemon and the app do.
+async fn pass(s: &Server, minutes: u64, devices: &[Sim<'_>]) {
+    for d in devices {
+        show(d.core, d.on_social);
+    }
+    for _ in 0..minutes * 60 / STEP.as_secs() {
+        s.clock.advance(STEP);
+        for d in devices {
+            show(d.core, d.on_social);
+            d.core.lock().unwrap().tick().unwrap();
+            if d.online && d.core.lock().unwrap().sync_due().unwrap() {
+                sync_now(d.core).await;
+            }
+        }
+    }
+    for d in devices {
+        show(d.core, false);
+    }
+}
+
+/// `(used, of which elsewhere)` in minutes, rounded: devices are up to two
+/// syncs behind each other.
+fn used(core: &Core) -> (u64, u64) {
+    let b = core.lock().unwrap().status().budgets[0].clone();
+    let round = |s: u64| (s + 30) / 60;
+    (round(b.used_secs), round(b.elsewhere_secs))
+}
+
+fn blocked(core: &Core) -> bool {
+    let e = core.lock().unwrap();
+    e.desired_state().level_for(&Target::domain("bsky.app")) == Level::Block
+}
+
+async fn two(s: &Server) -> (Core, Core) {
+    let (mac, phone) = (s.core(ONE_HOUR), s.core(ONE_HOUR));
+    s.enroll(&mac, "biggie").await;
+    sync_now(&mac).await;
+    s.enroll(&phone, "tupac").await;
+    sync_now(&phone).await;
+    (mac, phone)
+}
+
+/// design.md §8, scenario 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_hour_is_one_hour_on_both() {
+    let s = server().await;
+    let (mac, phone) = two(&s).await;
+    pass(&s, 40, &[idle(&mac), using(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!(used(&mac), (40, 40));
+    assert_eq!(used(&phone), (40, 0));
+    pass(&s, 19, &[using(&mac), idle(&phone)]).await;
+    assert!(!blocked(&mac) && !blocked(&phone));
+    pass(&s, 2, &[using(&mac), idle(&phone)]).await;
+    assert!(blocked(&mac) && blocked(&phone));
+
+    // A new day for both.
+    s.clock.advance(Duration::from_secs(24 * 3600));
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((used(&mac), used(&phone)), ((0, 0), (0, 0)));
+    assert!(!blocked(&mac) && !blocked(&phone));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_on_both_at_once_counts_once() {
+    let s = server().await;
+    let (mac, phone) = two(&s).await;
+    pass(&s, 30, &[using(&mac), using(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((used(&mac), used(&phone)), ((30, 0), (30, 0)));
+    pass(&s, 10, &[using(&mac), idle(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((used(&mac), used(&phone)), ((40, 0), (40, 10)));
+}
+
+/// design.md §8, scenario 2 (without the debt).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_time_is_added_when_the_phone_is_back() {
+    let s = server().await;
+    let (mac, phone) = two(&s).await;
+    pass(&s, 30, &[using(&mac), idle(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    // On a plane: the phone goes on from the last total it heard…
+    pass(&s, 20, &[idle(&mac), offline(using(&phone))]).await;
+    assert_eq!(used(&phone), (50, 30));
+    // …and the Mac doesn't know. Five of its minutes are at the same time.
+    assert_eq!(used(&mac), (30, 0));
+    pass(&s, 5, &[using(&mac), offline(using(&phone))]).await;
+    pass(&s, 10, &[using(&mac), offline(idle(&phone))]).await;
+    assert_eq!((used(&mac), used(&phone)), ((45, 0), (55, 30)));
+    assert!(!blocked(&mac) && !blocked(&phone));
+    // Landed: 30 + 25 on the phone + 15 on the Mac, 5 of them together.
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((used(&mac), used(&phone)), ((65, 20), (65, 40)));
+    assert!(blocked(&mac) && blocked(&phone));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enrolling_again_counts_nothing_twice() {
+    let s = server().await;
+    let (mac, phone) = two(&s).await;
+    pass(&s, 20, &[idle(&mac), using(&phone)]).await;
+    phone.lock().unwrap().leave_sync().unwrap();
+    pass(&s, 5, &[idle(&mac), offline(using(&phone))]).await;
+    s.enroll(&phone, "tupac again").await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((used(&mac), used(&phone)), ((25, 25), (25, 0)));
 }

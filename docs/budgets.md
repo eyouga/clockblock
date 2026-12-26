@@ -1,5 +1,10 @@
 # Budgets, accounting, offline, debt and bypass
 
+Built so far ([ADR 0042](adr/0042-combined-budgets.md)): combined budgets
+over a person's devices with `count_once`, and `offline_allowance: full`.
+Not yet: leases, the other offline allowances, the debt ledger, `count_each`,
+`rollover`, `timezone`.
+
 ## 1. What counts as usage
 
 Options are set per rule, with defaults resolved rule → owner scope →
@@ -14,20 +19,34 @@ instance ([rules.md](rules.md#settings-resolution)):
 | `timezone` | user tz / device tz | user tz (from profile) |
 | `rollover` | `none`, `capped(d)` | `none` |
 
-`count_once` needs overlapping intervals across devices: the server computes it
-from interval events; clients approximate locally (own usage + server
-aggregate) and the server reconciles. Overshoot bounded by lease size.
+`count_once` needs to know when each device counted: devices send the spans
+with their counters and the server computes the union; in between, a client
+adds its own usage to the last total it heard.
+
+A budget is combined unless its rule says `combined: false`: then each device
+has the whole limit.
 
 ## 2. Counters
 
-- Per (user, device, rule, window_start): a monotonically increasing seconds
-  counter, plus a per-device sequence number.
-- Merge = per-device max of `seq`/value, then sum across devices (G-counter
-  CRDT). Order of delivery and duplicates do not matter.
-- For `count_once` the server additionally stores interval data to compute
-  the union; counters are then a cap for client-side estimates.
+[ADR 0042](adr/0042-combined-budgets.md); logic in `model::usage`.
+
+- Per (user, device, rule lineage, window): the time counted, which only
+  grows, and the spans (start, end) when it was counted.
+- Merge = per device the larger time and the union of the spans (a G-counter
+  CRDT with intervals). Order of delivery and duplicates do not matter.
+- Combined = sum over devices, less what spans overlap between devices. It is
+  never below one device's time, nor above the sum.
+- A window is named by the local day it starts on. Counters are kept for 16
+  days.
+- Spans are on the server's clock, so devices with wrong clocks still agree
+  on what was at the same time.
+- A budget other devices brought to its next step takes effect here at once,
+  but its notice waits until it is used here.
 
 ## 3. Leases
+
+Not built: devices ask for the total every 30 s, which bounds overshoot to
+about a minute. Needed for the strict offline allowances (§4).
 
 Goal: tight combined budgets without a network round-trip per check.
 
@@ -56,6 +75,9 @@ When the device cannot reach the server, it continues with:
 | `fixed(d)` | Fixed amount per window while offline |
 | `lease_only` | Only the current lease (fail closed afterwards) |
 
+Built: `full`. The last total heard is kept on disk, also after a restart or
+after leaving the server, so neither gives time back.
+
 Default is `full` on purpose: a strict default can lock someone out of
 something important in an emergency. Abuse potential is accepted and handled
 by overuse reporting/debt.
@@ -72,7 +94,8 @@ overuse handled per §5.
 
 ## 5. Overuse: report or debt
 
-[ADR 0009](adr/0009-overuse-report-or-debt.md).
+[ADR 0009](adr/0009-overuse-report-or-debt.md). Not built: overuse shows as
+time over the limit, and the next window starts fresh.
 
 | `overuse` | Behaviour |
 |---|---|

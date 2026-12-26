@@ -57,6 +57,10 @@ offers premade categories.
   is Authelia: no back-channel logout
   ([ADR 0007](docs/adr/0007-device-tokens-and-deprovisioning.md)), so
   re-validation will have to cover removed people.
+  Slice 4, combined budgets
+  ([ADR 0042](docs/adr/0042-combined-budgets.md)): `model/src/usage.rs` (the
+  logic), `server/src/budgets.rs`, and `take_usage`/`usage_payload` in
+  `core/src/engine/sync.rs`. Needs a server and clients newer than 0.0.3.
   `nix build .#server-image` makes the container image (ADR 0040); a
   `server-v*` tag publishes it. How a cluster deploys it isn't in
   this repository.
@@ -80,8 +84,9 @@ PostgreSQL from the dev shell; to run the server by hand:
 
 ## Next
 
-1. Slice 4, combined budgets: until then the devices share rules, but each
-   counts its own time, so a budget is per device. Also open on the server:
+1. Combined budgets are built and tested, not yet on the owner's server
+   (0.0.3) or devices: publish an image, then install new builds. After
+   that: the debt ledger (needs Q4), or slice 5. Also open on the server:
    link codes and re-validation (ADR 0041), and the Mac helper's view of
    syncing.
 2. Mac control center UI rework: the owner is writing a list of how it

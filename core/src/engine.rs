@@ -19,15 +19,18 @@ use clockblock_model::ids::LineageId;
 use clockblock_model::level::Level;
 use clockblock_model::localtime::{LocalDateTime, Window, iso_date};
 use clockblock_model::rules::{
-    EvalContext, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, Ruleset,
+    EvalContext, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, RuleSpec, Ruleset,
 };
 use clockblock_model::scope::{self, Desired, Plan, Scope};
 use clockblock_model::target::{normalize_site, site_specificity, split_site};
 use clockblock_model::time::{Clock, MonotonicNanos, Timestamp, UnixMillis};
+use clockblock_model::usage::Counter;
 
 use crate::ports::{ActiveBypass, ActivityState, DesiredState, Entry, Target, most_specific};
 use crate::presets;
-use crate::store::{BypassRow, HistoryRow, ItemKind, OutboxRow, PendingRow, Store};
+use crate::store::{
+    BypassRow, HistoryRow, ItemKind, OutboxRow, PendingRow, SharedUsage, Store, UsageRow,
+};
 
 mod sync;
 pub use sync::{
@@ -307,7 +310,10 @@ pub struct BudgetStatus {
     pub rule: String,
     pub name: String,
     pub level: Level,
+    /// On every device of the account, for a combined budget (ADR 0042).
     pub used_secs: u64,
+    /// The part of `used_secs` other devices added.
+    pub elsewhere_secs: u64,
     pub limit_secs: u64,
     pub left_secs: Option<u64>,
     pub resets_in_secs: u64,
@@ -362,6 +368,41 @@ pub struct Explanation {
     pub test: Option<TestInfo>,
 }
 
+/// Time counted toward one budget window ([ADR 0042](../../docs/adr/0042-combined-budgets.md)).
+#[derive(Debug, Clone, Default)]
+struct WindowUsage {
+    /// Counted on this device.
+    own: Counter,
+    /// The window's generation on the server: a reset starts a new one.
+    generation: i64,
+    /// What the server last said, if the budget is shared.
+    shared: Option<SharedUsage>,
+    /// The server holds `own` as of `shared.own`, spans included. Not kept
+    /// on disk: a restart sends the spans once more.
+    confirmed: bool,
+}
+
+impl WindowUsage {
+    /// The time that counts: every device's as last heard, and this one's
+    /// since.
+    fn used(&self) -> Duration {
+        match &self.shared {
+            Some(s) => s.combined + self.own.used.saturating_sub(s.own),
+            None => self.own.used,
+        }
+    }
+
+    fn elsewhere(&self) -> Duration {
+        self.used().saturating_sub(self.own.used)
+    }
+}
+
+/// A budget (by lineage) and the local day its window started on.
+type WindowKey = (LineageId, i32);
+
+/// Days back a window can still be open or worth telling the server about.
+const USAGE_DAYS: i32 = 8;
+
 type OffsetFn = Box<dyn Fn(UnixMillis) -> i32 + Send + Sync>;
 
 pub struct Engine {
@@ -374,8 +415,9 @@ pub struct Engine {
     categories_raw: BTreeMap<CategoryId, Category>,
     /// Categories expanded, and the rules.
     ruleset: Ruleset,
-    usage: HashMap<(LineageId, i32), Duration>,
-    dirty: BTreeSet<(LineageId, i32)>,
+    usage: HashMap<WindowKey, WindowUsage>,
+    /// Usage not yet written.
+    dirty: BTreeSet<WindowKey>,
     /// Screen time not yet written: (logical day, local hour, item) → time.
     screen: HashMap<(i32, u8, ScreenItem), Duration>,
     pruned_before: i32,
@@ -455,12 +497,10 @@ impl Engine {
             budget_levels: HashMap::new(),
             sync_clock: sync::SyncClock::default(),
         };
+        e.sync_clock = sync::SyncClock::resume(&e.store)?;
         e.convert_presets(now.wall.0)?;
         e.reload()?;
-        let today = e.local(now).day;
-        for (l, d, u) in e.store.usage(today - 8)? {
-            e.usage.insert((l, d), u);
-        }
+        e.load_usage(now)?;
         e.bypass = e.store.open_bypass(now.wall.0)?;
         e.dev = DEV_MODE_AVAILABLE && e.store.meta("dev_mode")?.as_deref() == Some("1");
         e.store
@@ -517,7 +557,76 @@ impl Engine {
             categories: expanded,
             rules,
         };
+        self.forget_unshared();
         Ok(())
+    }
+
+    /// Reads usage from the store, replacing what is in memory.
+    fn load_usage(&mut self, now: Timestamp) -> Result<()> {
+        let from = self.local(now).day - USAGE_DAYS;
+        self.store.forget_spans(from)?;
+        self.usage = self
+            .store
+            .usage(from)?
+            .into_iter()
+            .map(|r| {
+                let u = WindowUsage {
+                    own: r.own,
+                    generation: r.generation,
+                    shared: r.shared,
+                    confirmed: false,
+                };
+                ((r.lineage, r.day), u)
+            })
+            .collect();
+        self.forget_unshared();
+        Ok(())
+    }
+
+    /// A budget that is no longer combined counts this device only.
+    fn forget_unshared(&mut self) {
+        let alone: BTreeSet<LineageId> = self
+            .ruleset
+            .rules
+            .iter()
+            .filter(|r| matches!(&r.def.spec, RuleSpec::Budget(b) if !b.combined))
+            .map(|r| r.lineage)
+            .collect();
+        for (_, u) in self.usage.iter_mut().filter(|(k, _)| alone.contains(&k.0)) {
+            u.shared = None;
+        }
+    }
+
+    /// What sources that are active now show.
+    fn active_targets(&self, now: Timestamp) -> Vec<Target> {
+        self.sources
+            .values()
+            .filter(|s| self.alive(s, now.mono))
+            .filter(|s| {
+                matches!(
+                    s.state,
+                    ActivityState::Active | ActivityState::BackgroundMedia
+                )
+            })
+            .flat_map(|s| s.targets.iter().cloned())
+            .collect()
+    }
+
+    /// Budgets counting time now.
+    fn counting(&self, now: Timestamp) -> BTreeSet<LineageId> {
+        self.ruleset
+            .counting_budgets(&self.active_targets(now))
+            .map(|r| r.lineage)
+            .collect()
+    }
+
+    /// Time other devices added to a budget's current window.
+    fn elsewhere(&self, rule: &Rule, ctx: &EvalContext) -> Duration {
+        self.ruleset
+            .budget_window(rule, ctx)
+            .and_then(|w| self.usage.get(&(rule.lineage, w)))
+            .map(WindowUsage::elsewhere)
+            .unwrap_or_default()
     }
 
     /// Stored categories that still name a preset become the copies they
@@ -593,7 +702,12 @@ impl Engine {
 
     fn with_ctx<R>(&self, now: Timestamp, f: impl FnOnce(&Ruleset, &EvalContext) -> R) -> R {
         let exempt = self.focus_exempt_apps(now.mono);
-        let usage = |l: LineageId, d: i32| self.usage.get(&(l, d)).copied().unwrap_or_default();
+        let usage = |l: LineageId, d: i32| {
+            self.usage
+                .get(&(l, d))
+                .map(WindowUsage::used)
+                .unwrap_or_default()
+        };
         let focus_exempt = |t: &Target| match t {
             Target::App { platform_id } => exempt.contains(&platform_id.to_ascii_lowercase()),
             Target::Domain { .. } => false,
@@ -618,18 +732,7 @@ impl Engine {
         if elapsed.is_zero() {
             return;
         }
-        let active: Vec<Target> = self
-            .sources
-            .values()
-            .filter(|s| self.alive(s, now.mono))
-            .filter(|s| {
-                matches!(
-                    s.state,
-                    ActivityState::Active | ActivityState::BackgroundMedia
-                )
-            })
-            .flat_map(|s| s.targets.iter().cloned())
-            .collect();
+        let active = self.active_targets(now);
         if active.is_empty() {
             return;
         }
@@ -647,13 +750,14 @@ impl Engine {
         for item in items {
             *self.screen.entry((day, hour, item)).or_default() += elapsed;
         }
-        let keys: Vec<(LineageId, i32)> = self.with_ctx(now, |rs, ctx| {
+        let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
             rs.counting_budgets(&active)
                 .filter_map(|r| rs.budget_window(r, ctx).map(|w| (r.lineage, w)))
                 .collect()
         });
+        let at = self.sync_clock.server_ms(now);
         for k in keys {
-            *self.usage.entry(k).or_default() += elapsed;
+            self.usage.entry(k).or_default().own.count(at, elapsed);
             self.dirty.insert(k);
         }
     }
@@ -730,7 +834,14 @@ impl Engine {
             let usage = &self.usage;
             self.store.transaction(|s| {
                 for k in &dirty {
-                    s.put_usage(k.0, k.1, usage.get(k).copied().unwrap_or_default())?;
+                    let u = usage.get(k).cloned().unwrap_or_default();
+                    s.put_usage(&UsageRow {
+                        lineage: k.0,
+                        day: k.1,
+                        own: u.own,
+                        generation: u.generation,
+                        shared: u.shared,
+                    })?;
                 }
                 for ((day, hour, item), d) in &screen {
                     let (kind, id) = item.key();
@@ -867,7 +978,8 @@ impl Engine {
     }
 
     fn budget_notices(&mut self, now: Timestamp) -> Vec<Notice> {
-        let current: Vec<(LineageId, Level, Notice)> = self.with_ctx(now, |rs, ctx| {
+        let counting = self.counting(now);
+        let current: Vec<(LineageId, Level, bool, Notice)> = self.with_ctx(now, |rs, ctx| {
             rs.rules
                 .iter()
                 .filter(|r| r.def.enabled)
@@ -888,14 +1000,24 @@ impl Engine {
                         left_secs: left.map(|d| d.as_secs()),
                         resets_in_secs,
                     };
-                    Some((r.lineage, level, n))
+                    // Used on another device, not here: said once it is used
+                    // here (ADR 0042).
+                    let later = !counting.contains(&r.lineage) && !self.elsewhere(r, ctx).is_zero();
+                    Some((r.lineage, level, later, n))
                 })
                 .collect()
         });
         let mut out = Vec::new();
-        for (lineage, level, notice) in current {
-            let previous = self.budget_levels.insert(lineage, level.clone());
-            if previous.is_some_and(|p| level.is_stricter_than(&p)) {
+        for (lineage, level, later, notice) in current {
+            let stricter = self
+                .budget_levels
+                .get(&lineage)
+                .is_some_and(|p| level.is_stricter_than(p));
+            if stricter && later {
+                continue;
+            }
+            self.budget_levels.insert(lineage, level);
+            if stricter {
                 out.push(notice);
             }
         }
@@ -1043,23 +1165,8 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         let now = self.clock.now();
-        let active_targets: Vec<Target> = self
-            .sources
-            .values()
-            .filter(|s| self.alive(s, now.mono))
-            .filter(|s| {
-                matches!(
-                    s.state,
-                    ActivityState::Active | ActivityState::BackgroundMedia
-                )
-            })
-            .flat_map(|s| s.targets.iter().cloned())
-            .collect();
+        let counting = self.counting(now);
         let (budgets, active) = self.with_ctx(now, |rs, ctx| {
-            let counting: BTreeSet<LineageId> = rs
-                .counting_budgets(&active_targets)
-                .map(|r| r.lineage)
-                .collect();
             let budgets = rs
                 .rules
                 .iter()
@@ -1081,6 +1188,7 @@ impl Engine {
                         name: r.def.label().to_owned(),
                         level,
                         used_secs: used.as_secs(),
+                        elsewhere_secs: self.elsewhere(r, ctx).as_secs(),
                         limit_secs: limit.as_secs(),
                         left_secs: left.map(|l| l.as_secs()),
                         resets_in_secs,
@@ -1094,7 +1202,6 @@ impl Engine {
                 .filter(|r| r.def.enabled)
                 .filter_map(|r| {
                     use clockblock_model::localtime::any_contains;
-                    use clockblock_model::rules::RuleSpec;
                     let level = match &r.def.spec {
                         RuleSpec::Schedule(s) if any_contains(&s.when, &ctx.now) => s.level.clone(),
                         RuleSpec::Focus(f) if any_contains(&f.when, &ctx.now) => f.level.clone(),
@@ -1739,7 +1846,9 @@ impl Engine {
 
     /// Puts budgets' time back to zero for their current day or week: all
     /// budgets, or the one `rule` names. Screen time is kept. Returns the
-    /// rules reset.
+    /// rules reset. A combined budget is reset on every device once the
+    /// server hears of it, if it allows dev mode; else its time comes back
+    /// (ADR 0042).
     pub fn reset_usage(&mut self, rule: Option<&str>) -> Result<Vec<String>> {
         self.require_dev("resetting usage")?;
         let now = self.clock.now();
@@ -1758,9 +1867,19 @@ impl Engine {
                 return Err(EngineError::NotFound(format!("no budget {id}")));
             }
         }
+        let combined = self.combined_budgets();
+        let enrolled = self.enrolled()?;
         for (_, l, w) in &keys {
-            self.usage.insert((*l, *w), Duration::ZERO);
+            let u = self.usage.entry((*l, *w)).or_default();
+            *u = WindowUsage {
+                generation: u.generation,
+                ..WindowUsage::default()
+            };
             self.dirty.insert((*l, *w));
+            if enrolled && combined.contains(l) {
+                self.store.usage_reset_push(*l, *w)?;
+                self.sync_soon();
+            }
         }
         let ids: Vec<String> = keys.into_iter().map(|k| k.0).collect();
         self.store.audit(

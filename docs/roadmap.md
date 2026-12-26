@@ -59,8 +59,11 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    In use on the owner's devices since 2026-12-26.
    Next: the Mac helper's view of it. HTTP polling first; `/sync/v1` and
    the handshake later.
-4. **Combined budgets**: counters, aggregates, leases, offline allowance,
-   debt ledger.
+4. **Combined budgets** ([ADR 0042](adr/0042-combined-budgets.md)). Built:
+   counters with spans on every sync, time on two devices at once counted
+   once, `offline_allowance: full`, "on other devices" in the apps.
+   Next: the debt ledger, after the option defaults (Q4); then leases with
+   the strict offline allowances, once there is a WebSocket.
 5. **Directory**: circles, memberships, grants, incoming caps, effective
    permissions, child profiles, approvals, push.
 6. **Packaging**: container image, built ahead of its turn to run the

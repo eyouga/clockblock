@@ -15,7 +15,7 @@ Resolve each with an ADR when decided.
 | Q9 | Linux enforcement mechanism | Spike on KWin scripting + process control. | M2 |
 | Q10 | ~~Android enforcement mechanism~~ | Proposed for v0: AccessibilityService, window-state events only ([ADR 0031](adr/0031-android-mechanism.md)). Domains on Android still open. | — |
 | Q11 | iOS feasibility | Entitlement approval, threshold reporting precision, token mapping UX. | Later |
-| Q12 | `count_once` exactness | Interval union server-side cost; acceptable client approximation error. | M1 |
+| Q12 | ~~`count_once` exactness~~ | Proposed: spans per counter, at most 1000, union on the server; clients are at most two syncs behind ([ADR 0042](adr/0042-combined-budgets.md)). | — |
 | Q13 | Push relay ownership | Who runs the APNs relay; funding; self-host option. | iOS |
 | Q14 | Upstreaming | What to propose upstream to ActivityWatch (e.g. watcher improvements). | Ongoing |
 
@@ -29,7 +29,7 @@ Small items to settle while building M0–M2. None changes the design.
 | Category matching algorithm | rules.md §1 | v0: `app_id` exact (case-insensitive), `domain` with subdomains. Still open: exe vs desktop file, `kind` on `Target::App` |
 | ~~`DesiredState.entries` as a map; how domain entries match subdomains~~ | client.md §4 | Done: `{target, level}` entries plus `default`; most specific domain wins |
 | Wall clock trust in standalone mode | core/src/engine.rs | Windows follow the wall clock; moving it forward resets budgets. Needs a sleep-inclusive monotonic clock (`mach_continuous_time`, CLOCK_BOOTTIME) or the server's time |
-| Debt and `bypass_counts_as_debt` in the core | budgets.md §5, §7 | Parsed (`overuse`) but no ledger yet; standalone has no lease or offline overuse |
+| Debt and `bypass_counts_as_debt` in the core | budgets.md §5, §7 | Parsed (`overuse`) but no ledger yet. Combined budgets (ADR 0042) can now be overused by two devices offline. To settle: bypass time kept apart, and a limit lowered mid-window not counted as overuse |
 | Sign the extension for stock Firefox | ADR 0030 | Zen accepts unsigned add-ons with `xpinstall.signatures.required = false` |
 | Capabilities as lists of kinds (incl. friction kinds) instead of booleans | core/src/ports.rs, protocol.md | Match the handshake |
 | Monotonic time across restarts and suspend | model/src/time.rs | CLOCK_BOOTTIME + boot id; the core stamps events. `Instant` on macOS stops during sleep |

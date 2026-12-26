@@ -2,11 +2,15 @@
 
 use std::sync::Arc;
 
+use clockblock_model::level::Level;
+use clockblock_model::target::Target;
 use clockblock_model::time::{Clock, FakeClock, UnixMillis};
+use clockblock_model::usage::Counter;
 
 use super::*;
-use crate::engine::{EngineConfig, Notice};
-use crate::store::Store;
+use crate::engine::{ActivityReport, BudgetStatus, EngineConfig, Notice, SourceKind};
+use crate::ports::ActivityState;
+use crate::store::{Store, UsageRow};
 
 /// 2026-12-14 (Monday) 10:00 in Paris.
 const START: i64 = 1_797_238_800_000;
@@ -28,6 +32,19 @@ rules:
       targets: [ { category: video } ]
       when: [ { start: "08:00", end: "12:00" } ]
 "#;
+
+/// Time counted on this device only, ending at [`START`].
+fn counted(lineage: LineageId, day: i32, secs: u64) -> UsageRow {
+    let mut own = Counter::default();
+    own.count(START, Duration::from_secs(secs));
+    UsageRow {
+        lineage,
+        day,
+        own,
+        generation: 0,
+        shared: None,
+    }
+}
 
 struct T {
     clock: Arc<FakeClock>,
@@ -162,7 +179,7 @@ fn the_servers_scope_replaces_the_local_one() {
     let old = t.engine.store.lineage_of("social-daily").unwrap().unwrap();
     t.engine
         .store
-        .put_usage(old, t.engine.today(), Duration::from_secs(600))
+        .put_usage(&counted(old, t.engine.today(), 600))
         .unwrap();
     let out = t.engine.sync_request().unwrap().unwrap();
     // The phone changed the limit; a removal waits on the server.
@@ -197,11 +214,7 @@ fn the_servers_scope_replaces_the_local_one() {
     let usage = t.engine.store.usage(0).unwrap();
     assert_eq!(
         usage,
-        [(
-            LineageId(server_lineage),
-            t.engine.today(),
-            Duration::from_secs(600)
-        )]
+        [counted(LineageId(server_lineage), t.engine.today(), 600)]
     );
 }
 
@@ -213,8 +226,9 @@ fn usage_follows_its_lineage_to_a_renamed_rule() {
     let mut t = T::joined();
     let phone = t.engine.store.lineage_of("social-daily").unwrap().unwrap();
     let today = t.engine.today();
-    let ten = Duration::from_secs(600);
-    t.engine.store.put_usage(phone, today, ten).unwrap();
+    let ten = counted(phone, today, 600);
+    t.engine.store.put_usage(&ten).unwrap();
+    t.engine.load_usage(t.engine.now()).unwrap();
     let out = t.engine.sync_request().unwrap().unwrap();
     let mut bundle = t.engine.bundle_value();
     bundle["categories"] = out_categories(&t);
@@ -236,7 +250,7 @@ fn usage_follows_its_lineage_to_a_renamed_rule() {
         Some(LineageId(other))
     );
     // Not moved onto the other device's rule.
-    assert_eq!(s.usage(0).unwrap(), [(phone, today, ten)]);
+    assert_eq!(s.usage(0).unwrap(), [ten]);
 }
 
 fn out_categories(t: &T) -> Value {
@@ -340,4 +354,257 @@ fn server_addresses_are_checked() {
     assert!(clean_server_url("http://192.168.1.20:8080", false).is_err());
     assert!(clean_server_url("ftp://x", true).is_err());
     assert!(clean_server_url("https://", true).is_err());
+}
+
+// ---- combined budgets (ADR 0042) --------------------------------------------------
+
+const MIN: u64 = 60;
+
+impl T {
+    /// Looks at Bluesky for `secs`, in 5 s steps; then at nothing.
+    fn spend(&mut self, secs: u64) -> Vec<Notice> {
+        let report = |targets: Vec<Target>| ActivityReport {
+            source: "zen".into(),
+            kind: SourceKind::Browser,
+            state: ActivityState::Active,
+            targets,
+        };
+        let mut notices = Vec::new();
+        let site = vec![Target::domain("bsky.app")];
+        self.engine.report_activity(report(site.clone())).unwrap();
+        for _ in 0..secs / 5 {
+            self.clock.advance(Duration::from_secs(5));
+            self.engine.report_activity(report(site.clone())).unwrap();
+            notices.extend(self.engine.tick().unwrap().notices);
+        }
+        self.engine.report_activity(report(vec![])).unwrap();
+        notices
+    }
+
+    /// Syncs; `total` is the combined time in minutes, given this device's.
+    fn hear(&mut self, total: impl Fn(u64) -> u64) -> Value {
+        let out = self.engine.sync_request().unwrap().unwrap();
+        let sent = out.body["usage"][0].clone();
+        let own = sent["used_ms"].as_u64().unwrap();
+        let answer = json!({ "version": 1, "scope": null,
+            "server_time_ms": self.clock.now().wall.0,
+            "usage": [ { "lineage": sent["lineage"], "window_day": sent["window_day"],
+                         "generation": sent["generation"], "used_ms": own,
+                         "combined_ms": total(own / 60_000) * 60_000 } ] });
+        let r = self.answer(&out, 200, answer);
+        assert_eq!(r.outcome, SyncOutcome::Synced);
+        sent
+    }
+
+    fn budget(&self) -> BudgetStatus {
+        self.engine.status().budgets[0].clone()
+    }
+
+    /// `(used, of which elsewhere)`, in minutes.
+    fn used(&self) -> (u64, u64) {
+        let b = self.budget();
+        (b.used_secs / 60, b.elsewhere_secs / 60)
+    }
+
+    fn restart(&mut self) {
+        self.engine.flush().unwrap();
+        let store = std::mem::replace(&mut self.engine.store, Store::in_memory().unwrap());
+        let c: Arc<dyn Clock> = self.clock.clone();
+        self.engine = Engine::open(store, c, Box::new(|_| 3600), EngineConfig::default()).unwrap();
+    }
+}
+
+#[test]
+fn other_devices_time_counts_and_survives_offline_and_restarts() {
+    let mut t = T::joined();
+    t.spend(5 * MIN);
+    assert_eq!(t.used(), (5, 0));
+    let sent = t.hear(|own| own + 10);
+    assert_eq!(sent["used_ms"], 5 * 60_000);
+    assert_eq!(sent["spans"], json!([[START, START + 5 * 60_000]]));
+    assert_eq!(t.used(), (15, 10));
+    // Offline from here: own time goes on top of what was heard.
+    t.spend(4 * MIN);
+    assert_eq!(t.used(), (19, 10));
+    t.restart();
+    assert_eq!(t.used(), (19, 10));
+    // Leaving gives no time back.
+    t.engine.leave_sync().unwrap();
+    assert_eq!(t.used(), (19, 10));
+    t.restart();
+    assert_eq!(t.used(), (19, 10));
+}
+
+#[test]
+fn spans_are_sent_only_when_they_are_news() {
+    let mut t = T::joined();
+    t.spend(MIN);
+    assert!(t.hear(|own| own).get("spans").is_some());
+    let again = t.hear(|own| own + 3);
+    assert_eq!(
+        (&again["used_ms"], again.get("spans")),
+        (&json!(60_000), None)
+    );
+    assert_eq!(t.used(), (4, 3));
+    t.spend(MIN);
+    assert!(t.hear(|own| own + 3).get("spans").is_some());
+    // A restart does not know what the server holds: once more.
+    t.restart();
+    assert!(t.hear(|own| own + 3).get("spans").is_some());
+    assert!(t.hear(|own| own + 3).get("spans").is_none());
+}
+
+#[test]
+fn the_server_remembers_what_a_crash_lost() {
+    let mut t = T::joined();
+    t.spend(2 * MIN);
+    let out = t.engine.sync_request().unwrap().unwrap();
+    let sent = out.body["usage"][0].clone();
+    // Counted while the request was under way.
+    t.spend(MIN);
+    let answer = json!({ "version": 1, "usage": [ {
+        "lineage": sent["lineage"], "window_day": sent["window_day"], "generation": 0,
+        "used_ms": 6 * 60_000, "combined_ms": 8 * 60_000 } ] });
+    t.answer(&out, 200, answer);
+    assert_eq!(t.used(), (9, 2), "6 known + 1 since, and 2 elsewhere");
+}
+
+#[test]
+fn a_budget_used_up_elsewhere_blocks_here_and_says_so_when_used() {
+    let mut t = T::joined();
+    let bsky = Target::domain("bsky.app");
+    t.hear(|_| 25);
+    // In a pocket: no announcement, whatever the Mac does.
+    assert!(t.engine.tick().unwrap().notices.is_empty());
+    assert_eq!(t.engine.desired_state().level_for(&bsky), Level::Warn);
+    t.clock.advance(Duration::from_secs(3600));
+    let notices = t.spend(10);
+    let said = |n: &Notice| {
+        matches!(
+            n,
+            Notice::Budget {
+                level: Level::Warn,
+                ..
+            }
+        )
+    };
+    assert!(matches!(notices.as_slice(), [n] if said(n)), "{notices:?}");
+    let before = t.engine.desired_state().version;
+    t.hear(|_| 31);
+    assert_eq!(t.engine.desired_state().level_for(&bsky), Level::Block);
+    assert!(t.engine.desired_state().version > before);
+}
+
+#[test]
+fn an_older_server_leaves_each_device_its_own_time() {
+    let mut t = T::joined();
+    t.spend(5 * MIN);
+    let out = t.engine.sync_request().unwrap().unwrap();
+    t.answer(&out, 200, json!({ "version": 1, "scope": null }));
+    assert_eq!(t.used(), (5, 0));
+    assert!(!t.engine.sync_due().unwrap(), "and doesn't make it hurry");
+}
+
+#[test]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "dev-mode")),
+    ignore = "this build has no dev mode"
+)]
+fn budgets_that_are_not_combined_stay_here() {
+    let mut t = T::joined();
+    t.spend(5 * MIN);
+    t.hear(|own| own + 10);
+    let alone = BUNDLE.replace("limit: 30m", "limit: 30m, combined: false");
+    t.engine.apply_bundle(&alone).unwrap();
+    assert_eq!(t.used(), (15, 10), "a loosen waits");
+    t.clock.advance(Duration::from_secs(5));
+    let id = t.engine.pending().unwrap()[0].id;
+    t.engine.set_dev_mode(true).unwrap();
+    t.engine.apply_pending_now(id).unwrap();
+    assert_eq!(t.used(), (5, 0));
+    let out = t.engine.sync_request().unwrap().unwrap();
+    assert_eq!(out.body["usage"], json!([]));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "dev-mode")),
+    ignore = "this build has no dev mode"
+)]
+fn a_reset_is_sent_and_a_later_generation_drops_the_count() {
+    let mut t = T::joined();
+    t.engine.set_dev_mode(true).unwrap();
+    t.spend(5 * MIN);
+    t.hear(|own| own + 10);
+    t.engine.reset_usage(None).unwrap();
+    assert_eq!(t.used(), (0, 0));
+    assert!(t.engine.sync_due().unwrap());
+    let out = t.engine.sync_request().unwrap().unwrap();
+    let u = out.body["usage"][0].clone();
+    let window = json!({ "lineage": u["lineage"], "window_day": u["window_day"] });
+    assert_eq!(out.body["reset_usage"], json!([window]));
+    let told = |generation: i64, own: u64, all: u64| {
+        json!({ "version": 1, "usage": [ {
+            "lineage": u["lineage"], "window_day": u["window_day"], "generation": generation,
+            "used_ms": own * 60_000, "combined_ms": all * 60_000 } ] })
+    };
+    t.answer(&out, 200, told(1, 0, 0));
+    assert_eq!(t.used(), (0, 0));
+    t.spend(2 * MIN);
+    let out = t.engine.sync_request().unwrap().unwrap();
+    assert!(out.body.get("reset_usage").is_none(), "sent once");
+    assert_eq!(out.body["usage"][0]["generation"], 1);
+    // Another device reset it meanwhile.
+    t.spend(MIN);
+    t.answer(&out, 200, told(2, 0, 0));
+    assert_eq!(t.used(), (1, 0), "only the time since");
+}
+
+#[test]
+fn spans_follow_the_servers_clock() {
+    let mut c = SyncClock::default();
+    let at = |wall: i64, mono_s: u64| Timestamp {
+        wall: UnixMillis(wall),
+        mono: clockblock_model::time::MonotonicNanos(mono_s * 1_000_000_000),
+    };
+    c.offset_ms = -500;
+    assert_eq!(c.server_ms(at(10_000, 0)), 9_500);
+    c.heard = Some((at(10_000, 0), 20_000));
+    assert_eq!(c.server_ms(at(15_000, 5)), 25_000);
+    // Set back an hour: monotonic time goes on.
+    assert_eq!(c.server_ms(at(10_000 - 3_600_000, 5)), 25_000);
+    // Slept for an hour: monotonic time stopped.
+    assert_eq!(c.server_ms(at(10_000 + 3_600_000, 5)), 3_620_000);
+}
+
+#[test]
+fn a_sync_carries_no_more_than_the_server_takes() {
+    let mut t = T::joined();
+    let l = t.engine.store.lineage_of("social-daily").unwrap().unwrap();
+    let today = t.engine.today();
+    let spans: Vec<(i64, i64)> = (0..8000).map(|i| (i * 10, i * 10 + 1)).collect();
+    for day in today - 3..=today {
+        let mut u = counted(l, day, 600);
+        u.own.spans = spans.clone().into();
+        t.engine.store.put_usage(&u).unwrap();
+    }
+    t.engine.load_usage(t.engine.now()).unwrap();
+    let days = |t: &mut T| {
+        let out = t.engine.sync_request().unwrap().unwrap();
+        let sent = out.body["usage"].as_array().unwrap().clone();
+        let answers: Vec<Value> = sent
+            .iter()
+            .map(|u| {
+                json!({ "lineage": u["lineage"], "window_day": u["window_day"], "generation": 0,
+                        "used_ms": u["used_ms"], "combined_ms": u["used_ms"] })
+            })
+            .collect();
+        t.answer(&out, 200, json!({ "version": 1, "usage": answers }));
+        sent.iter()
+            .map(|u| today as i64 - u["window_day"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(days(&mut t), [0, 1], "newest first");
+    assert_eq!(days(&mut t), [0, 2, 3], "then the rest");
+    assert_eq!(days(&mut t), [0]);
 }

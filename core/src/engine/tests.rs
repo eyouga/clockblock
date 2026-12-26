@@ -858,6 +858,7 @@ fn dev_mode_applies_at_once_and_resets_usage() {
     let store = std::mem::replace(&mut t.engine.store, Store::in_memory().unwrap());
     let mut e = open(store, &t.clock);
     assert!(e.dev_mode());
+    assert_eq!(e.status().budgets[0].used_secs, 0, "so does the reset");
     e.set_dev_mode(false).unwrap();
     let log = e.audit_log(50).unwrap();
     assert!(log.iter().any(|(_, k, _)| k == "dev_mode_on"));

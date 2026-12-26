@@ -28,6 +28,13 @@ Two layers:
 
 Filtering happens at the `ActivitySource` (never collected if disallowed).
 
+**What a device sends the server today**: its rules and categories
+([ADR 0039](adr/0039-personal-sync.md)), and for each combined budget the time
+it counted with the start and end of each stretch
+([ADR 0042](adr/0042-combined-budgets.md)), kept for 16 days. Not which app or
+site it was, no titles, no URLs, no screen time history. A budget with
+`combined: false` sends no time.
+
 ## 3. Visibility (permissions)
 
 | Data | Self | Others (via grants, [permissions.md](permissions.md)) | Admin |
