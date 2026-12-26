@@ -10,6 +10,7 @@
 pub mod api;
 pub mod audit;
 pub mod auth;
+pub mod budgets;
 pub mod check;
 pub mod config;
 pub mod db;

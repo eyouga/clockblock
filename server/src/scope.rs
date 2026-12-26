@@ -14,7 +14,9 @@
 //! 3. the device's edits, one after another, then cancels (so an edit sent
 //!    in the same sync can be cancelled), then apply-now (dev mode);
 //! 4. the scope with every waiting change applied must still be a valid
-//!    bundle, or the whole sync is refused and nothing is kept.
+//!    bundle, or the whole sync is refused and nothing is kept;
+//! 5. the time it counted toward budgets, against the account's other
+//!    devices' ([`crate::budgets`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -34,6 +36,7 @@ use uuid::Uuid;
 
 use crate::audit::{self, Actor};
 use crate::auth::DeviceAuth;
+use crate::budgets::{self, SentUsage, UsageTotal, WindowKey};
 use crate::db::{DbError, from_sql_time, sql_time};
 
 /// The most changes, cancels or apply-nows one sync may carry.
@@ -64,6 +67,12 @@ pub struct SyncRequest {
     /// Waiting changes to apply now (dev mode).
     #[serde(default)]
     pub apply_now: Vec<Uuid>,
+    /// What the device counted toward its budget windows (ADR 0042).
+    #[serde(default)]
+    pub usage: Vec<SentUsage>,
+    /// Windows to put back to zero, on every device (dev mode).
+    #[serde(default)]
+    pub reset_usage: Vec<WindowKey>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,6 +126,8 @@ pub struct SyncResponse {
     pub results: Vec<Outcome>,
     /// The whole scope, unless the device already holds `version`.
     pub scope: Option<ScopeState>,
+    /// The combined time of the windows sent.
+    pub usage: Vec<UsageTotal>,
     /// Whether this sync honoured the device's dev mode.
     pub dev_mode: bool,
     pub server_time_ms: i64,
@@ -1138,12 +1149,18 @@ pub async fn sync(
     req: SyncRequest,
 ) -> Result<SyncResponse, SyncError> {
     // Everything is read before the database is touched.
-    if [req.changes.len(), req.cancel.len(), req.apply_now.len()]
-        .iter()
-        .any(|n| *n > MAX_BATCH)
+    if [
+        req.changes.len(),
+        req.cancel.len(),
+        req.apply_now.len(),
+        req.usage.len(),
+        req.reset_usage.len(),
+    ]
+    .iter()
+    .any(|n| *n > MAX_BATCH)
     {
         return Err(SyncError::Invalid(format!(
-            "at most {MAX_BATCH} changes, cancels and apply-nows in one sync"
+            "at most {MAX_BATCH} changes, cancels, apply-nows and budget windows in one sync"
         )));
     }
     let mut ids = HashSet::new();
@@ -1253,6 +1270,9 @@ pub async fn sync(
         tracing::warn!(user = %ctx.user.0, "personal scope is invalid: {p}");
     }
 
+    // Last: a budget this sync added has its lineage by now.
+    let usage = budgets::exchange(&tx, now, who, ctx.dev, &req.usage, &req.reset_usage).await?;
+
     let version: i64 = if dirty {
         tx.query_one(
             "UPDATE personal_scopes SET version = version + 1, updated_at = $2 \
@@ -1285,6 +1305,7 @@ pub async fn sync(
         joined,
         results,
         scope,
+        usage,
         dev_mode: ctx.dev,
         server_time_ms: now.0,
     })
@@ -1293,4 +1314,4 @@ pub async fn sync(
 #[cfg(test)]
 mod device_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

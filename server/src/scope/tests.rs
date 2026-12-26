@@ -13,14 +13,14 @@ use crate::testing::{self, T0};
 
 const HOUR: i64 = 3600 * 1000;
 
-struct World {
-    pool: Pool,
-    clock: Arc<FakeClock>,
-    user: UserId,
-    allow_dev: bool,
+pub(crate) struct World {
+    pub(crate) pool: Pool,
+    pub(crate) clock: Arc<FakeClock>,
+    pub(crate) user: UserId,
+    pub(crate) allow_dev: bool,
 }
 
-async fn world() -> World {
+pub(crate) async fn world() -> World {
     let pool = testing::database().await;
     let clock = testing::clock();
     let user = {
@@ -39,7 +39,7 @@ async fn world() -> World {
 }
 
 impl World {
-    async fn device(&self, user: UserId, name: &str) -> DeviceAuth {
+    pub(crate) async fn device(&self, user: UserId, name: &str) -> DeviceAuth {
         let db = &mut self.pool.get().await.unwrap();
         let now = self.clock.now().wall;
         let code = issue_code(db, now, Actor::Operator, user, DEFAULT_CODE_TTL)
@@ -58,13 +58,17 @@ impl World {
         }
     }
 
-    async fn sync(&self, who: DeviceAuth, req: Value) -> Result<SyncResponse, SyncError> {
+    pub(crate) async fn sync(
+        &self,
+        who: DeviceAuth,
+        req: Value,
+    ) -> Result<SyncResponse, SyncError> {
         let req: SyncRequest = serde_json::from_value(req).unwrap();
         let db = &mut self.pool.get().await.unwrap();
         sync(db, self.clock.now().wall, who, self.allow_dev, req).await
     }
 
-    async fn ok(&self, who: DeviceAuth, req: Value) -> SyncResponse {
+    pub(crate) async fn ok(&self, who: DeviceAuth, req: Value) -> SyncResponse {
         self.sync(who, req).await.unwrap()
     }
 }
@@ -82,7 +86,7 @@ fn budget(id: &str, cat: &str, limit: &str) -> Value {
             "spec": { "targets": [ { "category": cat } ], "limit": limit } })
 }
 
-fn mac_bundle() -> Value {
+pub(crate) fn mac_bundle() -> Value {
     json!({ "format": "clockblock.bundle/v1",
             "categories": [ category("social", &[("domain", "bsky.app")]),
                             category("news", &[("domain", "lemonde.fr")]) ],

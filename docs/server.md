@@ -22,7 +22,9 @@ PostgreSQL only ([ADR 0004](adr/0004-storage.md)).
 Built so far: `ops`, `audit`, `auth` (device tokens), `directory` (users,
 devices, enrollment codes) and `scope`: the personal scopes, their change
 requests and their sync over HTTP, which `rules`, `changes` and `sync` take
-over as circles arrive ([ADR 0039](adr/0039-personal-sync.md)).
+over as circles arrive ([ADR 0039](adr/0039-personal-sync.md)), and
+`budgets`: each device's counters and their combined time
+([ADR 0042](adr/0042-combined-budgets.md)).
 
 Modules communicate through Rust interfaces inside the process, never by
 reaching into each other's tables. Cross-module effects use in-process
@@ -76,7 +78,8 @@ change_votes(change_request_id, user_id, vote, at)         -- vote: approve | re
 events(id, device_id, user_id, ts_wall, ts_mono, duration, target jsonb,
        title, url, state, category_id, event_schema_version)  -- PARTITION BY RANGE (ts_wall)
 rollups(user_id, device_id, category_id, period_start, period_kind, seconds, updated_at)
-counters(user_id, device_id, rule_lineage_id, window_start, seconds, seq)   -- per-device G-counter
+usage_counters(user_id, lineage, window_day, device_id, used_ms, spans bigint[], updated_at)  -- per-device G-counter with intervals (ADR 0042)
+usage_resets(user_id, lineage, window_day, generation, reset_at)   -- dev mode
 leases(id, device_id, rule_lineage_id, window_start, granted_seconds, used_seconds, expires_at)
 debt_ledger(id, user_id, rule_lineage_id, window_start, seconds, reason, source)   -- reason: overuse | bypass | offline
 bypasses(id, user_id, device_id, started_at, ended_at, reason_text, scope, counted_as_debt)
@@ -89,6 +92,8 @@ settings(scope_kind, scope_id, key, value jsonb, version)
 
 ### Partitioning and retention
 - `events` partitioned by month on `ts_wall`; retention drops whole partitions.
+- `usage_counters` and `usage_resets` are deleted 16 days after the day their
+  window started on.
 - `rollups` kept much longer (default: forever, configurable).
 - `audit_log` retention configurable, default 2 years.
 - Retention per instance, overridable per user (never above instance max).

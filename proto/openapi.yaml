@@ -460,6 +460,54 @@ components:
           items:
             type: string
             format: uuid
+        usage:
+          type: array
+          maxItems: 1000
+          description: |
+            The device's whole counter for each window of its combined budgets
+            ([ADR 0042](../docs/adr/0042-combined-budgets.md)).
+          items:
+            allOf:
+              - $ref: "#/components/schemas/BudgetWindow"
+              - type: object
+                required: [used_ms]
+                properties:
+                  generation:
+                    type: integer
+                    default: 0
+                    description: The last one the server gave; counts of an earlier one are ignored.
+                  used_ms:
+                    type: integer
+                    minimum: 0
+                  spans:
+                    type: array
+                    description: |
+                      When it was counted, as [start, end) in Unix
+                      milliseconds. Left out if unchanged since the last
+                      answer.
+                    items:
+                      type: array
+                      minItems: 2
+                      maxItems: 2
+                      items:
+                        type: integer
+        reset_usage:
+          type: array
+          maxItems: 1000
+          description: Windows to put back to zero on every device. Dev mode only.
+          items:
+            $ref: "#/components/schemas/BudgetWindow"
+    BudgetWindow:
+      type: object
+      required: [lineage, window_day]
+      properties:
+        lineage:
+          type: string
+          format: uuid
+          description: The budget's lineage (`scope.lineages`).
+        window_day:
+          type: integer
+          description: The local day the window starts on, as days since 1970-01-01.
     Outcome:
       type: object
       required: [id, status]
@@ -499,7 +547,7 @@ components:
           type: integer
     SyncResponse:
       type: object
-      required: [version, results, scope, dev_mode, server_time_ms]
+      required: [version, results, scope, usage, dev_mode, server_time_ms]
       properties:
         version:
           type: integer
@@ -532,6 +580,25 @@ components:
                   description: Waiting changes, the soonest first.
                   items:
                     $ref: "#/components/schemas/Waiting"
+        usage:
+          type: array
+          description: |
+            The windows sent, but for those of unknown budgets and counters
+            that can't be true.
+          items:
+            allOf:
+              - $ref: "#/components/schemas/BudgetWindow"
+              - type: object
+                required: [generation, used_ms, combined_ms]
+                properties:
+                  generation:
+                    type: integer
+                  used_ms:
+                    type: integer
+                    description: What the server holds for this device.
+                  combined_ms:
+                    type: integer
+                    description: All of the account's devices together; time at once counts once.
         dev_mode:
           type: boolean
           description: Whether this sync honoured the device's dev mode.

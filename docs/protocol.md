@@ -86,7 +86,7 @@ Every message: `{ "id": "<ulid>", "type": "...", "v": <schema version>, ... }`.
   Client deletes from `pending_uploads` only after `ack`.
 - **Rules**: server sends delta from `last_ruleset_version`, or full set if
   too old.
-- **Aggregates**: for every active window of every rule applying to the
+- **Aggregates** (over HTTP: `usage` in [§5](#personal-sync-over-http)): for every active window of every rule applying to the
   user, the server sends the combined total **as of this device's last
   acknowledged upload seq**, plus that seq. The client adds only its local
   usage recorded after that seq. This works for both `count_each` and
@@ -136,9 +136,13 @@ POST /api/v1/sync           Authorization: Bearer <token>
     "join": { "bundle": {...}, "pending": [...], "lineages": {...} },   first sync only
     "changes": [ { "id": "<uuid>", "kind": "rule", "item_id": "social-daily",
                    "def": {...} | "remove": true, "position": 0 } ],
-    "cancel": ["<uuid>"], "apply_now": ["<uuid>"] }
+    "cancel": ["<uuid>"], "apply_now": ["<uuid>"],
+    "usage": [ { "lineage": "<uuid>", "window_day": 20813, "generation": 0,
+                 "used_ms": 1200000, "spans": [[start_ms, end_ms], ...] } ],
+    "reset_usage": [ { "lineage": "<uuid>", "window_day": 20813 } ] }
 → 200 { "version": 13, "joined": "import" | "merge", "results": [ {id, status, effective_at_ms} ],
-        "scope": { "bundle", "lineages", "pending" } | null, "dev_mode", "server_time_ms" }
+        "scope": { "bundle", "lineages", "pending" } | null, "dev_mode", "server_time_ms",
+        "usage": [ {lineage, window_day, generation, used_ms, combined_ms} ] }
 ```
 
 - Every 30 s while the server is reachable, and right after an edit.
@@ -160,6 +164,19 @@ POST /api/v1/sync           Authorization: Bearer <token>
   union of their matchers. A rule with an id the server has, but neither
   identical nor of the same lineage (`join.lineages`), is another rule:
   both are kept, the device's under a free id (`budget-2`).
+- **Combined budgets** ([ADR 0042](adr/0042-combined-budgets.md)): `usage`
+  is this device's whole counter for each open window of its combined
+  budgets, and for closed ones the server has not heard the end of. `spans`
+  is left out when the server already has them. The answer has the same
+  windows, with what the server holds for this device (`used_ms`) and for all
+  of them together (`combined_ms`): the device counts `combined_ms` plus its
+  own time since the request. Windows the server doesn't know, or counters
+  that can't be true, are missing from the answer; they never fail the sync.
+  `reset_usage` (dev mode) drops every device's count and raises the
+  window's `generation`; counts of an earlier one are ignored. A device
+  sends at most 500 windows and 20 000 spans, the rest with the next sync.
+  Either side may be older and not know these fields: each device then
+  counts its own time.
 - `409 join_required`: send `join`. `422 refused`: with every waiting
   change applied the rules would be invalid; nothing was kept, the device
   drops its edits, shows the message and syncs again. `401`: the device was
