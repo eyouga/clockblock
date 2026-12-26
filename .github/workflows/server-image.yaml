@@ -2,7 +2,7 @@
 # ghcr.io/<owner>/clockblock-server:<version> (ADR 0040), when a tag
 # `server-v<version>` is pushed:
 #
-#   git tag server-v0.0.2 && git push origin server-v0.0.2
+#   git tag server-v0.0.3 && git push origin server-v0.0.3
 #
 # The run's summary has the reference to deploy, by digest.
 name: server image
