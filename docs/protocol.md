@@ -145,7 +145,10 @@ POST /api/v1/sync           Authorization: Bearer <token>
         "usage": [ {lineage, window_day, generation, used_ms, combined_ms} ] }
 ```
 
-- Every 30 s while the server is reachable, and right after an edit.
+- Every 30 s while the server is reachable, and right after an edit. Devices
+  keep the connection open between syncs (up to 60 s idle): a new one costs
+  several kilobytes, a sync with nothing new a few hundred bytes. If the
+  server or a proxy closed it, the sync is sent again on a new one.
 - **Edits are optimistic**: the device judges an edit as in standalone mode
   (a tighten applies at once, a loosen waits), queues it in an outbox, and
   sends it as a change with an id it chose. The server judges it again

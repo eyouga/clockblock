@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use clockblock_model::time::UnixMillis;
 use serde_json::{Value, json};
 use ureq::tls::{TlsConfig, TlsProvider};
 
@@ -17,6 +18,9 @@ use crate::engine::{
 
 /// How long one request may take, connecting included.
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the connection is kept for the next sync: longer than the time
+/// between two, shorter than servers and proxies commonly keep it (75 s).
+const KEEP: Duration = Duration::from_secs(60);
 /// Rounds one sync may take: joining, then sending what was edited meanwhile.
 const MAX_ROUNDS: usize = 3;
 
@@ -33,6 +37,7 @@ fn agent() -> ureq::Agent {
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        .max_idle_age(KEEP)
         .http_status_as_error(false)
         .user_agent(concat!("clockblock/", env!("CARGO_PKG_VERSION")))
         .tls_config(
@@ -56,9 +61,57 @@ fn describe(e: ureq::Error) -> String {
     }
 }
 
+/// The connection of the last sync. A new one costs several kilobytes (the
+/// server's certificates), a sync with nothing new a few hundred bytes.
+#[derive(Default)]
+struct Kept(Option<(ureq::Agent, UnixMillis)>);
+
+/// Taken while a sync runs, so none waits for another.
+static KEPT: Mutex<Kept> = Mutex::new(Kept(None));
+
+impl Kept {
+    /// Posts over the kept connection, or a new one. Only for requests that
+    /// may arrive twice: the kept one can be dead without this device
+    /// knowing (another network, a proxy that forgot it), and then the
+    /// request is sent again.
+    fn post(
+        &mut self,
+        now: UnixMillis,
+        url: &str,
+        token: &str,
+        body: &Value,
+    ) -> Result<(u16, String), String> {
+        // By the wall clock: monotonic time stops while a device sleeps.
+        let fresh = |at: &UnixMillis| (0..KEEP.as_millis() as i64).contains(&(now.0 - at.0));
+        if let Some((agent, _)) = self.0.take().filter(|(_, at)| fresh(at)) {
+            if let Ok(answer) = request(&agent, url, Some(token), Some(body)) {
+                self.0 = Some((agent, now));
+                return Ok(answer);
+            }
+        }
+        let agent = agent();
+        let answer = request(&agent, url, Some(token), Some(body))?;
+        self.0 = Some((agent, now));
+        Ok(answer)
+    }
+}
+
+/// [`Kept::post`] over this process's connection.
+fn post(now: UnixMillis, url: &str, token: &str, body: &Value) -> Result<(u16, String), String> {
+    let kept = || KEPT.lock().unwrap_or_else(|p| p.into_inner());
+    let mut mine = std::mem::take(&mut *kept());
+    let answer = mine.post(now, url, token, body);
+    *kept() = mine;
+    answer
+}
+
 /// `POST url` with a JSON body, or `GET` without one: status and body.
-fn request(url: &str, token: Option<&str>, body: Option<&Value>) -> Result<(u16, String), String> {
-    let agent = agent();
+fn request(
+    agent: &ureq::Agent,
+    url: &str,
+    token: Option<&str>,
+    body: Option<&Value>,
+) -> Result<(u16, String), String> {
     let auth = token.map(|t| format!("Bearer {t}"));
     let res = match body {
         Some(b) => {
@@ -117,8 +170,10 @@ pub fn enroll(
         "client_version": env!("CARGO_PKG_VERSION"),
     });
     // Name the address: a typo is the likeliest reason it fails.
-    let (status, text) = request(&format!("{url}/api/v1/devices/enroll"), None, Some(&body))
-        .map_err(|e| refused(format!("{url}: {e}")))?;
+    let agent = agent();
+    let to = format!("{url}/api/v1/devices/enroll");
+    let (status, text) =
+        request(&agent, &to, None, Some(&body)).map_err(|e| refused(format!("{url}: {e}")))?;
     if status != 201 {
         return Err(refused(server_message(status, &text)));
     }
@@ -129,7 +184,7 @@ pub fn enroll(
         return Err(refused("the server sent no token"));
     }
     // The account's name, for people to check they used the right code.
-    let user_name = request(&format!("{url}/api/v1/device"), Some(&token), None)
+    let user_name = request(&agent, &format!("{url}/api/v1/device"), Some(&token), None)
         .ok()
         .and_then(|(_, t)| serde_json::from_str::<Value>(&t).ok())
         .and_then(|me| me["user_name"].as_str().map(str::to_owned))
@@ -151,10 +206,14 @@ pub fn sync_once(engine: &Mutex<Engine>) -> Result<Option<(SyncReport, Vec<Event
     let mut last = None;
     let mut events = Vec::new();
     for _ in 0..MAX_ROUNDS {
-        let Some(out) = lock(engine).sync_request()? else {
+        let (out, now) = {
+            let mut e = lock(engine);
+            (e.sync_request()?, e.now().wall)
+        };
+        let Some(out) = out else {
             break;
         };
-        let answer = request(&out.url, Some(&out.token), Some(&out.body));
+        let answer = post(now, &out.url, &out.token, &out.body);
         let mut e = lock(engine);
         let before = e.desired_state().version;
         let report = e.sync_answer(&out, answer)?;
@@ -229,4 +288,111 @@ pub fn call(
         "sync.tick" => run(true),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use super::*;
+
+    /// A server that answers `{}` at most `per_connection` times on each
+    /// connection, then reads one more request and hangs up on it.
+    struct Server {
+        url: String,
+        connections: Arc<AtomicUsize>,
+        requests: Arc<AtomicUsize>,
+    }
+
+    fn server(per_connection: usize) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = Server {
+            url: format!("http://{}/sync", listener.local_addr().unwrap()),
+            connections: Arc::default(),
+            requests: Arc::default(),
+        };
+        let (connections, requests) = (s.connections.clone(), s.requests.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                connections.fetch_add(1, SeqCst);
+                let requests = requests.clone();
+                std::thread::spawn(move || {
+                    let mut stream = BufReader::new(stream.unwrap());
+                    for n in 0.. {
+                        let mut length = 0;
+                        loop {
+                            let mut line = String::new();
+                            if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let line = line.trim_end().to_ascii_lowercase();
+                            if let Some(v) = line.strip_prefix("content-length:") {
+                                length = v.trim().parse().unwrap();
+                            }
+                            if line.is_empty() {
+                                break;
+                            }
+                        }
+                        stream.read_exact(&mut vec![0; length]).unwrap();
+                        requests.fetch_add(1, SeqCst);
+                        if n == per_connection {
+                            return;
+                        }
+                        stream
+                            .get_mut()
+                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        s
+    }
+
+    impl Server {
+        fn sync(&self, kept: &mut Kept, at_secs: i64) -> Result<(u16, String), String> {
+            // Without a length the body would be chunked: not read above.
+            kept.post(UnixMillis(at_secs * 1000), &self.url, "token", &json!({}))
+        }
+
+        /// `(connections, requests)` so far.
+        fn seen(&self) -> (usize, usize) {
+            (self.connections.load(SeqCst), self.requests.load(SeqCst))
+        }
+    }
+
+    #[test]
+    fn syncs_share_a_connection() {
+        let s = server(usize::MAX);
+        let mut kept = Kept::default();
+        for n in 0..5 {
+            assert_eq!(s.sync(&mut kept, n * 30), Ok((200, "{}".into())));
+        }
+        assert_eq!(s.seen(), (1, 5));
+        // Asleep for an hour, or the clock went back: not trusted.
+        s.sync(&mut kept, 3600).unwrap();
+        assert_eq!(s.seen(), (2, 6));
+        s.sync(&mut kept, 3500).unwrap();
+        assert_eq!(s.seen(), (3, 7));
+    }
+
+    #[test]
+    fn a_dead_connection_is_replaced_at_once() {
+        let s = server(1);
+        let mut kept = Kept::default();
+        s.sync(&mut kept, 0).unwrap();
+        assert_eq!(s.sync(&mut kept, 30), Ok((200, "{}".into())));
+        assert_eq!(s.seen(), (2, 3), "asked again on a new one");
+    }
+
+    #[test]
+    fn a_new_connection_that_fails_is_not_tried_again() {
+        let s = server(0);
+        let mut kept = Kept::default();
+        assert!(s.sync(&mut kept, 0).is_err());
+        assert_eq!(s.seen(), (1, 1));
+        assert!(kept.0.is_none());
+    }
 }
