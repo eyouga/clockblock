@@ -8,6 +8,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use clockblock_model::history as wire;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -16,6 +17,7 @@ use crate::AppState;
 use crate::auth::{self, AuthError, DeviceAuth};
 use crate::db::{self, DbError};
 use crate::directory::{self, DirectoryError, EnrollError, EnrollRequest};
+use crate::history::{self, HistoryError};
 use crate::net::{self, TooMany};
 use crate::scope::{self, SyncError, SyncRequest, SyncResponse};
 
@@ -26,6 +28,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/sync",
             post(sync).layer(DefaultBodyLimit::max(net::SYNC_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/history",
+            post(exchange_history).layer(DefaultBodyLimit::max(net::SYNC_BODY_LIMIT)),
         )
 }
 
@@ -163,6 +169,15 @@ impl From<SyncError> for ApiError {
     }
 }
 
+impl From<HistoryError> for ApiError {
+    fn from(e: HistoryError) -> Self {
+        match e {
+            HistoryError::Invalid(m) => ApiError::BadRequest(m),
+            HistoryError::Db(e) => e.into(),
+        }
+    }
+}
+
 /// Counts an attempt to enroll, before its body is read.
 struct EnrollAttempt;
 
@@ -267,19 +282,41 @@ async fn this_device(
     }))
 }
 
+#[derive(Debug, Serialize)]
+struct SyncBody {
+    #[serde(flatten)]
+    sync: SyncResponse,
+    /// Tells the device whether to call `/api/v1/history`.
+    history: wire::Status,
+}
+
 /// A device's personal sync ([ADR 0039](../../docs/adr/0039-personal-sync.md)).
 async fn sync(
     State(state): State<AppState>,
     auth: DeviceAuth,
     body: Result<Json<SyncRequest>, JsonRejection>,
-) -> Result<Json<SyncResponse>, ApiError> {
+) -> Result<Json<SyncBody>, ApiError> {
     let Json(req) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let mut db = state.pool.get().await?;
-    let device = auth.device;
+    let DeviceAuth { device, user } = auth;
     let res = scope::sync(&mut db, state.clock.now().wall, auth, state.dev_mode, req).await?;
     if res.joined.is_some() || res.scope.is_some() {
         tracing::info!(device = %device.0, version = res.version, joined = ?res.joined, "synced");
     }
+    let history = history::status(&**db, user, &state.history).await?;
+    Ok(Json(SyncBody { sync: res, history }))
+}
+
+/// What the account's devices did ([ADR 0043](../../docs/adr/0043-history.md)).
+async fn exchange_history(
+    State(state): State<AppState>,
+    auth: DeviceAuth,
+    body: Result<Json<wire::Request>, JsonRejection>,
+) -> Result<Json<wire::Answer>, ApiError> {
+    let Json(req) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let mut db = state.pool.get().await?;
+    let now = state.clock.now().wall;
+    let res = history::exchange(&mut db, now, auth, &state.history, req).await?;
     Ok(Json(res))
 }
 

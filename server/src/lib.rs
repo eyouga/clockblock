@@ -15,6 +15,7 @@ pub mod check;
 pub mod config;
 pub mod db;
 pub mod directory;
+pub mod history;
 pub mod net;
 pub mod ops;
 pub mod scope;
@@ -47,6 +48,8 @@ pub struct AppState {
     pub public_url: Option<String>,
     /// `dev_mode` from the configuration.
     pub dev_mode: bool,
+    /// `history` from the configuration.
+    pub history: config::History,
     /// `trusted_proxies` from the configuration.
     pub trusted_proxies: Arc<[IpNet]>,
     /// Where people sign in, if anywhere.
@@ -65,6 +68,7 @@ impl AppState {
             clock,
             public_url: config.public_url.clone(),
             dev_mode: config.dev_mode,
+            history: config.history,
             trusted_proxies: config.trusted_proxies.clone().into(),
             oidc,
             limits: Arc::default(),
@@ -122,6 +126,24 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(net::secure_headers))
         .layer(trace)
         .with_state(state)
+}
+
+/// Deletes history over its limit, for as long as the server runs.
+pub async fn keep_house(state: AppState) {
+    let mut every = tokio::time::interval(history::PRUNE_EVERY);
+    loop {
+        every.tick().await;
+        let now = state.clock.now().wall;
+        let done = match state.pool.get().await {
+            Ok(mut db) => history::prune(&mut db, now, &state.history).await,
+            Err(e) => Err(e.into()),
+        };
+        match done {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("history: {n} stretches over the limit deleted"),
+            Err(e) => tracing::error!("history: {}", db::whole(&e)),
+        }
+    }
 }
 
 /// Serves until `shutdown` completes, then lets open requests finish.

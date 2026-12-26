@@ -25,6 +25,8 @@ tags:
     description: Enrollment and device tokens (docs/protocol.md §5, docs/auth.md §3).
   - name: sync
     description: Personal rules shared by a person's devices (docs/protocol.md §5, ADR 0039).
+  - name: history
+    description: What a person's devices did, for each other (docs/protocol.md §5, ADR 0043).
 paths:
   /healthz:
     get:
@@ -271,6 +273,55 @@ paths:
             not be valid (a rule naming a removed category, an include
             loop…). Nothing was kept: drop the edits, tell the person the
             message, and sync again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/history:
+    post:
+      operationId: history
+      tags: [history]
+      summary: Exchange history between a person's devices
+      description: |
+        Takes in, in this order, the user's choice, deletions, and what this
+        device recorded; answers with the deletions and the stretches of the
+        other devices since `after`. Nothing is kept until the user made a
+        choice (`configure`), and no stretches while the limit is `off`.
+        Stretches are state: known by log, `id` and `start_ms`, only their
+        end moves. Stretches that can't be true, or that were deleted, are
+        left out without an error.
+        Devices call it at most every 5 minutes, when the `history` in the
+        answer to `/api/v1/sync` says there is something new or they have
+        something to send, and again at once while `more` is true.
+      security:
+        - deviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HistoryRequest"
+      responses:
+        "200":
+          description: Exchanged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoryResponse"
+        "400":
+          description: Malformed or too large; nothing was kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized` or `revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_inactive`."
           content:
             application/json:
               schema:
@@ -547,8 +598,10 @@ components:
           type: integer
     SyncResponse:
       type: object
-      required: [version, results, scope, usage, dev_mode, server_time_ms]
+      required: [version, results, scope, usage, history, dev_mode, server_time_ms]
       properties:
+        history:
+          $ref: "#/components/schemas/HistoryStatus"
         version:
           type: integer
         joined:
@@ -604,3 +657,206 @@ components:
           description: Whether this sync honoured the device's dev mode.
         server_time_ms:
           type: integer
+    Keep:
+      description: How long something is kept. The shorter of two limits counts.
+      type: string
+      pattern: "^(off|forever|[1-9][0-9]*[dy])$"
+      examples: ["off", 90d, 2y, forever]
+    HistoryStatus:
+      description: What the account shares between its devices, and for how long.
+      type: object
+      required: [detail, titles, max_detail, titles_allowed, kept, version, epoch]
+      properties:
+        detail:
+          description: The user's choice; null until they made one.
+          oneOf:
+            - $ref: "#/components/schemas/Keep"
+            - type: "null"
+        titles:
+          description: The user's choice for window titles and page addresses.
+          type: boolean
+        max_detail:
+          description: The admin's limit.
+          $ref: "#/components/schemas/Keep"
+        titles_allowed:
+          description: Whether the admin allows titles and addresses.
+          type: boolean
+        kept:
+          description: |
+            What the server deletes by now; longer than the limits while a
+            shorter one can still be put back. Devices keep the other
+            devices' stretches no longer than this.
+          $ref: "#/components/schemas/Keep"
+        shortens_at_ms:
+          description: When `kept` becomes the shorter of `detail` and `max_detail`.
+          type: integer
+          format: int64
+        version:
+          description: Grows with every change of the history.
+          type: integer
+          format: int64
+        epoch:
+          description: |
+            When this is not what it was, the device sends again everything
+            it has: the server wants more than before, or lost some.
+          type: string
+          format: uuid
+    HistoryTarget:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          enum: [app, domain]
+        platform_id:
+          description: With `app`.
+          type: string
+        host:
+          description: With `domain`; a site, `host` or `host/section`.
+          type: string
+    Stretch:
+      description: One app or site in front of one source, from start to end.
+      allOf:
+        - $ref: "#/components/schemas/HistoryTarget"
+        - type: object
+          required: [id, source, start_ms, end_ms, offset_secs]
+          properties:
+            id:
+              description: |
+                Chosen at random by the device. Deleting the middle of a
+                stretch leaves two with one id and other starts.
+              type: integer
+              format: int64
+            source:
+              type: string
+            start_ms:
+              description: On the server's clock, as every time here.
+              type: integer
+              format: int64
+            end_ms:
+              description: At most 12 hours after the start.
+              type: integer
+              format: int64
+            offset_secs:
+              description: The device's offset from UTC then.
+              type: integer
+            name:
+              description: What the device calls the app.
+              type: string
+            title:
+              type: string
+              maxLength: 300
+            url:
+              type: string
+              maxLength: 1000
+    Forget:
+      description: |
+        Something deleted: everything in a period, or less. The server also
+        applies it to stretches that devices send later, until every one has
+        heard of it.
+      type: object
+      required: [id, from_ms, to_ms]
+      properties:
+        id:
+          type: string
+          format: uuid
+        log:
+          description: Of one device only.
+          type: string
+          format: uuid
+        from_ms:
+          type: integer
+          format: int64
+        to_ms:
+          description: Not later than now; the server sees to it.
+          type: integer
+          format: int64
+        target:
+          $ref: "#/components/schemas/HistoryTarget"
+        titles_only:
+          type: boolean
+          default: false
+    HistoryRequest:
+      type: object
+      required: [log]
+      properties:
+        log:
+          description: |
+            Which history the sender records: one id per installation, kept
+            when it enrolls again.
+          type: string
+          format: uuid
+        configure:
+          description: |
+            The user's choice; what is left out stays as it was, and is
+            `forever` and with titles the first time.
+          type: object
+          properties:
+            detail:
+              $ref: "#/components/schemas/Keep"
+            titles:
+              type: boolean
+        forget:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/Forget"
+        stretches:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/Stretch"
+        after:
+          description: "`next` of the last answer the device kept."
+          type: integer
+          format: int64
+          default: 0
+        since_ms:
+          description: The device keeps nothing that ended before.
+          type: integer
+          format: int64
+    HistoryResponse:
+      type: object
+      required: [status, server_time_ms, logs, forget, stretches, next, more]
+      properties:
+        status:
+          $ref: "#/components/schemas/HistoryStatus"
+        server_time_ms:
+          type: integer
+          format: int64
+        logs:
+          description: Whose history there is, the sender's included.
+          type: array
+          items:
+            type: object
+            required: [log, name, platform]
+            properties:
+              log:
+                type: string
+                format: uuid
+              name:
+                description: The device's.
+                type: string
+              platform:
+                type: string
+        forget:
+          description: To apply first, also to what the device recorded itself.
+          type: array
+          items:
+            $ref: "#/components/schemas/Forget"
+        stretches:
+          description: Of the other devices, at most 1000.
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/Stretch"
+              - type: object
+                required: [log]
+                properties:
+                  log:
+                    type: string
+                    format: uuid
+        next:
+          type: integer
+          format: int64
+        more:
+          type: boolean

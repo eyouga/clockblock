@@ -1,7 +1,7 @@
 # 0043 — History: totals and detail, kept for as long as the admin and the user say
 
 - Status: Proposed
-- Date: 2026-12-26 (approved by the owner the same day; step 1 built)
+- Date: 2026-12-26 (approved by the owner the same day; steps 1 to 3 built)
 - Related: [0019](0019-privacy-admin-configurable.md), [0021](0021-precomputed-rollups.md), [0032](0032-control-center-and-local-history.md), [0039](0039-personal-sync.md), [0042](0042-combined-budgets.md), [security-privacy.md §2](../security-privacy.md#2-collection-policy)
 
 ## Context
@@ -64,38 +64,61 @@ Every limit is a setting: `off`, a length (`90d`, `2y`) or `forever`.
 - **Asked first**: an account sends no history until its user has said yes,
   once, in an app or on the web page. The question shows the defaults above,
   and that titles are part of it, with a switch to leave them out.
-  Devices enrolled today were told that apps and sites stay on them.
+  Devices enrolled before were told that apps and sites stay on them. A
+  device that joins later follows the account's choice, with what it has
+  recorded already; joining says so.
 - For a managed user the guardian chooses, once guardianship exists on the
   server (slice 5).
-- **Shortening a limit deletes**, so the app first says how much and from
-  when. It happens a day later (a week for the admin's limit), until when
-  the setting can be put back.
+- **Shortening a limit deletes**, so the app says when. It happens a day
+  later (a week for the admin's limit), until when the setting can be put
+  back. Nothing new is sent meanwhile, if the limit is `off`. When the
+  server has deleted, devices delete their copies of each other's too; what
+  a device recorded itself follows only its own limit.
+- The admin refusing titles stops new ones; those already there stay until
+  they are deleted.
 - The choices are the account's, versioned and audited like other settings,
   but not part of the rules' bundle: older apps refuse unknown settings there.
-- **Deleting by hand**: a period, an app or site, or everything; on the
-  server and on every device at its next sync.
+- **Deleting by hand**: a period, an app or site, one device's or everything;
+  on the server and on every device at its next exchange.
 
 ### Exchange
-- Separate from `/api/v1/sync`, which must stay small and quick:
-  `POST /api/v1/history` every 5 minutes and when the device comes back
-  online, `GET /api/v1/history` to read.
-- State, not increments, as in 0042: a total is the hour's time so far, a
-  stretch is known by device, start and target, and only its end moves.
-  Repeats and losses don't matter.
+- Separate from `/api/v1/sync`, which must stay small and quick: one request,
+  `POST /api/v1/history`, sends and receives
+  ([protocol.md](../protocol.md#history-between-devices)). Every 5 minutes if
+  there is something, at once after deleting or choosing, and when a timeline
+  is opened. What the account chose, and its version, come with every sync:
+  no request is made only to ask.
+- **State, not increments**, as in 0042: a stretch is known by the log it is
+  in, an id its device chose and its start, and only its end moves. Repeats
+  and losses don't matter. A **log** is what one installation records; it
+  keeps its id when the device leaves and enrolls again, so nothing is there
+  twice.
+- **Every device has every device's detail**, for as long as its own limit
+  says: it asks for what is newer than the last it got, by the account's
+  version, 1000 stretches at a time. So any day is there offline. A device
+  that keeps more than before gets it from the start again.
+- **A deletion is a rule, not a list of rows**: a period, and optionally an
+  app or site, a device, or only the titles. It cuts stretches that reach
+  over its edges. The server applies it to what it has and to what comes
+  later, from devices that were offline meanwhile, until every one of them
+  has heard of it; devices apply it to their own and their copies. The order
+  they come in makes no difference (property test in `model/src/history.rs`).
+- **An epoch** the server can change makes every device send all of its own
+  again: when titles or a longer limit are wanted after all, or when the
+  server's database came back from a backup (a device then knows a later
+  version than the server).
 - Every answer carries the limits in force, so a device stops sending what is
   not wanted. The server drops it too.
-- A device asks for the other devices' detail since the last row it has, and
-  keeps it for its own limit. Older days, and other devices' totals, are read
-  from the server when looked at; offline, the app says what is missing.
-- Times are on the server's clock (0042), with the device's local day, hour
-  and offset, so a trip abroad still shows local time.
-- The first upload carries the totals the device still has (400 days at
-  most). That limit becomes a setting too.
+- Times are on the server's clock (0042), with the device's offset, so a trip
+  abroad still shows local time.
+- Devices tell the names of their apps: the Mac can't look up
+  `com.ichi2.anki`.
 
 ### Several devices at once
-Lists show each device. A total over all of them counts time at once once:
-from the stretches where there is detail, otherwise at most 60 minutes per
-hour.
+The timeline shows all devices or one of them. A total over all of them
+counts time at once once, from the stretches. A browser steps back only for
+the sites of its own device. Hourly screen time stays each device's own until
+step 4.
 
 ### Who sees it
 - The account's own devices, and its user on the web page.
@@ -145,14 +168,17 @@ question. They are the most private data there is, so:
   `timeline.delete` ([protocol.md](../protocol.md)) serve the Mac, the phone and
   `clockblockctl timeline`. What a device keeps is its own setting, applied
   at once: neither a rule nor a change request.
-- Deleting removes detail only; the hourly totals follow with step 2.
+- Deleting removes detail only; the hourly totals follow with step 4.
 
 ### Steps
 Each is usable on its own:
 1. Devices record detail and show a timeline of their own day. Built.
-2. The question, uploading, limits, deleting.
-3. Every device shows all devices.
-4. The web page: any day since the first, by day, week, month and year.
+2. The question, uploading, limits, deleting. Built, for detail.
+3. Every device shows all devices. Built.
+4. Totals: uploading them (the first time what the device still has, 400 days
+   at most), their limits, and reading: the web page, any day since the
+   first, by day, week, month and year. Until then only detail is sent, and
+   the settings above on totals don't exist.
 5. Import from ActivityWatch, for the time before clockblock.
 
 ## Alternatives considered
@@ -175,6 +201,12 @@ Each is usable on its own:
 - Partitioning by month (server.md §2): made for far more rows; an index and
   a nightly delete do for some hundred thousand rows a year per person.
 
+- Devices keep only their own detail and read the others' from the server
+  when looked at (the first plan for old days): nothing offline, for 2.5 to
+  130 MB a year.
+- Deleted stretches kept as empty rows, one by one: a deletion would not
+  reach a stretch still on a device that is offline.
+
 ## Consequences
 - The server learns which apps and sites were used, and when. Today it does
   not (0042); security-privacy.md changes with step 2.
@@ -188,5 +220,8 @@ Each is usable on its own:
 - On the Mac, an update signed ad hoc loses the Accessibility permission;
   signing with one's own certificate keeps it
   (`CLOCKBLOCK_SIGN_IDENTITY`, `clients/macos/build.sh`).
-- Two endpoints, two tables on the server, two on devices, one job that
-  deletes.
+- A device that is never seen again would hold up forgetting old deletions:
+  revoking it ends that.
+- A deletion made while the server can't be reached waits on the device. If
+  the device leaves then, the server keeps what was deleted; leaving says so.
+- One endpoint, five tables on the server, an hourly job that deletes.

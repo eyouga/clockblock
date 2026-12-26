@@ -169,6 +169,7 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
                     found.iter().for_each(check::Finding::log);
                 });
             }
+            tokio::spawn(clockblock_server::keep_house(state.clone()));
             clockblock_server::serve(listener, state, shutdown_signal()).await?;
             tracing::info!("stopped");
             Ok(ExitCode::SUCCESS)

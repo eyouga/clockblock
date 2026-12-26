@@ -80,6 +80,11 @@ events(id, device_id, user_id, ts_wall, ts_mono, duration, target jsonb,
 rollups(user_id, device_id, category_id, period_start, period_kind, seconds, updated_at)
 usage_counters(user_id, lineage, window_day, device_id, used_ms, spans bigint[], updated_at)  -- per-device G-counter with intervals (ADR 0042)
 usage_resets(user_id, lineage, window_day, generation, reset_at)   -- dev mode
+history_accounts(user_id, detail, titles, kept, shorten_at, version, epoch, updated_at)   -- ADR 0043
+history_logs(no, user_id, log, device_id, joined_rev, after_rev, seen_at)                 -- what one installation recorded
+history_stretches(log_no, id, start_ms, end_ms, offset_secs, kind, source, target, title, url, rev)
+history_apps(user_id, platform_id, name)
+history_forgets(user_id, id, log, from_ms, to_ms, kind, target, titles_only, rev)         -- deletions some device hasn't heard of
 leases(id, device_id, rule_lineage_id, window_start, granted_seconds, used_seconds, expires_at)
 debt_ledger(id, user_id, rule_lineage_id, window_start, seconds, reason, source)   -- reason: overuse | bypass | offline
 bypasses(id, user_id, device_id, started_at, ended_at, reason_text, scope, counted_as_debt)
@@ -94,6 +99,11 @@ settings(scope_kind, scope_id, key, value jsonb, version)
 - `events` partitioned by month on `ts_wall`; retention drops whole partitions.
 - `usage_counters` and `usage_resets` are deleted 16 days after the day their
   window started on.
+- `history_stretches` older than the account's limit are deleted every hour; a
+  limit made shorter takes effect a day later, the admin's a week later.
+  `history_forgets` go once every device of the account has heard of them.
+  Backups keep what was deleted until they expire: treat them as what they
+  are, records of people's days.
 - `rollups` kept much longer (default: forever, configurable).
 - `audit_log` retention configurable, default 2 years.
 - Retention per instance, overridable per user (never above instance max).
@@ -129,6 +139,7 @@ Spec lives in `proto/openapi.yaml`, written before code.
 /api/v1/devices/*         list, enroll (token), rename, revoke, capabilities, health
 /api/v1/device            the calling device (token check)
 /api/v1/sync              a device's personal sync over HTTP, until /sync/v1
+/api/v1/history           a device's timeline to the person's other devices, and theirs to it
 /api/v1/categories/*      CRUD, presets, matchers
 /api/v1/rules/*           CRUD (as change requests), explain, enforceability per device
 /api/v1/usage/*           history, rollups, live status
@@ -158,6 +169,8 @@ answer "why is this blocked / allowed".
   | `dev_mode` | `CLOCKBLOCK_DEV_MODE` | `false`; `true` honours devices in dev mode: their changes apply at once ([ADR 0039](adr/0039-personal-sync.md)). Only to try clockblock out |
   | `database.url` | `CLOCKBLOCK_DATABASE_URL` | required; libpq URL or `key=value` pairs |
   | `database.max_connections` | `CLOCKBLOCK_DATABASE_MAX_CONNECTIONS` | 10 |
+  | `history.max_detail` | `CLOCKBLOCK_HISTORY_MAX_DETAIL` | `forever`; the longest a user's timeline is kept: `off`, `90d`, `2y`, `forever` ([ADR 0043](adr/0043-history.md)). Shortening it deletes a week later |
+  | `history.titles` | `CLOCKBLOCK_HISTORY_TITLES` | `true`; `false` takes no new window titles and page addresses |
   | `oidc.issuer` | `CLOCKBLOCK_OIDC_ISSUER` | none: no signing in. Exactly as the provider writes it; needs an `https://` `public_url` |
   | `oidc.client_id` | `CLOCKBLOCK_OIDC_CLIENT_ID` | required with an issuer |
   | `oidc.client_secret` | `CLOCKBLOCK_OIDC_CLIENT_SECRET` | none: a public client |

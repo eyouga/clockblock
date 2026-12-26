@@ -7,6 +7,7 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use clockblock_model::history::Keep;
 use ipnet::IpNet;
 use serde::Deserialize;
 use url::Url;
@@ -21,6 +22,8 @@ pub const ENV_DATABASE_URL: &str = "CLOCKBLOCK_DATABASE_URL";
 pub const ENV_DATABASE_MAX_CONNECTIONS: &str = "CLOCKBLOCK_DATABASE_MAX_CONNECTIONS";
 pub const ENV_DEV_MODE: &str = "CLOCKBLOCK_DEV_MODE";
 pub const ENV_TRUSTED_PROXIES: &str = "CLOCKBLOCK_TRUSTED_PROXIES";
+pub const ENV_HISTORY_MAX_DETAIL: &str = "CLOCKBLOCK_HISTORY_MAX_DETAIL";
+pub const ENV_HISTORY_TITLES: &str = "CLOCKBLOCK_HISTORY_TITLES";
 pub const ENV_OIDC_ISSUER: &str = "CLOCKBLOCK_OIDC_ISSUER";
 pub const ENV_OIDC_CLIENT_ID: &str = "CLOCKBLOCK_OIDC_CLIENT_ID";
 pub const ENV_OIDC_CLIENT_SECRET: &str = "CLOCKBLOCK_OIDC_CLIENT_SECRET";
@@ -52,10 +55,34 @@ pub struct Config {
     #[serde(deserialize_with = "networks")]
     pub trusted_proxies: Vec<IpNet>,
     pub database: Database,
+    pub history: History,
     /// The identity provider people sign in with
     /// ([auth.md §1](../../docs/auth.md#1-oidc)). Without it nobody can
     /// sign in on the web, and only an operator can issue device codes.
     pub oidc: Option<Oidc>,
+}
+
+/// The most the server keeps of what people did on their devices, for those
+/// who agreed to send it ([ADR 0043](../../docs/adr/0043-history.md)). Each
+/// chooses within it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct History {
+    /// `off`, a length (`90d`, `2y`) or `forever`. A shorter one deletes a
+    /// week after the server starts with it.
+    pub max_detail: Keep,
+    /// Whether window titles and page addresses may be part of it. Turning
+    /// this off leaves those already there.
+    pub titles: bool,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            max_detail: Keep::Forever,
+            titles: true,
+        }
+    }
 }
 
 /// An OpenID Connect client, registered at the provider with the redirect
@@ -139,6 +166,7 @@ impl Default for Config {
             dev_mode: false,
             trusted_proxies: Vec::new(),
             database: Database::default(),
+            history: History::default(),
             oidc: None,
         }
     }
@@ -227,16 +255,7 @@ impl Config {
             config.public_url = Some(v).filter(|v| !v.trim().is_empty());
         }
         if let Some(v) = env(ENV_DEV_MODE) {
-            config.dev_mode = match v.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" | "" => false,
-                _ => {
-                    return Err(ConfigError::Env {
-                        name: ENV_DEV_MODE,
-                        message: format!("not true or false: {v:?}"),
-                    });
-                }
-            };
+            config.dev_mode = yes_or_no(ENV_DEV_MODE, &v)?.unwrap_or(false);
         }
         if let Some(v) = env(ENV_DATABASE_URL) {
             config.database.url = v;
@@ -258,6 +277,16 @@ impl Config {
                     name: ENV_TRUSTED_PROXIES,
                     message,
                 })?;
+        }
+        if let Some(v) = env(ENV_HISTORY_MAX_DETAIL).filter(|v| !v.trim().is_empty()) {
+            config.history.max_detail = v.parse().map_err(|message| ConfigError::Env {
+                name: ENV_HISTORY_MAX_DETAIL,
+                message,
+            })?;
+        }
+        if let Some(v) = env(ENV_HISTORY_TITLES) {
+            config.history.titles =
+                yes_or_no(ENV_HISTORY_TITLES, &v)?.unwrap_or(config.history.titles);
         }
         config.public_url = config
             .public_url
@@ -285,6 +314,19 @@ impl Config {
             .url
             .parse()
             .map_err(|e: tokio_postgres::Error| ConfigError::DatabaseUrl(e.to_string()))
+    }
+}
+
+/// `None` if empty.
+fn yes_or_no(name: &'static str, v: &str) -> Result<Option<bool>, ConfigError> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(Some(true)),
+        "0" | "false" | "no" | "off" => Ok(Some(false)),
+        "" => Ok(None),
+        _ => Err(ConfigError::Env {
+            name,
+            message: format!("not true or false: {v:?}"),
+        }),
     }
 }
 
@@ -547,6 +589,25 @@ mod tests {
         let file = "public_url = \"https://h/\"\n[database]\nurl = \"host=/tmp\"\n";
         let c = Config::from_parts(Some(("c.toml", file)), &env_of(&[])).unwrap();
         assert_eq!(c.public_url.as_deref(), Some("https://h"));
+    }
+
+    #[test]
+    fn the_admin_limits_history() {
+        let of = |vars: &[(&str, &str)], file: &str| {
+            let file = format!("{file}\n[database]\nurl = \"host=/tmp\"\n");
+            Config::from_parts(Some(("c.toml", &file)), &env_of(vars))
+                .map(|c| (c.history.max_detail.to_string(), c.history.titles))
+                .map_err(|e| e.to_string())
+        };
+        let file = "[history]\nmax_detail = \"2y\"\ntitles = false";
+        assert_eq!(of(&[], ""), Ok(("forever".into(), true)));
+        assert_eq!(of(&[], file), Ok(("2y".into(), false)));
+        let env = [(ENV_HISTORY_MAX_DETAIL, "90d"), (ENV_HISTORY_TITLES, "yes")];
+        assert_eq!(of(&env, file), Ok(("90d".into(), true)));
+        let empty = [(ENV_HISTORY_MAX_DETAIL, ""), (ENV_HISTORY_TITLES, " ")];
+        assert_eq!(of(&empty, file), Ok(("2y".into(), false)));
+        let bad = of(&[(ENV_HISTORY_MAX_DETAIL, "long")], "").unwrap_err();
+        assert!(bad.contains(ENV_HISTORY_MAX_DETAIL), "{bad}");
     }
 
     #[test]
