@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use crate::engine::{ActivityReport, Engine, EngineError, Forget, Notice};
+use crate::engine::{ActivityReport, Engine, EngineError, Forget, Notice, TimelineChange};
 use crate::ports::Target;
 use crate::presets;
 use crate::store::ItemKind;
@@ -57,9 +57,10 @@ impl std::error::Error for ApiError {}
 impl From<EngineError> for ApiError {
     fn from(e: EngineError) -> Self {
         match e {
-            EngineError::Bundle(m) | EngineError::Bypass(m) | EngineError::Test(m) => {
-                ApiError::new(codes::REFUSED, m)
-            }
+            EngineError::Bundle(m)
+            | EngineError::Bypass(m)
+            | EngineError::Test(m)
+            | EngineError::Timeline(m) => ApiError::new(codes::REFUSED, m),
             EngineError::NotFound(m) => ApiError::new(codes::NOT_FOUND, m),
             EngineError::Dev(m) => ApiError::new(codes::REFUSED, m),
             EngineError::Store(e) => ApiError::new(codes::INTERNAL, e.to_string()),
@@ -173,6 +174,7 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                 result: json!({
                     "state_changed": changed,
                     "titles": engine.wants_titles(),
+                    "full_addresses": engine.full_addresses(),
                 }),
                 events: if changed {
                     vec![Event::state(engine)]
@@ -285,7 +287,15 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                 Value::Null => None,
                 k => Some(serde_json::from_value::<Keep>(k.clone()).map_err(bad)?),
             };
-            engine.set_timeline(keep, optional(params, "titles", Value::as_bool)?)?;
+            let full_addresses = match &params["full_addresses"] {
+                Value::Null => None,
+                f => Some(serde_json::from_value(f.clone()).map_err(bad)?),
+            };
+            engine.set_timeline(TimelineChange {
+                keep,
+                titles: optional(params, "titles", Value::as_bool)?,
+                full_addresses,
+            })?;
             Reply::just(to_json(&engine.timeline_settings()?))
         }
         // `{day}`, `{from_ms, to_ms}` and `{target}` narrow it down;
@@ -521,6 +531,16 @@ mod tests {
         .unwrap()
         .result;
         assert_eq!((&s["keep"], &s["titles"]), (&json!("2y"), &json!(false)));
+        let s = ask(
+            "timeline.configure",
+            json!({ "full_addresses": ["youtube.com"] }),
+        )
+        .unwrap()
+        .result;
+        assert_eq!(s["full_addresses"], json!(["youtube.com"]));
+        assert_eq!(s["keep"], "2y");
+        let slip = ask("timeline.configure", json!({ "full_addresses": ["you"] }));
+        assert_eq!(slip.unwrap_err().code, codes::REFUSED);
         // Deleting says what, and never more than was meant.
         for wrong in [
             json!({}),

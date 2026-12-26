@@ -96,6 +96,12 @@ test("a tab's title and address go along when wanted, never from private windows
     url: "https://www.instagram.com/direct/t/1",
   });
   assert.deepStrictEqual(C.shownBy(s, { ...tab, incognito: true }, true), section);
+  // The whole address on chosen sites, still not from private windows.
+  const whole = "https://www.instagram.com/direct/t/1?token=x#y";
+  assert.strictEqual(C.shownBy(s, tab, true, ["instagram.com"]).url, whole);
+  assert.strictEqual(C.shownBy(s, tab, true, ["youtube.com"]).url, "https://www.instagram.com/direct/t/1");
+  assert.deepStrictEqual(C.shownBy(s, tab, false, ["instagram.com"]), section);
+  assert.deepStrictEqual(C.shownBy(s, { ...tab, incognito: true }, true, ["instagram.com"]), section);
   assert.strictEqual(C.shownBy(s, { url: "about:config", title: "x" }, true), null);
   assert.strictEqual(C.shownBy(s, undefined, true), null);
 });

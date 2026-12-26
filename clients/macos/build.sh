@@ -13,5 +13,9 @@ xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
 # titles) to this very build and asks again after each update; with a
 # certificate of your own (security find-identity -v -p codesigning) in
 # CLOCKBLOCK_SIGN_IDENTITY, they stay.
-codesign --force --sign "${CLOCKBLOCK_SIGN_IDENTITY:--}" "$out" >/dev/null 2>&1 || true
+if [ -n "${CLOCKBLOCK_SIGN_IDENTITY:-}" ]; then
+  codesign --force --sign "$CLOCKBLOCK_SIGN_IDENTITY" "$out" >&2
+else
+  codesign --force --sign - "$out" >/dev/null 2>&1 || true
+fi
 echo "$out"

@@ -50,6 +50,7 @@ Designed for, not scheduled. Each needs an ADR before work starts.
 | OIDC group → circle/grant mapping | For organisations (schools) managing membership in their IdP |
 | `limit_count` rules | Number of opens per window |
 | Earned time | Time on some targets adds to a budget (owner, 2026-12-26): maths or Anki earn time on Instagram. By time first: the earning side is counted like a budget, over all devices. By results (cards done, a level finished) needs a connector per app. To settle: the ratio, a cap per window, whether earned time expires with the window. Proposed: earned time and debt are one ledger of plus and minus on a window's limit; adding or raising an earning rule is a `loosen`, earning by it is not; schedules and other budgets still hold |
+| Say when private windows are out of sight | A browser can keep the extension out of private windows, and then nothing is recorded or limited there, silently. For someone quitting a kind of site that is the gap that matters (owner, 2026-12-26). The extension can tell (`extension.isAllowedIncognitoAccess`): warn in the apps, and record when it changes |
 | Git mode for rules | Read-only rules from a git repo; deferred past v0 (export/import stays) |
 | CBOR encoding | Binary sync messages, negotiated feature |
 | Link focus with the system's Focus / Do Not Disturb | macOS Focus filters (system → clockblock; the reverse through a Shortcut); Android modes (`AutomaticZenRule`, both ways). Owner, 2026-12-15: later |

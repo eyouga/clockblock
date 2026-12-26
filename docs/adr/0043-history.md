@@ -113,7 +113,12 @@ question. They are the most private data there is, so:
 - **Browser**: the extension sends the tab's title and address. The address
   loses what follows `?` and `#`, and any user name: tokens and searches
   live there. A page that is loading has its address for a title: dropped.
-  **Private windows** give neither.
+- **Whole addresses** of sites the user lists (owner, 2026-12-26): what
+  follows `?` says which video it was on YouTube. By site and not one
+  switch for all, so login pages stay cut. None by default.
+- **Private windows** give neither title nor address, but the site is
+  recorded, counted and limited as anywhere, if the browser lets the
+  extension run there.
 - **macOS**: window titles need the Accessibility permission, which the user
   gives in Settings; without it only apps are recorded. A browser's window
   title is never kept, since it can't be told from a private window's.
@@ -156,6 +161,8 @@ Each is usable on its own:
 - A year of detail on the server by default, two weeks on devices: less to
   lose if either is broken into. The owner prefers looking back without
   limits; each is one setting away.
+- Whole addresses everywhere, without parameters that look like secrets: no
+  list of those is ever complete.
 - Titles as a third layer with a length of its own: one more thing to
   explain, for a choice few would make differently.
 - End-to-end encryption, so the server can't read history: the web page and

@@ -151,19 +151,21 @@ browser.webRequest.onBeforeRequest.addListener(
 
 /** Whether the daemon keeps titles and addresses (ADR 0043): it says so. */
 let wantsTitles = false;
+/** Sites whose address it keeps whole. */
+let fullAddresses = [];
 
 async function activeTargets() {
   const targets = [];
   let st = "active";
   if (focusedWindow !== null && idleState === "active") {
     const [tab] = await browser.tabs.query({ active: true, windowId: focusedWindow });
-    const shown = Clockblock.shownBy(state, tab, wantsTitles);
+    const shown = Clockblock.shownBy(state, tab, wantsTitles, fullAddresses);
     if (shown) targets.push(shown);
   } else {
     // Unfocused or idle: only what is playing sound still counts.
     const audible = await browser.tabs.query({ audible: true });
     for (const t of audible) {
-      const shown = Clockblock.shownBy(state, t, wantsTitles);
+      const shown = Clockblock.shownBy(state, t, wantsTitles, fullAddresses);
       if (shown) targets.push(shown);
     }
     st = targets.length ? "background_media" : idleState === "active" ? "active" : "afk";
@@ -179,6 +181,7 @@ async function report() {
     const wanted = !!r && r.titles === true;
     const begins = wanted && !wantsTitles;
     wantsTitles = wanted;
+    fullAddresses = (r && r.full_addresses) || [];
     if (begins) report();
   } catch (_) {
     // The next report says it again.

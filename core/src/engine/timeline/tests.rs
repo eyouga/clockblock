@@ -120,6 +120,20 @@ impl T {
     }
 }
 
+fn keep(k: Keep) -> TimelineChange {
+    TimelineChange {
+        keep: Some(k),
+        ..TimelineChange::default()
+    }
+}
+
+fn full(sites: &[&str]) -> TimelineChange {
+    TimelineChange {
+        full_addresses: Some(sites.iter().map(|s| (*s).to_owned()).collect()),
+        ..TimelineChange::default()
+    }
+}
+
 fn row(what: &str, title: &str, from: i64, to: i64) -> (String, String, i64, i64) {
     (what.into(), title.into(), from, to)
 }
@@ -199,7 +213,7 @@ fn titles_and_addresses_lose_what_is_noise_or_secret() {
     assert_eq!(title(" \u{7}"), "");
     assert_eq!(title(&"é".repeat(900)).chars().count(), TITLE_CHARS);
 
-    let url = |u: &str| clean_url(u).unwrap_or_default();
+    let url = |u: &str| clean_url(u, false).unwrap_or_default();
     assert_eq!(
         url("https://me:pass@Example.org/A/b?token=1#x"),
         "https://example.org/A/b"
@@ -216,6 +230,46 @@ fn titles_and_addresses_lose_what_is_noise_or_secret() {
     assert_eq!(url("file:///Users/me/x"), "");
     assert_eq!(url("about:blank"), "");
     assert_eq!(url("https://"), "");
+}
+
+#[test]
+fn whole_addresses_of_chosen_sites_only() {
+    let mut t = T::new();
+    let video = |id: &str| {
+        let url = format!("https://me:pass@www.YouTube.com/watch?v={id}#at");
+        page(&url, "A lecture")
+    };
+    let bank = || page("https://bank.example/login?token=secret", "Bank");
+    let e = &mut t.engine;
+    assert!(e.full_addresses().is_empty());
+    e.set_timeline(full(&["https://YouTube.com/", "youtube.com"]))
+        .unwrap();
+    assert_eq!(e.full_addresses(), ["youtube.com"]);
+    t.on(video("Aa1"), 10);
+    t.on(video("Bb2"), 10);
+    t.on(bank(), 10);
+    // Taken off the list while a video is open: cut at once.
+    t.on(video("Cc3"), 10);
+    t.engine.set_timeline(full(&[])).unwrap();
+    t.clock.advance(Duration::from_secs(1));
+    t.engine.tick().unwrap();
+    let urls: Vec<_> = t.rows().into_iter().filter_map(|r| r.url).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://www.youtube.com/watch?v=Aa1#at",
+            "https://www.youtube.com/watch?v=Bb2#at",
+            "https://bank.example/login",
+            "https://www.youtube.com/watch?v=Cc3#at",
+            "https://www.youtube.com/watch",
+        ]
+    );
+    // A slip is refused, and changes nothing.
+    t.engine.set_timeline(full(&["youtube.com"])).unwrap();
+    for bad in ["youtube", "", "you tube.com", "?"] {
+        assert!(t.engine.set_timeline(full(&["vimeo.com", bad])).is_err());
+    }
+    assert_eq!(t.engine.full_addresses(), ["youtube.com"]);
 }
 
 #[test]
@@ -330,12 +384,15 @@ fn detail_goes_on_after_a_restart() {
         };
         t.on(app("mail", "Inbox"), 60);
         t.engine.flush().unwrap();
-        t.engine.set_timeline(Some(Keep::Forever), None).unwrap();
+        t.engine.set_timeline(keep(Keep::Forever)).unwrap();
+        t.engine.set_timeline(full(&["youtube.com"])).unwrap();
     }
     let mut e = open(Store::open(&path).unwrap(), &clock);
     let day = e.timeline(DAY, 0).unwrap();
     assert_eq!((day.blocks.len(), day.blocks[0].secs), (1, 120));
-    assert_eq!(e.timeline_settings().unwrap().keep, Keep::Forever);
+    let s = e.timeline_settings().unwrap();
+    assert_eq!(s.keep, Keep::Forever);
+    assert_eq!(s.full_addresses, ["youtube.com"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -360,7 +417,7 @@ fn a_shorter_limit_deletes_a_day_later() {
     t.on(app("mail", "Inbox"), 60);
     t.clock.advance(Duration::from_secs(40 * 86_400));
     t.on(app("notes", ""), 60);
-    t.engine.set_timeline(Some(Keep::Days(30)), None).unwrap();
+    t.engine.set_timeline(keep(Keep::Days(30))).unwrap();
     let d = t.engine.timeline_settings().unwrap().deletes.unwrap();
     assert_eq!(d.stretches, 1);
     let left = d.at_ms - t.clock.now().wall.0;
@@ -369,13 +426,13 @@ fn a_shorter_limit_deletes_a_day_later() {
     t.engine.tick().unwrap();
     assert_eq!(t.seen().len(), 2);
     // Put back in time: nothing goes.
-    t.engine.set_timeline(Some(Keep::Days(365)), None).unwrap();
+    t.engine.set_timeline(keep(Keep::Days(365))).unwrap();
     assert_eq!(t.engine.timeline_settings().unwrap().deletes, None);
     t.clock.advance(Duration::from_secs(80_000));
     t.engine.tick().unwrap();
     assert_eq!(t.seen().len(), 2);
     // Off: stops at once, deletes a day later.
-    t.engine.set_timeline(Some(Keep::Off), None).unwrap();
+    t.engine.set_timeline(keep(Keep::Off)).unwrap();
     t.on(app("music", ""), 60);
     assert_eq!(t.seen().len(), 2);
     t.clock.advance(Duration::from_secs(86_400));
@@ -388,7 +445,12 @@ fn a_shorter_limit_deletes_a_day_later() {
 fn titles_can_be_left_out_and_deleted_alone() {
     let mut t = T::new();
     t.on(app("mail", "Inbox"), 60);
-    t.engine.set_timeline(None, Some(false)).unwrap();
+    t.engine
+        .set_timeline(TimelineChange {
+            titles: Some(false),
+            ..TimelineChange::default()
+        })
+        .unwrap();
     t.clock.advance(Duration::from_secs(1));
     t.engine.tick().unwrap();
     t.on(app("mail", "Holidays"), 59);

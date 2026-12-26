@@ -21,11 +21,14 @@ const GRACE_MS: i64 = 86_400_000;
 const PRUNE_EVERY_MS: i64 = 86_400_000;
 const TITLE_CHARS: usize = 300;
 const URL_CHARS: usize = 1000;
+/// Sites whose whole address is kept, at most.
+const FULL_SITES: usize = 200;
 /// Titles listed for one block of the timeline.
 const LINES: usize = 50;
 
 const KEEP: &str = "detail_keep";
 const TITLES: &str = "detail_titles";
+const FULL: &str = "detail_full_addresses";
 const PRUNE_AT: &str = "detail_prune_at";
 
 /// What a source shows: a target, and what its window or tab says.
@@ -98,21 +101,24 @@ fn counter(t: &str) -> Option<&str> {
         .then_some(rest)
 }
 
-/// The address without user name, query and fragment, where tokens and
-/// searches live; `None` if it isn't a web page's.
-fn clean_url(url: &str) -> Option<String> {
+/// The address without user name and, unless `full`, without query and
+/// fragment, where tokens and searches live; `None` if it isn't a web page's.
+fn clean_url(url: &str, full: bool) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     if !matches!(scheme.as_str(), "http" | "https") || rest.chars().any(char::is_control) {
         return None;
     }
-    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
-    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let tail = match tail.find(['?', '#']) {
+        Some(end) if !full => &tail[..end],
+        _ => tail,
+    };
     let host = authority.rsplit('@').next().unwrap_or(authority);
     if host.is_empty() {
         return None;
     }
-    let url = format!("{scheme}://{}{path}", host.to_ascii_lowercase());
+    let url = format!("{scheme}://{}{tail}", host.to_ascii_lowercase());
     Some(url.chars().take(URL_CHARS).collect())
 }
 
@@ -124,7 +130,7 @@ fn is_address(title: &str, url: Option<&str>) -> bool {
         return true;
     }
     let bare = |s: &str| s.strip_prefix("www.").unwrap_or(s).to_owned();
-    let Some(url) = url.and_then(clean_url) else {
+    let Some(url) = url.and_then(|u| clean_url(u, false)) else {
         return false;
     };
     let site = normalize_site(&url);
@@ -156,6 +162,8 @@ pub(super) struct Recorder {
     closed: Vec<Open>,
     keep: Keep,
     titles: bool,
+    /// Sites whose address is kept whole.
+    full: Vec<String>,
     /// Nothing is deleted before this: the grace of a shortened limit.
     prune_at: i64,
     pruned_ms: Option<i64>,
@@ -171,6 +179,10 @@ impl Recorder {
                 .and_then(|k| k.parse().ok())
                 .unwrap_or(DEFAULT_KEEP),
             titles: store.meta(TITLES)?.as_deref() != Some("0"),
+            full: store
+                .meta(FULL)?
+                .and_then(|f| serde_json::from_str(&f).ok())
+                .unwrap_or_default(),
             prune_at: store
                 .meta(PRUNE_AT)?
                 .and_then(|p| p.parse().ok())
@@ -198,9 +210,14 @@ impl Recorder {
                 .title
                 .filter(|_| title_allowed)
                 .and_then(|t| clean_title(&t)),
-            url: s.url.filter(|_| self.titles).and_then(|u| clean_url(&u)),
+            url: s.url.filter(|_| self.titles).and_then(|u| self.address(&u)),
             target: s.target,
         }
+    }
+
+    fn address(&self, url: &str) -> Option<String> {
+        let full = self.full.iter().any(|s| category::domain_matches(s, url));
+        clean_url(url, full)
     }
 
     /// `shown` was in front of `source` from `from` to `to`.
@@ -303,6 +320,9 @@ pub struct TimelineSettings {
     pub keep: Keep,
     /// Titles and addresses are recorded.
     pub titles: bool,
+    /// Sites whose address keeps what follows `?` and `#`: which video, not
+    /// just that it was one.
+    pub full_addresses: Vec<String>,
     /// Stretches kept, and when the first began.
     pub stretches: u64,
     pub since_ms: Option<i64>,
@@ -315,6 +335,37 @@ pub struct TimelineSettings {
 pub struct Deletes {
     pub at_ms: i64,
     pub stretches: u64,
+}
+
+/// What to change ([`Engine::set_timeline`]); `None` stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimelineChange {
+    pub keep: Option<Keep>,
+    pub titles: Option<bool>,
+    pub full_addresses: Option<Vec<String>>,
+}
+
+/// `https://www.YouTube.com/` → `www.youtube.com`; refuses what isn't a site,
+/// so that a slip doesn't quietly match nothing.
+fn clean_sites(sites: &[String]) -> Result<Vec<String>> {
+    let clean: BTreeSet<String> = sites
+        .iter()
+        .map(|s| {
+            let site = normalize_site(s);
+            let host = split_site(&site).0;
+            if host.contains('.') && !site.contains(char::is_whitespace) {
+                Ok(site)
+            } else {
+                Err(EngineError::Timeline(format!("`{s}` is not a website")))
+            }
+        })
+        .collect::<Result<_>>()?;
+    if clean.len() > FULL_SITES {
+        return Err(EngineError::Timeline(format!(
+            "at most {FULL_SITES} sites can keep their whole address"
+        )));
+    }
+    Ok(clean.into_iter().collect())
 }
 
 /// What to delete ([`Engine::delete_timeline`]): everything, or less.
@@ -462,6 +513,11 @@ impl Engine {
         self.recorder.titles && self.recorder.keep != Keep::Off
     }
 
+    /// Sites of which sources should send the whole address.
+    pub fn full_addresses(&self) -> &[String] {
+        &self.recorder.full
+    }
+
     /// Records what was in front during the last `elapsed`.
     pub(super) fn record(&mut self, now: Timestamp, elapsed: Duration) {
         let at = self.sync_clock.server_ms(now);
@@ -496,6 +552,7 @@ impl Engine {
         Ok(TimelineSettings {
             keep: r.keep,
             titles: r.titles,
+            full_addresses: r.full.clone(),
             stretches,
             since_ms,
             deletes: (over > 0).then_some(Deletes {
@@ -507,13 +564,18 @@ impl Engine {
 
     /// Changes what is kept on this device. A shorter limit deletes a day
     /// later, so it can be put back.
-    pub fn set_timeline(&mut self, keep: Option<Keep>, titles: Option<bool>) -> Result<()> {
+    pub fn set_timeline(&mut self, change: TimelineChange) -> Result<()> {
+        let full = match &change.full_addresses {
+            Some(sites) => clean_sites(sites)?,
+            None => self.recorder.full.clone(),
+        };
         self.flush()?;
         let now = self.clock.now();
         let at = self.sync_clock.server_ms(now);
         let r = &mut self.recorder;
-        let (new_keep, new_titles) = (keep.unwrap_or(r.keep), titles.unwrap_or(r.titles));
-        if (new_keep, new_titles) == (r.keep, r.titles) {
+        let new_keep = change.keep.unwrap_or(r.keep);
+        let new_titles = change.titles.unwrap_or(r.titles);
+        if (new_keep, new_titles, &full) == (r.keep, r.titles, &r.full) {
             return Ok(());
         }
         let prune_at = if new_keep < r.keep {
@@ -524,22 +586,28 @@ impl Engine {
         self.store.transaction(|s| {
             s.set_meta(KEEP, &new_keep.to_string())?;
             s.set_meta(TITLES, if new_titles { "1" } else { "0" })?;
+            s.set_meta(FULL, &json(&full))?;
             s.set_meta(PRUNE_AT, &prune_at.to_string())?;
             s.audit(
                 now.wall.0,
                 "timeline_settings",
-                &serde_json::json!({ "keep": new_keep, "titles": new_titles }),
+                &serde_json::json!({
+                    "keep": new_keep,
+                    "titles": new_titles,
+                    "full_addresses": full,
+                }),
             )
         })?;
         r.keep = new_keep;
         r.titles = new_titles;
+        r.full = full;
         r.prune_at = prune_at;
         r.open.clear();
-        if !new_titles {
-            for shown in self.sources.values_mut().flat_map(|s| &mut s.shown) {
-                shown.title = None;
-                shown.url = None;
-            }
+        // What is in front now follows at once, not with the next report.
+        for shown in self.sources.values_mut().flat_map(|s| &mut s.shown) {
+            shown.title = shown.title.take().filter(|_| new_titles);
+            let url = shown.url.take().filter(|_| new_titles);
+            shown.url = url.and_then(|u| r.address(&u));
         }
         Ok(())
     }

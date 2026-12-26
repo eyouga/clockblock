@@ -277,7 +277,7 @@ struct TimelineSection: View {
         } header: {
             Text("Timeline")
         } footer: {
-            Text("What was in front, from when to when. It stays on this Mac. Private windows give no title or address, and addresses lose what follows “?”.")
+            Text("What was in front, from when to when. It stays on this Mac. Private windows give the site, but no title or address.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -288,4 +288,45 @@ struct TimelineSection: View {
         }
         .deleteDialog($deleting)
     }
+}
+
+/// Sites whose address keeps what follows "?" (ADR 0043): which video.
+struct FullAddressSection: View {
+    @EnvironmentObject var m: ControlCenter
+    @State private var adding = false
+
+    var body: some View {
+        let sites = m.timelineSettings["full_addresses"].array.compactMap(\.string)
+        Section {
+            ForEach(sites, id: \.self) { site in
+                HStack {
+                    Label(site, systemImage: "globe")
+                    Spacer()
+                    Button { save(sites.filter { $0 != site }) } label: {
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove")
+                }
+            }
+            Button { adding = true } label: { Label("Website…", systemImage: "plus") }
+                .buttonStyle(.borderless)
+                .popover(isPresented: $adding) {
+                    WebsiteField { site in
+                        save(sites + [site])
+                        adding = false
+                    }
+                }
+        } header: {
+            Text("Timeline: whole addresses")
+        } footer: {
+            Text("Addresses lose what follows “?”, except on these sites. With youtube.com here, the timeline knows which video it was, not only its title. Searches and login links are often there too, so add only sites where it helps.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .disabled(m.timelineSettings["titles"].bool != true)
+    }
+
+    private func save(_ sites: [String]) { m.configureTimeline(["full_addresses": sites]) }
 }

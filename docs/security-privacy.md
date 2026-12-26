@@ -23,7 +23,7 @@ Two layers:
 | `collect.apps` | on |
 | `collect.domains` | on |
 | `collect.titles` | on, on the device ([ADR 0043](adr/0043-history.md)); one switch with `collect.urls` |
-| `collect.urls` | on, on the device: without user name, query and fragment |
+| `collect.urls` | on, on the device: without user name, query and fragment, except on sites the user lists |
 | `collect.titles_for_categories` | per-category opt-in (e.g. titles only for "Video") |
 | `upload.raw_events` | nothing until the user says yes (ADR 0043; not built) |
 

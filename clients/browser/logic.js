@@ -89,16 +89,19 @@ const Clockblock = (() => {
   /**
    * What a report says about a tab: its section, which rules use, and for
    * the timeline (ADR 0043), when the daemon wants them, the title and the
-   * address without user name, query and fragment. Private windows give
-   * the section only. Null for pages that aren't sites.
+   * address without user name, query and fragment; of the sites in `full`,
+   * only without user name. Private windows give the section only. Null for
+   * pages that aren't sites.
    */
-  function shownBy(state, tab, titles) {
-    const section = sectionOf(state, siteOf((tab && tab.url) || ""));
+  function shownBy(state, tab, titles, full = []) {
+    const site = siteOf((tab && tab.url) || "");
+    const section = sectionOf(state, site);
     if (!section) return null;
     const shown = { kind: "domain", host: section };
     if (titles && !tab.incognito) {
       const u = new URL(tab.url);
       shown.url = u.origin + u.pathname;
+      if (full.some((f) => domainMatches(f, site))) shown.url += u.search + u.hash;
       if (tab.title) shown.title = tab.title;
     }
     return shown;

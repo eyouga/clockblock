@@ -38,7 +38,9 @@ pub use sync::{
     Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
     clean_server_url,
 };
-pub use timeline::{Block, Deletes, Forget, Line, Shown, Timeline, TimelineSettings};
+pub use timeline::{
+    Block, Deletes, Forget, Line, Shown, Timeline, TimelineChange, TimelineSettings,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -50,6 +52,8 @@ pub enum EngineError {
     Bypass(String),
     #[error("{0}")]
     Test(String),
+    #[error("{0}")]
+    Timeline(String),
     #[error("{0}")]
     NotFound(String),
     /// A developer tool used outside dev mode, or in a build without it.
