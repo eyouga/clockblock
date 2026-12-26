@@ -14,7 +14,7 @@ final class AppCatalog {
     private var names: [String: String] = [:]
     private var icons: [String: NSImage] = [:]
     private var cachedInstalled: [AppEntry]?
-    /// What your other devices call the apps they have (`timeline.get`).
+    /// What your other devices call the apps they have (`timeline.get`, `screentime.get`).
     var told: [String: String] = [:]
 
     func name(_ id: String) -> String {

@@ -137,7 +137,8 @@ struct TodayView: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(humanDuration(m.todayScreen["total_secs"].int ?? 0)).font(.title.bold())
-                        Text("screen time").foregroundStyle(.secondary)
+                        let several = m.todayScreen["devices"].array.filter { ($0["secs"].int ?? 0) > 0 }.count > 1
+                        Text(several ? "screen time, all devices" : "screen time").foregroundStyle(.secondary)
                     }
                 }
 
@@ -500,8 +501,15 @@ struct ScreenTimeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header(s)
+                if s["recording"].bool == false {
+                    callout("pause.circle", .orange, "The timeline is off, and Screen Time is worked out from it: nothing is recorded.",
+                            action: "Settings") { m.pane = .settings }
+                }
                 chart(s)
                     .frame(height: 200)
+                if m.timelineDevice == "all" {
+                    PerDevice(devices: s["devices"].array, together: s["total_secs"].int ?? 0)
+                }
                 categories(s)
                 HStack(alignment: .top, spacing: 16) {
                     card("Apps", icon: "app.badge") { targets(s["apps"].array) }
@@ -515,6 +523,7 @@ struct ScreenTimeView: View {
             }
             .padding(24)
         }
+        .onAppear { m.openTimeline() }
     }
 
     private func header(_ s: JSON) -> some View {
@@ -529,12 +538,14 @@ struct ScreenTimeView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            DevicePicker(devices: s["devices"].array)
             Picker("", selection: $m.span) {
                 ForEach(Span.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .frame(width: 220)
             Button { shift(-1) } label: { Image(systemName: "chevron.left") }
+                .disabled((s["from_day"].int ?? 0) <= (s["first_day"].int ?? .max))
             Button { shift(1) } label: { Image(systemName: "chevron.right") }.disabled(atToday)
             Button("Today") { m.endDay = nil }.disabled(atToday)
         }

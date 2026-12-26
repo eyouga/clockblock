@@ -12,7 +12,7 @@ use clockblock_model::usage::{Counter, Spans};
 use rusqlite::{Connection, OptionalExtension, params};
 
 mod stretches;
-pub use stretches::{LogNo, StretchRow, THIS};
+pub use stretches::{LogNo, Span, StretchRow, THIS};
 
 pub const SCHEMA_VERSION: i64 = 6;
 

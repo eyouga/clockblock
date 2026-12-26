@@ -563,7 +563,7 @@ fn screen_time_by_app_site_and_category() {
     t.spend(2 * MIN, SourceKind::Browser, std::slice::from_ref(&youtube));
 
     let today = t.engine.today();
-    let st = t.engine.screen_time(today - 6, today).unwrap();
+    let st = t.engine.screen_time(today - 6, today, Whose::This).unwrap();
     assert_eq!(st.days.len(), 7);
     assert_eq!(st.days[6].date, "2026-12-14");
     assert_eq!(st.days[6].secs, st.total_secs);
@@ -587,7 +587,10 @@ fn screen_time_by_app_site_and_category() {
     );
 
     // Other days are empty.
-    let yesterday = t.engine.screen_time(today - 1, today - 1).unwrap();
+    let yesterday = t
+        .engine
+        .screen_time(today - 1, today - 1, Whose::This)
+        .unwrap();
     assert_eq!(yesterday.total_secs, 0);
 }
 
@@ -724,7 +727,7 @@ fn sections_are_told_apart_and_reported_without_the_page() {
         &[Target::domain("www.instagram.com/reels/abc")],
     );
     let today = t.engine.today();
-    let st = t.engine.screen_time(today, today).unwrap();
+    let st = t.engine.screen_time(today, today, Whose::This).unwrap();
     let sites: Vec<(&Target, u64)> = st.domains.iter().map(|d| (&d.target, d.secs)).collect();
     assert_eq!(
         sites,
@@ -837,7 +840,13 @@ fn dev_mode_applies_at_once_and_resets_usage() {
     assert_eq!(t.level(&bsky()), Level::Allow);
     assert_eq!(t.engine.status().budgets[0].used_secs, 0);
     let today = t.engine.today();
-    assert!(t.engine.screen_time(today, today).unwrap().total_secs >= 31 * 60);
+    assert!(
+        t.engine
+            .screen_time(today, today, Whose::This)
+            .unwrap()
+            .total_secs
+            >= 31 * 60
+    );
     assert!(matches!(
         t.engine.reset_usage(Some("no-video-mornings")),
         Err(EngineError::NotFound(_))

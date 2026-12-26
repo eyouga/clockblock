@@ -28,6 +28,14 @@ pub struct StretchRow {
     pub url: Option<String>,
 }
 
+/// Something in front of a device, whatever it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub log: LogNo,
+    pub start: i64,
+    pub end: i64,
+}
+
 const COLUMNS: &str = "s.log, s.uid, s.source, s.start_ms, s.end_ms, s.offset_secs, s.kind, \
                        s.target, t.text AS title, u.text AS url";
 const TEXTS: &str = "LEFT JOIN texts t ON t.id = s.title LEFT JOIN texts u ON u.id = s.url";
@@ -159,6 +167,24 @@ impl Store {
                 title: r.get("title")?,
                 url: r.get("url")?,
             })
+        })?
+        .collect()
+    }
+
+    /// As [`Store::stretches`], without what the titles say.
+    pub fn spans(&self, from: i64, to: i64) -> Result<Vec<(Span, Target)>> {
+        let mut st = self.conn.prepare(
+            "SELECT log, start_ms, end_ms, kind, target FROM stretches \
+             WHERE start_ms >= ?1 - ?3 AND start_ms < ?2 AND end_ms > ?1 \
+             ORDER BY start_ms, id",
+        )?;
+        st.query_map([from, to, LONGEST_MS], |r| {
+            let span = Span {
+                log: r.get("log")?,
+                start: r.get("start_ms")?,
+                end: r.get("end_ms")?,
+            };
+            Ok((span, target(r)?))
         })?
         .collect()
     }

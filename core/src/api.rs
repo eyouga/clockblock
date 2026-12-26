@@ -274,14 +274,19 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
         }
         "screentime.get" => {
             let today = engine.today();
-            let day = |k: &str, default: i32| params[k].as_i64().map_or(default, |d| d as i32);
+            let day = |k: &str, default: i32| {
+                params[k]
+                    .as_i64()
+                    .map_or(default, |d| d.clamp(0, i64::from(today) + 1) as i32)
+            };
             let to = day("to", today);
             let from = match params["days"].as_i64() {
                 Some(n) => to - (n.clamp(1, 367) as i32) + 1,
                 None => day("from", to),
             };
             let from = from.min(to).max(to - 366);
-            Reply::just(to_json(&engine.screen_time(from, to)?))
+            let whose = whose(params, Whose::This)?;
+            Reply::just(to_json(&engine.screen_time(from, to, whose)?))
         }
         "timeline.get" => {
             let today = engine.today();
@@ -582,6 +587,11 @@ mod tests {
             assert_eq!(r.unwrap_err().code, codes::INVALID_PARAMS, "{wrong}");
         }
         assert!(ask("timeline.configure", json!({ "keep": "soon" })).is_err());
+        let far = json!({ "to": i64::MAX, "days": 7, "device": "all" });
+        let st = ask("screentime.get", far).unwrap().result;
+        assert_eq!(st["days"].as_array().unwrap().len(), 7);
+        assert_eq!(st["devices"][0]["id"], "this");
+        assert!(ask("screentime.get", json!({ "device": "you" })).is_err());
         let yesterday = json!({ "day": day["day"].as_i64().unwrap() - 1 });
         let gone = ask("timeline.delete", yesterday).unwrap().result;
         assert_eq!(gone["deleted"], 0);

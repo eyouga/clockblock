@@ -510,8 +510,9 @@ fn deletes_a_period_a_target_or_everything() {
     assert_eq!(t.engine.delete_timeline(&Deletion::default()).unwrap(), 2);
     t.on(app("notes", "List"), 30);
     assert_eq!(t.seen(), [row("notes", "List", 230, 260)]);
-    // The hourly screen time stays, and the log says no titles.
-    assert_eq!(t.engine.screen_time(DAY, DAY).unwrap().total_secs, 260);
+    // Screen time goes down with it, and the log says no titles.
+    let st = t.engine.screen_time(DAY, DAY, Whose::All).unwrap();
+    assert_eq!(st.total_secs, 30);
     let log = format!("{:?}", t.engine.audit_log(50).unwrap());
     assert!(log.contains("timeline_deleted") && !log.contains("Inbox"));
 }
@@ -546,7 +547,11 @@ fn titles_stay_out_of_everything_else() {
     t.on(page("https://example.org/private-path", "Secret title"), 60);
     let e = &mut t.engine;
     let mut said = format!("{:?}{:?}", e.status(), e.desired_state());
-    said += &format!("{:?}{:?}", e.screen_time(DAY, DAY), e.audit_log(100));
+    said += &format!(
+        "{:?}{:?}",
+        e.screen_time(DAY, DAY, Whose::All),
+        e.audit_log(100)
+    );
     said += &e.export_bundle();
     assert!(said.contains("example.org"));
     assert!(!said.contains("Secret title") && !said.contains("private-path"));

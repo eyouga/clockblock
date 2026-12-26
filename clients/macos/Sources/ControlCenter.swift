@@ -82,8 +82,13 @@ final class ControlCenter: ObservableObject {
     @Published var timelineDay: Int? { didSet { refreshTimeline() } }
     /// Also visits under a minute.
     @Published var timelineShort = false { didSet { refreshTimeline() } }
-    /// Whose: `all`, `this` or another device's id.
-    @Published var timelineDevice = "all" { didSet { refreshTimeline() } }
+    /// Whose timeline and Screen Time: `all`, `this` or another device's id.
+    @Published var timelineDevice = "all" {
+        didSet {
+            refreshTimeline()
+            refreshScreen()
+        }
+    }
     /// `history.status`: whether the devices share their timelines.
     @Published var sharing: JSON = .null
     @Published var sharingBusy = false
@@ -131,8 +136,11 @@ final class ControlCenter: ObservableObject {
     func refreshLive() {
         connected = client.connected
         refreshStatus()
-        client.call("screentime.get", ["days": 1]) { [weak self] r in
-            if case .success(let v) = r { self?.todayScreen = JSON(v) }
+        client.call("screentime.get", ["days": 1, "device": "all"]) { [weak self] r in
+            guard case .success(let v) = r else { return }
+            let j = JSON(v)
+            self?.learnNames(j)
+            self?.todayScreen = j
         }
         if endDay == nil { refreshScreen() }
         refreshSharing()
@@ -163,14 +171,27 @@ final class ControlCenter: ObservableObject {
     }
 
     func refreshScreen() {
-        var params: [String: Any] = ["days": span.days]
+        var params: [String: Any] = ["days": span.days, "device": timelineDevice]
         if let end = endDay { params["to"] = end }
         client.call("screentime.get", params) { [weak self] r in
-            guard let self = self, case .success(let v) = r else { return }
-            let j = JSON(v)
-            self.screen = j
-            if self.endDay == nil && self.span == .day { self.todayScreen = j }
+            guard let self = self else { return }
+            switch r {
+            case .success(let v):
+                let j = JSON(v)
+                self.learnNames(j)
+                self.screen = j
+            case .failure: self.deviceGone()
+            }
         }
+    }
+
+    private func learnNames(_ j: JSON) {
+        for id in j["names"].keys { AppCatalog.shared.told[id] = j["names"][id].string }
+    }
+
+    /// The device chosen left the server, or its history was deleted.
+    private func deviceGone() {
+        if timelineDevice != "all" { timelineDevice = "all" }
     }
 
     func refreshTimeline() {
@@ -181,21 +202,22 @@ final class ControlCenter: ObservableObject {
             switch r {
             case .success(let v):
                 let t = JSON(v)
-                for id in t["names"].keys { AppCatalog.shared.told[id] = t["names"][id].string }
+                self.learnNames(t)
                 self.timeline = t
-            case .failure:
-                // The device chosen is gone: left the server, or deleted.
-                if self.timelineDevice != "all" { self.timelineDevice = "all" }
+            case .failure: self.deviceGone()
             }
         }
     }
 
-    /// Opened: with what the other devices did up to now.
+    /// The timeline or Screen Time, opened: with what the other devices did
+    /// up to now.
     func openTimeline() {
         refreshTimeline()
+        refreshScreen()
         guard sharing["sharing"].bool == true else { return }
         client.call("history.sync") { [weak self] _ in
             self?.refreshTimeline()
+            self?.refreshScreen()
             self?.refreshSharing()
         }
     }

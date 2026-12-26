@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonElement
 import org.clockblock.android.arr
+import org.clockblock.android.bool
 import org.clockblock.android.get
 import org.clockblock.android.humanDuration
 import org.clockblock.android.int
@@ -73,9 +75,11 @@ fun ScreenTimeScreen(m: ControlCenter) {
         m.setRange(endDay = if (end >= t) null else end)
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        LaunchedEffect(Unit) { m.openTimeline() }
+        DeviceChips(m, s)
         Segmented(m.span.name, Span.entries.map { it.name to it.title }) { m.setRange(span = Span.valueOf(it)) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ shift(-1) }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Earlier") }
+            IconButton({ shift(-1) }, enabled = (s["from_day"].int ?: 0) > (s["first_day"].int ?: Int.MAX_VALUE)) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Earlier") }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(rangeTitle(s), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 val total = s["total_secs"].long ?: 0
@@ -89,7 +93,11 @@ fun ScreenTimeScreen(m: ControlCenter) {
         if (!atToday) {
             TextButton({ m.setRange(endDay = null) }, Modifier.align(Alignment.CenterHorizontally)) { Text("Back to today") }
         }
+        if (s["recording"].bool == false) {
+            Secondary("The timeline is off, and screen time is worked out from it: nothing is recorded.")
+        }
         Chart(s)
+        if (m.timelineDevice == "all") perDevice(s["devices"].arr, s["total_secs"].long ?: 0)?.let { Secondary(it) }
         SectionCard {
             NavRow(Icons.Outlined.ViewTimeline, "Timeline", "What was in front, from when to when") {
                 // The day looked at, or the last one of the range.

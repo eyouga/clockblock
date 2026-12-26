@@ -18,7 +18,7 @@ object AppCatalog {
     private val icons = ConcurrentHashMap<String, Any>() // ImageBitmap, or NONE
     private val NONE = Any()
 
-    /** What your other devices call the apps they have (`timeline.get`). */
+    /** What your other devices call the apps they have (`timeline.get`, `screentime.get`). */
     @Volatile var told: Map<String, String> = emptyMap()
     @Volatile private var launchable: List<App>? = null
 

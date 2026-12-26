@@ -238,7 +238,7 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `history.list` | `{limit, kind?, id?}` → applied changes with definitions before and after |
 | `presets.list` | → built-in category templates: `{preset, name, group, description?, matchers, excludes?, superseded?}`; pickers offer only those not `superseded` (older versions, listed so copies still name them) |
 | `presets.suggest` | `{targets: [{app} \| {domain}]}` → the service templates that contain one of them, whole service first ([ADR 0035](adr/0035-category-includes-templates-site-sections.md)) |
-| `screentime.get` | `{days}` or `{from, to}` (day numbers, default today) → totals per day and hour, apps, sites, categories |
+| `screentime.get` | `{days}` or `{from, to}` (day numbers, default today), `device` as below (default `this`) → totals per day and hour, apps, sites, categories, worked out from the timeline; `devices` with their time; `recording: false` when the timeline is off, and then nothing |
 | `timeline.get` | `{day, min_secs, device: this\|all\|<id>}` (default today, 0, `this`) → blocks of one app or site with start, end, titles and `device`; how many shorter ones were left out; `devices` with their time that day; `names` of apps ([ADR 0043](adr/0043-history.md)) |
 | `timeline.settings` / `timeline.configure` | what this device keeps: `{keep: off\|90d\|2y\|forever, titles, full_addresses: [site]}`, and what a shorter limit is about to delete |
 | `timeline.delete` | `{day}`, `{from_ms, to_ms}`, `{target}` or `{all: true}`, with `titles_only` to keep the times and `device` (default `all`) → `{deleted}`. Shared history is deleted on the server and the other devices too |

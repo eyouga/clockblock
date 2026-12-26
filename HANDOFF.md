@@ -17,7 +17,7 @@ offers premade categories.
   windows, escalation, change direction, bundles and settings.
 - `core/`: SQLite store, `Engine` (activity → usage, bundles as local change
   requests, bypass, desired state, explain, audit), category presets,
-  change history, hourly screen time per app and site. `core::api` holds
+  change history, screen time per app and site. `core::api` holds
   the JSON methods shared by the desktop socket and the mobile bindings.
 
 - `desktop/`: `clockblockd`, `clockblockctl`, `clockblock-nmh`.
@@ -91,9 +91,10 @@ PostgreSQL from the dev shell; to run the server by hand:
    deletion cuts), `server/src/history.rs`, `core/src/engine/history.rs`.
    `server/src/history/device_tests.rs` lets three devices record, delete and
    exchange at random: run it after any change there. It needs server
-   0.0.5. Next is step 4: Screen Time worked out from the detail
-   (the hourly counters go, their past is converted) and the web page. Then
-   slice 5; debt can wait.
+   0.0.5. Step 4 is half done: Screen Time is worked out from the detail
+   (`core/src/engine/screentime.rs`). The hourly counters still count, only to
+   compare: remove them and their table after a few real days. Next is the web
+   page. Then slice 5; debt can wait.
    Combined budgets are in use on the owner's server (0.0.5), Mac and phone
    since 2026-12-26. Since 0.0.5 the server also waits for its database
    when it starts, and logs why it can't reach it. Also open on the server:

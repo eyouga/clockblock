@@ -15,6 +15,7 @@ use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
 use clockblock_model::category::{self, Categories, Category, CategoryId};
 use clockblock_model::change::Direction;
 use clockblock_model::duration_text;
+use clockblock_model::history::Keep;
 use clockblock_model::ids::LineageId;
 use clockblock_model::level::Level;
 use clockblock_model::localtime::{LocalDateTime, Window, iso_date};
@@ -33,6 +34,7 @@ use crate::store::{
 };
 
 mod history;
+mod screentime;
 mod sync;
 mod timeline;
 pub use history::{Device, HISTORY_EVERY, HistoryOutgoing, HistoryReport, HistoryStatus};
@@ -214,6 +216,12 @@ pub struct ScreenTime {
     /// Hour at which logical days start (`day_start`).
     pub day_start_hour: u32,
     pub total_secs: u64,
+    /// The first day there is something of.
+    pub first_day: Option<i32>,
+    /// Off: no timeline is kept, so there is no screen time.
+    pub recording: bool,
+    /// Every device there is history of, this one first.
+    pub devices: Vec<TimelineDevice>,
     /// Every day of the range, zeros included.
     pub days: Vec<DayTime>,
     /// Time per local clock hour (0–23), summed over the range.
@@ -221,6 +229,8 @@ pub struct ScreenTime {
     pub apps: Vec<TargetTime>,
     pub domains: Vec<TargetTime>,
     pub categories: Vec<CategoryTime>,
+    /// What the devices call the apps in `apps`.
+    pub names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -749,6 +759,25 @@ impl Engine {
         if active.is_empty() {
             return;
         }
+        if self.recorder.keep() != Keep::Off {
+            self.count_hourly(now, &active, elapsed);
+        }
+        let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
+            rs.counting_budgets(&active)
+                .filter_map(|r| rs.budget_window(r, ctx).map(|w| (r.lineage, w)))
+                .collect()
+        });
+        let at = self.sync_clock.server_ms(now);
+        for k in keys {
+            self.usage.entry(k).or_default().own.count(at, elapsed);
+            self.dirty.insert(k);
+        }
+    }
+
+    /// The hourly totals, as before stretches (ADR 0032). Nothing shows them
+    /// any more: they are here to compare on real days, then they go
+    /// (ADR 0043, step 4).
+    fn count_hourly(&mut self, now: Timestamp, active: &[Target], elapsed: Duration) {
         let local = self.local(now);
         let day = Window::Day.start_day(&local, self.settings.day_start);
         let hour = (local.secs / 3600) as u8;
@@ -762,16 +791,6 @@ impl Engine {
             .collect();
         for item in items {
             *self.screen.entry((day, hour, item)).or_default() += elapsed;
-        }
-        let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
-            rs.counting_budgets(&active)
-                .filter_map(|r| rs.budget_window(r, ctx).map(|w| (r.lineage, w)))
-                .collect()
-        });
-        let at = self.sync_clock.server_ms(now);
-        for k in keys {
-            self.usage.entry(k).or_default().own.count(at, elapsed);
-            self.dirty.insert(k);
         }
     }
 
@@ -841,9 +860,8 @@ impl Engine {
         })
     }
 
-    /// Writes usage, screen time counters and detail to disk, and drops
-    /// screen time older than [`EngineConfig::screen_time_days`] and detail
-    /// over its limit.
+    /// Writes usage, hourly totals and detail to disk, and drops totals older
+    /// than [`EngineConfig::screen_time_days`] and detail over its limit.
     pub fn flush(&mut self) -> Result<()> {
         let dirty = std::mem::take(&mut self.dirty);
         let screen = std::mem::take(&mut self.screen);
@@ -879,110 +897,13 @@ impl Engine {
 
     /// Today's logical day number (days start at `day_start`).
     pub fn today(&self) -> i32 {
-        let local = self.local(self.clock.now());
-        Window::Day.start_day(&local, self.settings.day_start)
+        self.day_at(self.clock.now().wall.0)
     }
 
-    /// Screen time of days `from..=to` (logical days), with apps, sites and
-    /// categories sorted by time. Categories are computed from the targets'
-    /// time, so a new category shows past time too.
-    pub fn screen_time(&mut self, from: i32, to: i32) -> Result<ScreenTime> {
-        self.flush()?;
-        let rows = self.store.screen_time(from, to)?;
-        let mut days: BTreeMap<i32, u64> = (from..=to).map(|d| (d, 0)).collect();
-        let mut hours = [0u64; 24];
-        let mut hour_totals: HashMap<(i32, u8), u64> = HashMap::new();
-        let mut targets: HashMap<Target, u64> = HashMap::new();
-        let mut by_hour: HashMap<(i32, u8), Vec<(Target, u64)>> = HashMap::new();
-        for r in rows {
-            let ms = r.ms.max(0) as u64;
-            match r.kind.as_str() {
-                "total" => {
-                    *days.entry(r.day).or_default() += ms;
-                    hours[usize::from(r.hour.min(23))] += ms;
-                    *hour_totals.entry((r.day, r.hour)).or_default() += ms;
-                }
-                "app" | "domain" => {
-                    let t = if r.kind == "app" {
-                        Target::app(&r.id)
-                    } else {
-                        Target::domain(&r.id)
-                    };
-                    *targets.entry(t.clone()).or_default() += ms;
-                    by_hour.entry((r.day, r.hour)).or_default().push((t, ms));
-                }
-                _ => {}
-            }
-        }
-        // A category's time in an hour is the sum of its targets' time,
-        // capped at that hour's total (a browser tab and an app of the same
-        // category can count at the same time).
-        let mut categories: BTreeMap<&CategoryId, u64> = BTreeMap::new();
-        for (key, list) in &by_hour {
-            let cap = hour_totals.get(key).copied().unwrap_or(3_600_000);
-            for (id, c) in &self.ruleset.categories {
-                let sum: u64 = list
-                    .iter()
-                    .filter(|(t, _)| category::matches(&self.ruleset.categories, &c.id, t))
-                    .map(|(_, ms)| ms)
-                    .sum();
-                if sum > 0 {
-                    *categories.entry(id).or_default() += sum.min(cap);
-                }
-            }
-        }
-        let secs = |ms: u64| ms / 1000;
-        let cats_of = |t: &Target| -> Vec<String> {
-            self.ruleset
-                .categories
-                .iter()
-                .filter(|(id, _)| category::matches(&self.ruleset.categories, id, t))
-                .map(|(id, _)| id.0.clone())
-                .collect()
-        };
-        let mut items: Vec<TargetTime> = targets
-            .into_iter()
-            .map(|(t, ms)| TargetTime {
-                categories: cats_of(&t),
-                target: t,
-                secs: secs(ms),
-            })
-            .filter(|t| t.secs > 0)
-            .collect();
-        items.sort_by(|a, b| b.secs.cmp(&a.secs).then(a.target.cmp(&b.target)));
-        let (apps, domains) = items
-            .into_iter()
-            .partition(|t| matches!(t.target, Target::App { .. }));
-        let mut categories: Vec<CategoryTime> = categories
-            .into_iter()
-            .map(|(id, ms)| CategoryTime {
-                id: id.0.clone(),
-                name: self.ruleset.categories[id].name.clone(),
-                secs: secs(ms),
-            })
-            .filter(|c| c.secs > 0)
-            .collect();
-        categories.sort_by(|a, b| b.secs.cmp(&a.secs).then(a.id.cmp(&b.id)));
-        let total: u64 = days.values().sum();
-        Ok(ScreenTime {
-            today: self.today(),
-            from_day: from,
-            to_day: to,
-            day_start_hour: self.settings.day_start.secs() / 3600,
-            total_secs: secs(total),
-            days: days
-                .into_iter()
-                .map(|(day, ms)| DayTime {
-                    day,
-                    date: iso_date(day),
-                    secs: secs(ms),
-                })
-                .collect(),
-            hours: hours.map(secs).to_vec(),
-            apps,
-            domains,
-            categories,
-        })
+    /// The logical day it was at `ms`.
+    fn day_at(&self, ms: i64) -> i32 {
+        let local = LocalDateTime::from_unix_millis(ms, (self.offset)(UnixMillis(ms)));
+        Window::Day.start_day(&local, self.settings.day_start)
     }
 
     fn seed_budget_levels(&mut self, now: Timestamp) {

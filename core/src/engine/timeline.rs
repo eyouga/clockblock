@@ -699,8 +699,8 @@ impl Engine {
     }
 
     /// Deletes detail here, and on the server and the account's other
-    /// devices if they have it. Screen time per hour, budgets and the time
-    /// they counted stay.
+    /// devices if they have it. Screen time goes down with it; budgets and
+    /// the time they counted stay.
     pub fn delete_timeline(&mut self, what: &Deletion) -> Result<u64> {
         self.flush()?;
         self.recorder.close();
@@ -753,40 +753,16 @@ impl Engine {
             r.start_ms = r.start_ms.max(start);
             r.end_ms = r.end_ms.min(end);
         }
+        let log = self.log_of(whose)?;
         let time = |log: Option<LogNo>| {
             let rows = rows.iter().filter(|r| log.is_none_or(|l| l == r.log));
             secs_between(0, union_ms(rows.map(|r| (r.start_ms, r.end_ms))))
         };
-        let logs = self.store.logs()?;
-        let this = TimelineDevice {
-            id: "this".into(),
-            name: match self.device_name()? {
-                Some(name) => name,
-                None => "This device".into(),
-            },
-            platform: std::env::consts::OS.into(),
-            secs: time(Some(THIS)),
-        };
-        let others = logs.iter().map(|(no, l)| TimelineDevice {
-            id: l.log.to_string(),
-            name: l.name.clone(),
-            platform: l.platform.clone(),
-            secs: time(Some(*no)),
-        });
-        let devices: Vec<TimelineDevice> = std::iter::once(this).chain(others).collect();
+        let devices = self.devices(|log| time(Some(log)))?;
         let ids: HashMap<LogNo, String> = std::iter::once(THIS)
-            .chain(logs.iter().map(|(no, _)| *no))
+            .chain(self.store.logs()?.iter().map(|(no, _)| *no))
             .zip(devices.iter().map(|d| d.id.clone()))
             .collect();
-        let log = match whose {
-            Whose::All => None,
-            Whose::This => Some(THIS),
-            Whose::Other(id) => {
-                let known = logs.iter().find(|(_, l)| l.log == id);
-                let unknown = || EngineError::NotFound("no such device in the timeline".into());
-                Some(known.ok_or_else(unknown)?.0)
-            }
-        };
         let secs = time(log);
         rows.retain(|r| log.is_none_or(|l| l == r.log));
         let sites: Vec<(LogNo, i64, i64)> = rows
@@ -812,26 +788,14 @@ impl Engine {
                 d.finish(device, covered)
             })
             .collect();
-        let shown: HashSet<&str> = blocks
-            .iter()
-            .filter_map(|b| match &b.target {
-                Target::App { platform_id } => Some(platform_id.as_str()),
-                Target::Domain { .. } => None,
-            })
-            .collect();
-        let mut names = self.store.app_names()?;
-        names.retain(|id, _| shown.contains(id.as_str()));
-        let first_day = self.store.first_stretch(log)?.map(|ms| {
-            let local = LocalDateTime::from_unix_millis(ms, (self.offset)(UnixMillis(ms)));
-            Window::Day.start_day(&local, self.settings.day_start)
-        });
+        let names = self.names_of(blocks.iter().map(|b| &b.target))?;
         Ok(Timeline {
             today: self.today(),
             day,
             date: iso_date(day),
             start_ms: start,
             end_ms: end,
-            first_day,
+            first_day: self.first_day(log)?,
             devices,
             secs,
             blocks,
@@ -839,6 +803,62 @@ impl Engine {
             short_secs: short.iter().map(|d| secs_between(0, d.ms)).sum(),
             names,
         })
+    }
+
+    /// This device's log, another's, or `None` for all of them.
+    pub(super) fn log_of(&self, whose: Whose) -> Result<Option<LogNo>> {
+        Ok(match whose {
+            Whose::All => None,
+            Whose::This => Some(THIS),
+            Whose::Other(id) => {
+                let logs = self.store.logs()?;
+                let known = logs.iter().find(|(_, l)| l.log == id);
+                let unknown = || EngineError::NotFound("no such device in the timeline".into());
+                Some(known.ok_or_else(unknown)?.0)
+            }
+        })
+    }
+
+    /// Every device there is history of, this one first, with its time.
+    pub(super) fn devices(&self, secs: impl Fn(LogNo) -> u64) -> Result<Vec<TimelineDevice>> {
+        let this = TimelineDevice {
+            id: "this".into(),
+            name: match self.device_name()? {
+                Some(name) => name,
+                None => "This device".into(),
+            },
+            platform: std::env::consts::OS.into(),
+            secs: secs(THIS),
+        };
+        let logs = self.store.logs()?;
+        let others = logs.into_iter().map(|(no, l)| TimelineDevice {
+            id: l.log.to_string(),
+            name: l.name,
+            platform: l.platform,
+            secs: secs(no),
+        });
+        Ok(std::iter::once(this).chain(others).collect())
+    }
+
+    /// The first day there is something of.
+    pub(super) fn first_day(&self, log: Option<LogNo>) -> Result<Option<i32>> {
+        Ok(self.store.first_stretch(log)?.map(|ms| self.day_at(ms)))
+    }
+
+    /// What the devices call these apps.
+    pub(super) fn names_of<'a>(
+        &self,
+        targets: impl Iterator<Item = &'a Target>,
+    ) -> Result<BTreeMap<String, String>> {
+        let shown: HashSet<&str> = targets
+            .filter_map(|t| match t {
+                Target::App { platform_id } => Some(platform_id.as_str()),
+                Target::Domain { .. } => None,
+            })
+            .collect();
+        let mut names = self.store.app_names()?;
+        names.retain(|id, _| shown.contains(id.as_str()));
+        Ok(names)
     }
 
     fn is_browser(&self, t: &Target) -> bool {

@@ -27,6 +27,43 @@ private let lengths = [("off", "Nothing"), ("30d", "30 days"), ("90d", "90 days"
 
 private func lengthText(_ keep: String) -> String { lengths.first { $0.0 == keep }?.1 ?? keep }
 
+private func deviceName(_ d: JSON) -> String {
+    d["id"].string == "this" ? "This Mac" : d["name"].string ?? "?"
+}
+
+/// Whose timeline and Screen Time, once there are several devices.
+struct DevicePicker: View {
+    @EnvironmentObject var m: ControlCenter
+    let devices: [JSON]
+
+    var body: some View {
+        if devices.count > 1 {
+            Picker("Device", selection: $m.timelineDevice) {
+                Text("All devices").tag("all")
+                ForEach(devices, id: \.self) { Text(deviceName($0)).tag($0["id"].string ?? "") }
+            }
+            .labelsHidden().fixedSize()
+        }
+    }
+}
+
+/// Time of each device, when several have some.
+struct PerDevice: View {
+    let devices: [JSON]
+    /// Each moment once.
+    let together: Int
+
+    var body: some View {
+        let used = devices.filter { ($0["secs"].int ?? 0) > 0 }
+        if used.count > 1 {
+            let twice = used.reduce(0) { $0 + ($1["secs"].int ?? 0) } - together
+            Text((used.map { "\(deviceName($0)) \(humanDuration($0["secs"].int ?? 0))" }
+                  + (twice >= 60 ? ["\(humanDuration(twice)) at the same time"] : [])).joined(separator: " · "))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct TimelineView: View {
     @EnvironmentObject var m: ControlCenter
     @State private var opened: Set<String> = []
@@ -51,7 +88,7 @@ struct TimelineView: View {
                             action: "Allow…") { WindowTitle.askPermission() }
                 }
                 if m.timelineSettings["keep"].string == "off" {
-                    callout("pause.circle", .orange, "The timeline is off: nothing new is recorded.",
+                    callout("pause.circle", .orange, "The timeline is off: nothing new is recorded, for Screen Time neither.",
                             action: "Settings") { m.pane = .settings }
                 }
                 if blocks.isEmpty {
@@ -59,7 +96,7 @@ struct TimelineView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     lanes(t, blocks, colors)
-                    if m.timelineDevice == "all" { perDevice(t) }
+                    if m.timelineDevice == "all" { PerDevice(devices: t["devices"].array, together: t["secs"].int ?? 0) }
                 }
                 shortVisits(t)
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -80,23 +117,8 @@ struct TimelineView: View {
 
     // MARK: devices
 
-    private func deviceName(_ d: JSON) -> String {
-        d["id"].string == "this" ? "This Mac" : d["name"].string ?? "?"
-    }
-
     private func device(_ t: JSON, _ b: JSON) -> JSON {
         t["devices"].array.first { $0["id"] == b["device"] } ?? .null
-    }
-
-    /// Time of each device that day, when there are several.
-    @ViewBuilder private func perDevice(_ t: JSON) -> some View {
-        let devices = t["devices"].array.filter { ($0["secs"].int ?? 0) > 0 }
-        if devices.count > 1 {
-            let twice = devices.reduce(0) { $0 + ($1["secs"].int ?? 0) } - (t["secs"].int ?? 0)
-            Text((devices.map { "\(deviceName($0)) \(humanDuration($0["secs"].int ?? 0))" }
-                  + (twice >= 60 ? ["\(humanDuration(twice)) at the same time"] : [])).joined(separator: " · "))
-                .font(.callout).foregroundStyle(.secondary)
-        }
     }
 
     // MARK: header
@@ -111,13 +133,7 @@ struct TimelineView: View {
                 Text("\(humanDuration(t["secs"].int ?? 0)) with something in front").foregroundStyle(.secondary)
             }
             Spacer()
-            if t["devices"].array.count > 1 {
-                Picker("Device", selection: $m.timelineDevice) {
-                    Text("All devices").tag("all")
-                    ForEach(t["devices"].array, id: \.self) { Text(deviceName($0)).tag($0["id"].string ?? "") }
-                }
-                .labelsHidden().fixedSize()
-            }
+            DevicePicker(devices: t["devices"].array)
             // Not before there is a day: it would stay on the first one it may show.
             if !t.isNull {
                 DatePicker("", selection: Binding(get: { dateOf(day: day) }, set: { show(dayOf(date: $0), today) }),
@@ -294,7 +310,7 @@ private struct DeleteDialog: ViewModifier {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text((m.historyElsewhere ? "It is deleted on the server and on your other devices too, on each when it next syncs. " : "")
-                 + "This can't be undone. Screen time per hour and budgets stay as they are.")
+                 + "This can't be undone. Screen Time goes down with it. Budgets stay as they are.")
         }
     }
 }
@@ -338,7 +354,7 @@ struct TimelineSection: View {
         } header: {
             Text("Timeline")
         } footer: {
-            Text("What was in front, from when to when. \(m.historyElsewhere ? "Also what your other devices did, while they share it." : "It stays on this Mac.") Private windows give the site, but no title or address.")
+            Text("What was in front, from when to when. \(m.historyElsewhere ? "Also what your other devices did, while they share it." : "It stays on this Mac.") Private windows give the site, but no title or address. Screen Time is worked out from it: with nothing kept, there is none.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -101,7 +101,7 @@ fun TimelineScreen(m: ControlCenter) {
                 Header(m, t) { deleting = it }
                 if (m.sharing["asks"].bool == true) SharingQuestion(m)
                 DeviceChips(m, t)
-                if (m.timelineSettings["keep"].str == "off") Secondary("The timeline is off: nothing new is recorded.")
+                if (m.timelineSettings["keep"].str == "off") Secondary("The timeline is off: nothing new is recorded, for screen time neither.")
                 if (blocks.isEmpty()) {
                     Secondary(if ((t["short_blocks"].int ?: 0) > 0) "Only short visits that day." else "Nothing recorded that day.")
                 } else {
@@ -128,9 +128,18 @@ private fun deviceName(d: JsonElement?): String = if (d["id"].str == "this") "Th
 
 private fun deviceOf(t: JsonElement, b: JsonElement) = t["devices"].arr.firstOrNull { it["id"] == b["device"] }
 
+/** Time of each device, when several have some; [together] has each moment once. */
+fun perDevice(devices: List<JsonElement>, together: Long): String? {
+    val used = devices.filter { (it["secs"].long ?: 0) > 0 }
+    if (used.size < 2) return null
+    val twice = used.sumOf { it["secs"].long ?: 0 } - together
+    val each = used.map { "${deviceName(it)} ${humanDuration(it["secs"].long ?: 0)}" }
+    return (each + if (twice >= 60) listOf("${humanDuration(twice)} at the same time") else emptyList()).joinToString(" · ")
+}
+
 /** All devices or one of them, once there are several. */
 @Composable
-private fun DeviceChips(m: ControlCenter, t: JsonElement) {
+fun DeviceChips(m: ControlCenter, t: JsonElement) {
     val devices = t["devices"].arr
     if (devices.size < 2) return
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -269,7 +278,7 @@ private fun DeleteDialog(m: ControlCenter, offer: DeleteOffer, close: () -> Unit
         title = { Text(offer.title) },
         text = {
             val far = if (m.historyElsewhere) "It is deleted on the server and on your other devices too, on each when it next syncs. " else ""
-            Text(far + "This can't be undone. Screen time per hour and budgets stay as they are.")
+            Text(far + "This can't be undone. Screen time goes down with it. Budgets stay as they are.")
         },
         confirmButton = {
             TextButton({
@@ -293,7 +302,7 @@ fun TimelineSection(m: ControlCenter) {
     val keep = s["keep"].str ?: "1y"
     var deleting by remember { mutableStateOf<DeleteOffer?>(null) }
     val reach = if (m.historyElsewhere) "Also what your other devices did, while they share it." else "It stays on this phone."
-    SectionCard("Timeline", footer = "Which app was in front, from when to when. $reach") {
+    SectionCard("Timeline", footer = "Which app was in front, from when to when. $reach Screen time is worked out from it: with nothing kept, there is none.") {
         Choice("Keep on this phone", keep, lengths + if (lengths.any { it.first == keep }) emptyList() else listOf(keep to keep)) {
             m.configureTimeline(jobj("keep" to it))
         }

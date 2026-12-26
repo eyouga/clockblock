@@ -95,7 +95,8 @@ fun TodayScreen(m: ControlCenter) {
                     humanDuration(m.todayScreen["total_secs"].long ?: 0),
                     style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                 )
-                Secondary("screen time")
+                val several = m.todayScreen["devices"].arr.count { (it["secs"].long ?: 0) > 0 } > 1
+                Secondary(if (several) "screen time, all devices" else "screen time")
             }
         }
         if (!m.tracking) {

@@ -98,7 +98,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     var timelineShort by mutableStateOf(false)
         private set
 
-    /** Whose: `all`, `this` or another device's id. */
+    /** Whose timeline and screen time: `all`, `this` or another device's id. */
     var timelineDevice by mutableStateOf("all")
         private set
 
@@ -198,7 +198,10 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 tracking = Enforcement.enabled(getApplication())
                 refreshStatus()
-                call("screentime.get", jobj("days" to 1))?.let { todayScreen = it }
+                call("screentime.get", jobj("days" to 1, "device" to "all"))?.let {
+                    learnNames(it)
+                    todayScreen = it
+                }
                 if (endDay == null) refreshScreen()
                 if (pages.lastOrNull() == Page.Timeline && timelineDay == null) refreshTimeline()
                 delay(5000)
@@ -230,10 +233,21 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun refreshScreen() {
-        val params = jobj("days" to span.days, "to" to endDay)
+        checkDevice()
+        val params = jobj("days" to span.days, "to" to endDay, "device" to timelineDevice)
         val j = call("screentime.get", params) ?: return
+        learnNames(j)
         screen = j
-        if (endDay == null && span == Span.Day) todayScreen = j
+    }
+
+    private fun learnNames(j: JsonElement) {
+        AppCatalog.told += (j["names"] as? JsonObject).orEmpty().mapValues { (id, name) -> name.str ?: id }
+    }
+
+    /** The device chosen can be gone: left the server, or deleted. */
+    private fun checkDevice() {
+        val others = sharing["devices"].arr.map { it["id"].str }
+        if (timelineDevice !in listOf("all", "this") && timelineDevice !in others) timelineDevice = "all"
     }
 
     fun setRange(span: Span = this.span, endDay: Int? = this.endDay) {
@@ -245,23 +259,23 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     // MARK: timeline (ADR 0043)
 
     private suspend fun refreshTimeline() {
-        // The device chosen can be gone: left the server, or deleted.
-        val others = sharing["devices"].arr.map { it["id"].str }
-        if (timelineDevice !in listOf("all", "this") && timelineDevice !in others) timelineDevice = "all"
+        checkDevice()
         val params = jobj("day" to timelineDay, "min_secs" to if (timelineShort) 0 else 60, "device" to timelineDevice)
         val t = call("timeline.get", params) ?: return
-        AppCatalog.told += (t["names"] as? JsonObject).orEmpty().mapValues { (id, name) -> name.str ?: id }
+        learnNames(t)
         timeline = t
     }
 
-    /** Opened: with what the other devices did up to now. */
+    /** The timeline or screen time, opened: with what the other devices did up to now. */
     fun openTimeline() {
         viewModelScope.launch {
             refreshTimeline()
+            refreshScreen()
             if (sharing["sharing"].bool != true) return@launch
             call("history.sync")
             call("history.status")?.let { sharing = it }
             refreshTimeline()
+            refreshScreen()
         }
     }
 
@@ -280,7 +294,10 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
 
     fun showDevice(id: String) {
         timelineDevice = id
-        viewModelScope.launch { refreshTimeline() }
+        viewModelScope.launch {
+            refreshTimeline()
+            refreshScreen()
+        }
     }
 
     fun showDay(day: Int?) {

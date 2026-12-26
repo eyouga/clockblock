@@ -47,8 +47,8 @@ a year by default. So:
   next exchange, and from backups only when those expire.
 
 The admin can limit how long, refuse titles, or turn it off
-([server.md §5](server.md#5-configuration)). Hourly screen time stays on the
-device.
+([server.md §5](server.md#5-configuration)). Screen time is worked out from
+the timeline on each device: no totals are sent.
 
 ## 3. Visibility (permissions)
 
