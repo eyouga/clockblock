@@ -62,8 +62,14 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
 4. **Combined budgets** ([ADR 0042](adr/0042-combined-budgets.md)). Built:
    counters with spans on every sync, time on two devices at once counted
    once, `offline_allowance: full`, "on other devices" in the apps.
-   Next: the debt ledger, after the option defaults (Q4); then leases with
-   the strict offline allowances, once there is a WebSocket.
+   Next: leases with the strict offline allowances, once there is a
+   WebSocket. The debt ledger can wait (owner, 2026-12-26), and may share its
+   design with earned time ([open-questions.md](open-questions.md#deferred-ideas)).
+
+   **History** (wanted by the owner, 2026-12-26; its place in the order and
+   its ADR to settle): devices send what they did, the server keeps it for as
+   long as the admin says, and each device can show every device's last two
+   weeks in detail (Q15).
 5. **Directory**: circles, memberships, grants, incoming caps, effective
    permissions, child profiles, approvals, push.
 6. **Packaging**: container image, built ahead of its turn to run the

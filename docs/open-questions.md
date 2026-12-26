@@ -18,6 +18,7 @@ Resolve each with an ADR when decided.
 | Q12 | ~~`count_once` exactness~~ | Proposed: spans per counter, at most 1000, union on the server; clients are at most two syncs behind ([ADR 0042](adr/0042-combined-budgets.md)). | — |
 | Q13 | Push relay ownership | Who runs the APNs relay; funding; self-host option. | iOS |
 | Q14 | Upstreaming | What to propose upstream to ActivityWatch (e.g. watcher improvements). | Ongoing |
+| Q15 | History on the server | Wanted (owner, 2026-12-26): a record as detailed as ActivityWatch's; the admin decides how much is kept, back to the account's first day if they like; each device shows what every device did, the last two weeks in detail. Proposed: two layers. *Hourly totals* per app and site, kept without limit by default: about 12 KB a day on the owner's Mac, so 4–5 MB a year per device. *Events* (each app or site with start and end), 14 days on devices; how long on the server is the admin's setting, its default still open. The admin sets the maximum and a user chooses within it ([security-privacy.md §2](security-privacy.md#2-collection-policy)); titles and URLs stay off unless turned on. The server would then know which apps and sites were used, which it doesn't today ([ADR 0042](adr/0042-combined-budgets.md)): needs an ADR. | Before the history slice |
 
 ## Before and during v0 (from the final design review)
 
@@ -48,6 +49,7 @@ Designed for, not scheduled. Each needs an ADR before work starts.
 | Outgoing caps for managed users | Guardian limits what a child can do to others. No strong use case yet (siblings, schools) |
 | OIDC group → circle/grant mapping | For organisations (schools) managing membership in their IdP |
 | `limit_count` rules | Number of opens per window |
+| Earned time | Time on some targets adds to a budget (owner, 2026-12-26): maths or Anki earn time on Instagram. By time first: the earning side is counted like a budget, over all devices. By results (cards done, a level finished) needs a connector per app. To settle: the ratio, a cap per window, whether earned time expires with the window. Proposed: earned time and debt are one ledger of plus and minus on a window's limit; adding or raising an earning rule is a `loosen`, earning by it is not; schedules and other budgets still hold |
 | Git mode for rules | Read-only rules from a git repo; deferred past v0 (export/import stays) |
 | CBOR encoding | Binary sync messages, negotiated feature |
 | Link focus with the system's Focus / Do Not Disturb | macOS Focus filters (system → clockblock; the reverse through a Shortcut); Android modes (`AutomaticZenRule`, both ways). Owner, 2026-12-15: later |

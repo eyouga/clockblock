@@ -40,7 +40,9 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 
 ## 3. Local retention
 
-- Default: 30 days of raw events.
+- Default: 14 days of raw events, of every device of the account (owner,
+  2026-12-26; not built, see [open-questions.md](open-questions.md) Q15).
+  Older ones are on the server only.
 - User/admin configurable.
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.

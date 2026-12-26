@@ -84,11 +84,12 @@ PostgreSQL from the dev shell; to run the server by hand:
 
 ## Next
 
-1. Combined budgets are built and tested, not yet on the owner's server
-   (0.0.3) or devices: publish an image, then install new builds. After
-   that: the debt ledger (needs Q4), or slice 5. Also open on the server:
-   link codes and re-validation (ADR 0041), and the Mac helper's view of
-   syncing.
+1. Combined budgets: image 0.0.4 is published and the owner's Mac has the
+   new build (2026-12-26). The server (deployed from another repository) and
+   the phone still have to be updated; then try them for real. After that:
+   history (docs/open-questions.md, Q15) or slice 5; debt can wait. Also open
+   on the server: link codes and re-validation (ADR 0041), and the Mac
+   helper's view of syncing.
 2. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
 3. The owner is dogfooding on the Mac and the phone. Fix what comes up.
