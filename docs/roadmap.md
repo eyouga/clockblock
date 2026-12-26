@@ -67,10 +67,10 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    design with earned time ([open-questions.md](open-questions.md#deferred-ideas)).
 
    **History** ([ADR 0043](adr/0043-history.md)). Built: each device records
-   what was in front, with titles and addresses, and shows the timeline of a
-   day. Next: the user's yes, then sending it; the server keeps it for as
-   long as the admin and the user say, every device shows all of them, and
-   the web page goes back to the first day.
+   what was in front, with titles and addresses; once the user said yes, the
+   server keeps it for as long as the admin and they say, and every device
+   shows the timeline of all of them. Next: hourly totals on the server, and
+   the web page going back to the first day.
 5. **Directory**: circles, memberships, grants, incoming caps, effective
    permissions, child profiles, approvals, push.
 6. **Packaging**: container image, built ahead of its turn to run the

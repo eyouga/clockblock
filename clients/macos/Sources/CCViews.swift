@@ -147,6 +147,11 @@ struct TodayView: View {
                 if m.devOn {
                     callout("hammer", .orange, "Dev mode is on: every change applies at once. Turn it off in Settings → Developer.")
                 }
+                if m.sharing["asks"].bool == true {
+                    callout("rectangle.connected.to.line.below", .blue,
+                            "Your devices can show each other's timeline.",
+                            action: "Choose…") { m.pane = .timeline }
+                }
                 bypassCard
 
                 card("Budgets", icon: "hourglass") {

@@ -245,7 +245,7 @@ fun AppLabel(id: String, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         AppIcon(id, 24)
         Spacer(Modifier.width(10.dp))
-        Text(remember(id) { AppCatalog.name(id) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(remember(id, AppCatalog.told) { AppCatalog.name(id) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

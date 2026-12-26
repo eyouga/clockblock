@@ -72,6 +72,7 @@ private fun Join(m: ControlCenter) {
         "Join a server",
         footer = "Your rules then sync with your other devices. The first device's rules become the server's; " +
             "a later one merges: everything either had, the stricter version of each. " +
+            "If your devices share their timeline, this phone's is sent too, what is recorded already included. " +
             "Get a code from the server's operator (clockblock-server device code <you>).",
     ) {
         OutlinedTextField(
@@ -123,7 +124,20 @@ private fun Enrolled(m: ControlCenter) {
         AlertDialog(
             onDismissRequest = { leaving = false },
             title = { Text("Leave the server?") },
-            text = { Text("Syncing stops. Your rules stay on this phone as they are; joining again needs a new code.") },
+            text = {
+                val lost = if (m.sharing["deletions_waiting"].bool == true) {
+                    "Something you deleted from the timeline has not reached the server yet: if you leave now, it stays " +
+                        "there and on your other devices. "
+                } else {
+                    ""
+                }
+                val shared = if (m.historyElsewhere) {
+                    "Your other devices' timeline goes from this phone; the server keeps what this phone sent. "
+                } else {
+                    ""
+                }
+                Text(lost + "Syncing stops. Your rules stay on this phone as they are. ${shared}Joining again needs a new code.")
+            },
             confirmButton = {
                 TextButton({
                     leaving = false

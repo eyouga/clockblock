@@ -14,16 +14,18 @@ final class AppCatalog {
     private var names: [String: String] = [:]
     private var icons: [String: NSImage] = [:]
     private var cachedInstalled: [AppEntry]?
+    /// What your other devices call the apps they have (`timeline.get`).
+    var told: [String: String] = [:]
 
     func name(_ id: String) -> String {
-        if let n = names[id] { return n }
+        if let n = names[id] { return n == id ? told[id] ?? id : n }
         var n = id
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
             n = FileManager.default.displayName(atPath: url.path)
             if n.hasSuffix(".app") { n = String(n.dropLast(4)) }
         }
         names[id] = n
-        return n
+        return n == id ? told[id] ?? id : n
     }
 
     func icon(_ id: String) -> NSImage? {

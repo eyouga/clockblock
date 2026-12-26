@@ -143,7 +143,9 @@ class ActivityService : AccessibilityService() {
 
     private fun report() {
         lastReport = SystemClock.elapsedRealtime()
-        val targets = foreground?.let { listOf(jobj("kind" to "app", "platform_id" to it)) } ?: emptyList()
+        val targets = foreground?.let {
+            listOf(jobj("kind" to "app", "platform_id" to it, "name" to AppCatalog.name(it)))
+        } ?: emptyList()
         val params = jobj(
             "source" to "android",
             "kind" to "app",

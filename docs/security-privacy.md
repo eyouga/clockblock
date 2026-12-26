@@ -25,16 +25,30 @@ Two layers:
 | `collect.titles` | on, on the device ([ADR 0043](adr/0043-history.md)); one switch with `collect.urls` |
 | `collect.urls` | on, on the device: without user name, query and fragment, except on sites the user lists |
 | `collect.titles_for_categories` | per-category opt-in (e.g. titles only for "Video") |
-| `upload.raw_events` | nothing until the user says yes (ADR 0043; not built) |
+| what leaves the device | nothing of the timeline until the user says yes, once per account ([ADR 0043](adr/0043-history.md)); then as long as they choose, with or without titles |
 
 Filtering happens at the `ActivitySource` (never collected if disallowed).
 
 **What a device sends the server today**: its rules and categories
 ([ADR 0039](adr/0039-personal-sync.md)), and for each combined budget the time
 it counted with the start and end of each stretch
-([ADR 0042](adr/0042-combined-budgets.md)), kept for 16 days. Not which app or
-site it was, no titles, no URLs, no timeline, no screen time history. A budget with
-`combined: false` sends no time.
+([ADR 0042](adr/0042-combined-budgets.md)), kept for 16 days; a budget with
+`combined: false` sends no time. Neither names an app or site that was used.
+
+**Once the user shares their timeline** (ADR 0043) also: each app and site
+that was in front, from when to when, and, unless they leave them out, window
+titles and page addresses. The server keeps it for ever unless the user or
+the admin chooses less, and passes it to the user's other devices, which keep
+a year by default. So:
+- whoever can read the server's database or its backups can read the user's
+  days;
+- whoever opens one of the user's devices sees what they did on the others;
+- what is deleted goes from the server at once, from other devices at their
+  next exchange, and from backups only when those expire.
+
+The admin can limit how long, refuse titles, or turn it off
+([server.md §5](server.md#5-configuration)). Hourly screen time stays on the
+device.
 
 ## 3. Visibility (permissions)
 

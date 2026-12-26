@@ -17,13 +17,18 @@ object AppCatalog {
     private val names = ConcurrentHashMap<String, String>()
     private val icons = ConcurrentHashMap<String, Any>() // ImageBitmap, or NONE
     private val NONE = Any()
+
+    /** What your other devices call the apps they have (`timeline.get`). */
+    @Volatile var told: Map<String, String> = emptyMap()
     @Volatile private var launchable: List<App>? = null
 
     fun init(context: Context) {
         pm = context.applicationContext.packageManager
     }
 
-    fun name(id: String): String = names.getOrPut(id) {
+    fun name(id: String): String = nameHere(id).let { if (it == id) told[id] ?: id else it }
+
+    private fun nameHere(id: String): String = names.getOrPut(id) {
         try {
             pm.getApplicationLabel(pm.getApplicationInfo(id, 0)).toString()
         } catch (_: PackageManager.NameNotFoundException) {

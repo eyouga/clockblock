@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.clockblock.android.AppCatalog
 import org.clockblock.android.ClockblockApp
@@ -96,6 +97,19 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     /** Also visits under a minute. */
     var timelineShort by mutableStateOf(false)
         private set
+
+    /** Whose: `all`, `this` or another device's id. */
+    var timelineDevice by mutableStateOf("all")
+        private set
+
+    /** `history.status`: whether the devices share their timelines. */
+    var sharing by mutableStateOf<JsonElement>(JsonNull)
+        private set
+    var sharingBusy by mutableStateOf(false)
+        private set
+
+    /** Deleting reaches further than this phone. */
+    val historyElsewhere: Boolean get() = sharing["sharing"].bool == true || sharing["devices"].arr.isNotEmpty()
     var review by mutableStateOf<ReviewReport?>(null)
     var error by mutableStateOf<String?>(null)
     var saving by mutableStateOf(false)
@@ -200,6 +214,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshStatus() {
         call("status")?.let { status = it }
         call("sync.status")?.let { sync = it }
+        call("history.status")?.let { sharing = it }
     }
 
     private suspend fun refreshBundle(force: Boolean = false) {
@@ -230,8 +245,42 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     // MARK: timeline (ADR 0043)
 
     private suspend fun refreshTimeline() {
-        val params = jobj("day" to timelineDay, "min_secs" to if (timelineShort) 0 else 60)
-        timeline = call("timeline.get", params) ?: return
+        // The device chosen can be gone: left the server, or deleted.
+        val others = sharing["devices"].arr.map { it["id"].str }
+        if (timelineDevice !in listOf("all", "this") && timelineDevice !in others) timelineDevice = "all"
+        val params = jobj("day" to timelineDay, "min_secs" to if (timelineShort) 0 else 60, "device" to timelineDevice)
+        val t = call("timeline.get", params) ?: return
+        AppCatalog.told += (t["names"] as? JsonObject).orEmpty().mapValues { (id, name) -> name.str ?: id }
+        timeline = t
+    }
+
+    /** Opened: with what the other devices did up to now. */
+    fun openTimeline() {
+        viewModelScope.launch {
+            refreshTimeline()
+            if (sharing["sharing"].bool != true) return@launch
+            call("history.sync")
+            call("history.status")?.let { sharing = it }
+            refreshTimeline()
+        }
+    }
+
+    /** For the whole account: what the server keeps (ADR 0043). */
+    fun configureSharing(params: JsonElement) {
+        viewModelScope.launch {
+            sharingBusy = true
+            val s = call("history.configure", params)
+            sharingBusy = false
+            if (s != null) {
+                sharing = s
+                openTimeline()
+            }
+        }
+    }
+
+    fun showDevice(id: String) {
+        timelineDevice = id
+        viewModelScope.launch { refreshTimeline() }
     }
 
     fun showDay(day: Int?) {

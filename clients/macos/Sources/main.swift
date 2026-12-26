@@ -251,7 +251,7 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var targets: [[String: Any]] = []
         lastTitle = nil
         if let app = front, let id = app.bundleIdentifier {
-            var shown: [String: Any] = ["kind": "app", "platform_id": id]
+            var shown: [String: Any] = ["kind": "app", "platform_id": id, "name": AppCatalog.shared.name(id)]
             if wantsTitles, !afk {
                 lastTitle = WindowTitle.of(app)
                 shown["title"] = lastTitle

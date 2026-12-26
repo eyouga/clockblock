@@ -82,6 +82,11 @@ final class ControlCenter: ObservableObject {
     @Published var timelineDay: Int? { didSet { refreshTimeline() } }
     /// Also visits under a minute.
     @Published var timelineShort = false { didSet { refreshTimeline() } }
+    /// Whose: `all`, `this` or another device's id.
+    @Published var timelineDevice = "all" { didSet { refreshTimeline() } }
+    /// `history.status`: whether the devices share their timelines.
+    @Published var sharing: JSON = .null
+    @Published var sharingBusy = false
     @Published var selectedRule: String?
     @Published var selectedCategory: String?
     @Published var review: ReviewReport?
@@ -111,6 +116,7 @@ final class ControlCenter: ObservableObject {
         refreshHistory()
         refreshScreen()
         refreshTimelineSettings()
+        refreshSharing()
         client.call("dev.get") { [weak self] r in
             if case .success(let v) = r { self?.devAvailable = JSON(v)["available"].bool == true }
         }
@@ -129,6 +135,7 @@ final class ControlCenter: ObservableObject {
             if case .success(let v) = r { self?.todayScreen = JSON(v) }
         }
         if endDay == nil { refreshScreen() }
+        refreshSharing()
         if pane == .timeline && timelineDay == nil { refreshTimeline() }
     }
 
@@ -167,12 +174,54 @@ final class ControlCenter: ObservableObject {
     }
 
     func refreshTimeline() {
-        var params: [String: Any] = ["min_secs": timelineShort ? 0 : 60]
+        var params: [String: Any] = ["min_secs": timelineShort ? 0 : 60, "device": timelineDevice]
         if let day = timelineDay { params["day"] = day }
         client.call("timeline.get", params) { [weak self] r in
-            if case .success(let v) = r { self?.timeline = JSON(v) }
+            guard let self = self else { return }
+            switch r {
+            case .success(let v):
+                let t = JSON(v)
+                for id in t["names"].keys { AppCatalog.shared.told[id] = t["names"][id].string }
+                self.timeline = t
+            case .failure:
+                // The device chosen is gone: left the server, or deleted.
+                if self.timelineDevice != "all" { self.timelineDevice = "all" }
+            }
         }
     }
+
+    /// Opened: with what the other devices did up to now.
+    func openTimeline() {
+        refreshTimeline()
+        guard sharing["sharing"].bool == true else { return }
+        client.call("history.sync") { [weak self] _ in
+            self?.refreshTimeline()
+            self?.refreshSharing()
+        }
+    }
+
+    func refreshSharing() {
+        client.call("history.status") { [weak self] r in
+            if case .success(let v) = r { self?.sharing = JSON(v) }
+        }
+    }
+
+    /// For the whole account: what the server keeps (ADR 0043).
+    func configureSharing(_ params: [String: Any]) {
+        sharingBusy = true
+        client.call("history.configure", params) { [weak self] r in
+            self?.sharingBusy = false
+            switch r {
+            case .success(let v):
+                self?.sharing = JSON(v)
+                self?.openTimeline()
+            case .failure(let e): self?.errorMessage = e.description
+            }
+        }
+    }
+
+    /// Deleting reaches further than this Mac.
+    var historyElsewhere: Bool { sharing["sharing"].bool == true || !sharing["devices"].array.isEmpty }
 
     func refreshTimelineSettings() {
         client.call("timeline.settings") { [weak self] r in

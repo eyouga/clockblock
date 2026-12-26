@@ -130,6 +130,9 @@ fun TodayScreen(m: ControlCenter) {
                 "Dev mode is on: every change applies at once. Turn it off in More → Settings → Developer.",
             )
         }
+        if (m.sharing["asks"].bool == true) {
+            Callout(Icons.Outlined.Devices, Blue, "Your devices can show each other's timeline.", "Choose") { m.open(Page.Timeline) }
+        }
         val test = m.status["test"]
         if (!test.isNull) {
             val names = test["targets"].arr.joinToString(", ") { t ->

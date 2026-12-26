@@ -1,10 +1,13 @@
-// The timeline of a day on this phone (ADR 0043), and what is kept of it.
-// Apps only: the service can't see what is on the screen (ADR 0031).
+// The timeline of a day (ADR 0043), of this phone and of the devices that
+// share theirs, and what is kept of it. This phone's has apps only: the
+// service can't see what is on the screen (ADR 0031).
 
 package org.clockblock.android.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,15 +20,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonElement
 import org.clockblock.android.arr
 import org.clockblock.android.bool
+import org.clockblock.android.dateText
 import org.clockblock.android.get
 import org.clockblock.android.humanDuration
 import org.clockblock.android.int
@@ -86,16 +94,18 @@ fun TimelineScreen(m: ControlCenter) {
         blocks.map { it["target"] }.distinct().filter { it in top }.zip(palette).toMap()
     }
     var deleting by remember { mutableStateOf<DeleteOffer?>(null) }
-    LaunchedEffect(Unit) { m.showDay(m.timelineDay) }
+    LaunchedEffect(Unit) { m.openTimeline() }
     LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Header(m, t) { deleting = it }
+                if (m.sharing["asks"].bool == true) SharingQuestion(m)
+                DeviceChips(m, t)
                 if (m.timelineSettings["keep"].str == "off") Secondary("The timeline is off: nothing new is recorded.")
                 if (blocks.isEmpty()) {
                     Secondary(if ((t["short_blocks"].int ?: 0) > 0) "Only short visits that day." else "Nothing recorded that day.")
                 } else {
-                    DayBar(blocks, colors)
+                    DayBars(t, blocks, colors)
                 }
                 val short = t["short_blocks"].int ?: 0
                 if (short > 0 || m.timelineShort) {
@@ -107,11 +117,29 @@ fun TimelineScreen(m: ControlCenter) {
             }
         }
         items(blocks.asReversed()) { b ->
-            BlockRow(m, b, colors[b["target"]] ?: Color.Gray) { deleting = it }
+            BlockRow(m, t, b, colors[b["target"]] ?: Color.Gray) { deleting = it }
             HorizontalDivider(Modifier.padding(top = 12.dp))
         }
     }
     deleting?.let { DeleteDialog(m, it) { deleting = null } }
+}
+
+private fun deviceName(d: JsonElement?): String = if (d["id"].str == "this") "This phone" else d["name"].str ?: "?"
+
+private fun deviceOf(t: JsonElement, b: JsonElement) = t["devices"].arr.firstOrNull { it["id"] == b["device"] }
+
+/** All devices or one of them, once there are several. */
+@Composable
+private fun DeviceChips(m: ControlCenter, t: JsonElement) {
+    val devices = t["devices"].arr
+    if (devices.size < 2) return
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(m.timelineDevice == "all", { m.showDevice("all") }, { Text("All devices") })
+        devices.forEach { d ->
+            val id = d["id"].str ?: ""
+            FilterChip(m.timelineDevice == id, { m.showDevice(id) }, { Text(deviceName(d)) })
+        }
+    }
 }
 
 @Composable
@@ -138,7 +166,8 @@ private fun Header(m: ControlCenter, t: JsonElement, delete: (DeleteOffer) -> Un
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Delete this day…") }, {
                     menu = false
-                    delete(DeleteOffer("Delete the timeline of this day?", jobj("day" to day)))
+                    val whose = t["devices"].arr.firstOrNull { it["id"].str == m.timelineDevice }?.let { " on ${deviceName(it)}" } ?: ""
+                    delete(DeleteOffer("Delete the timeline of this day$whose?", jobj("day" to day, "device" to m.timelineDevice)))
                 })
                 DropdownMenuItem({ Text("What is kept…") }, {
                     menu = false
@@ -153,21 +182,27 @@ private fun Header(m: ControlCenter, t: JsonElement, delete: (DeleteOffer) -> Un
 private fun clock(ms: JsonElement?): String =
     android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(Date(ms?.long ?: 0))
 
-/** The day at a glance, from its first full hour to its last. */
+/** The day at a glance, from its first full hour to its last: a bar for each device. */
 @Composable
-private fun DayBar(blocks: List<JsonElement>, colors: Map<JsonElement, Color>) {
+private fun DayBars(t: JsonElement, blocks: List<JsonElement>, colors: Map<JsonElement, Color>) {
     val hour = 3_600_000L
     val from = (blocks.minOf { it["start_ms"].long ?: 0 } / hour) * hour
     val to = ((blocks.maxOf { it["end_ms"].long ?: 0 } + hour - 1) / hour) * hour
     val empty = MaterialTheme.colorScheme.surfaceVariant
+    val several = t["devices"].arr.size > 1
     Column {
-        Canvas(Modifier.fillMaxWidth().height(28.dp).clip(MaterialTheme.shapes.small)) {
-            drawRect(empty)
-            val scale = size.width / maxOf(hour, to - from)
-            blocks.forEach { b ->
-                val x = ((b["start_ms"].long ?: 0) - from) * scale
-                val w = ((b["end_ms"].long ?: 0) - (b["start_ms"].long ?: 0)) * scale
-                drawRect(colors[b["target"]] ?: Color.Gray, Offset(x, 0f), Size(maxOf(1f, w), size.height))
+        t["devices"].arr.forEach { d ->
+            val own = blocks.filter { it["device"] == d["id"] }
+            if (own.isEmpty()) return@forEach
+            if (several) Secondary("${deviceName(d)} · ${humanDuration(d["secs"].long ?: 0)}", Modifier.padding(top = 6.dp, bottom = 2.dp))
+            Canvas(Modifier.fillMaxWidth().height(28.dp).clip(MaterialTheme.shapes.small)) {
+                drawRect(empty)
+                val scale = size.width / maxOf(hour, to - from)
+                own.forEach { b ->
+                    val x = ((b["start_ms"].long ?: 0) - from) * scale
+                    val w = ((b["end_ms"].long ?: 0) - (b["start_ms"].long ?: 0)) * scale
+                    drawRect(colors[b["target"]] ?: Color.Gray, Offset(x, 0f), Size(maxOf(1f, w), size.height))
+                }
             }
         }
         Row {
@@ -179,21 +214,34 @@ private fun DayBar(blocks: List<JsonElement>, colors: Map<JsonElement, Color>) {
 }
 
 @Composable
-private fun BlockRow(m: ControlCenter, b: JsonElement, color: Color, delete: (DeleteOffer) -> Unit) {
+private fun BlockRow(m: ControlCenter, t: JsonElement, b: JsonElement, color: Color, delete: (DeleteOffer) -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    var open by remember(b["device"], b["source"], b["start_ms"]) { mutableStateOf(false) }
+    val lines = b["lines"].arr
     val target = targetRef(b["target"])
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(10.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             TargetView(m, target)
-            b["lines"].arr.firstOrNull()?.let { l ->
+            (if (open) lines else lines.take(1)).forEach { l ->
+                val title = l["title"].str ?: l["url"].str ?: ""
                 Text(
-                    l["title"].str ?: l["url"].str ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    if (open) "$title · ${humanDuration(l["secs"].long ?: 0)}" else title,
+                    maxLines = if (open) 3 else 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Secondary("${clock(b["start_ms"])} – ${clock(b["end_ms"])}")
+            val more = lines.size - 1 + (b["more"].int ?: 0)
+            if (lines.size > 1) {
+                Text(
+                    if (open) "Less" else "$more more",
+                    Modifier.clickable { open = !open }.padding(vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            val whose = if (m.timelineDevice == "all" && t["devices"].arr.size > 1) " · ${deviceName(deviceOf(t, b))}" else ""
+            Secondary("${clock(b["start_ms"])} – ${clock(b["end_ms"])}$whose")
         }
         Secondary(humanDuration(b["secs"].long ?: 0))
         Box {
@@ -201,7 +249,7 @@ private fun BlockRow(m: ControlCenter, b: JsonElement, color: Color, delete: (De
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Delete this…") }, {
                     menu = false
-                    val what = jobj("from_ms" to b["start_ms"], "to_ms" to b["end_ms"], "target" to b["target"])
+                    val what = jobj("from_ms" to b["start_ms"], "to_ms" to b["end_ms"], "target" to b["target"], "device" to b["device"])
                     delete(DeleteOffer("Delete this from the timeline?", what))
                 })
                 DropdownMenuItem({ Text("Delete it from every day…") }, {
@@ -219,7 +267,10 @@ private fun DeleteDialog(m: ControlCenter, offer: DeleteOffer, close: () -> Unit
     AlertDialog(
         onDismissRequest = close,
         title = { Text(offer.title) },
-        text = { Text("This can't be undone. Screen time per hour and budgets stay as they are.") },
+        text = {
+            val far = if (m.historyElsewhere) "It is deleted on the server and on your other devices too, on each when it next syncs. " else ""
+            Text(far + "This can't be undone. Screen time per hour and budgets stay as they are.")
+        },
         confirmButton = {
             TextButton({
                 m.deleteTimeline(offer.params)
@@ -241,7 +292,8 @@ fun TimelineSection(m: ControlCenter) {
     val s = m.timelineSettings
     val keep = s["keep"].str ?: "1y"
     var deleting by remember { mutableStateOf<DeleteOffer?>(null) }
-    SectionCard("Timeline", footer = "Which app was in front, from when to when. It stays on this phone.") {
+    val reach = if (m.historyElsewhere) "Also what your other devices did, while they share it." else "It stays on this phone."
+    SectionCard("Timeline", footer = "Which app was in front, from when to when. $reach") {
         Choice("Keep on this phone", keep, lengths + if (lengths.any { it.first == keep }) emptyList() else listOf(keep to keep)) {
             m.configureTimeline(jobj("keep" to it))
         }
@@ -262,5 +314,85 @@ fun TimelineSection(m: ControlCenter) {
             enabled = (s["stretches"].int ?: 0) > 0,
         ) { Text("Delete the timeline…") }
     }
+    SharingSection(m)
     deleting?.let { DeleteDialog(m, it) { deleting = null } }
+}
+
+// MARK: shared between devices
+
+private fun lengthText(keep: String) = lengths.firstOrNull { it.first == keep }?.second ?: keep
+
+/** Asked once for the whole account, before anything is sent. */
+@Composable
+private fun SharingQuestion(m: ControlCenter) {
+    var titles by remember { mutableStateOf(true) }
+    val s = m.sharing
+    val longest = s["max_detail"].str ?: "forever"
+    val kept = if (longest == "forever") "for ever" else "for up to: ${lengthText(longest).lowercase()}"
+    SectionCard("Show all your devices in one timeline?", Icons.Outlined.Devices) {
+        Text(
+            "Each of your devices would send its timeline to your server, what is recorded already too, and show what " +
+                "the others did, also offline. That is which app or website was in front, and from when to when.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Secondary(
+            "The server keeps it $kept, each device as long as its own settings say. Whoever runs the server can read it. " +
+                "So can anyone who opens one of your devices: this phone would show what you did on your computer. " +
+                "You can delete it or stop at any time.",
+        )
+        if (s["titles_allowed"].bool == true) {
+            SwitchRow("With window titles and page addresses", titles) { titles = it }
+        } else {
+            Secondary("Titles and page addresses stay on each device: the server doesn't take them.")
+        }
+        Button({ m.configureSharing(jobj("titles" to titles)) }, Modifier.fillMaxWidth(), enabled = !m.sharingBusy) {
+            Text(if (m.sharingBusy) "Sending…" else "Share between my devices")
+        }
+        OutlinedButton({ m.configureSharing(jobj("detail" to "off")) }, Modifier.fillMaxWidth(), enabled = !m.sharingBusy) {
+            Text("Keep it on each device")
+        }
+    }
+}
+
+/** What the server keeps of all devices; nothing without a server. */
+@Composable
+private fun SharingSection(m: ControlCenter) {
+    val s = m.sharing
+    val outdated = s["outdated"].bool == true
+    if (s["supported"].bool != true && !outdated) return
+    if (s["asks"].bool == true) return SharingQuestion(m)
+    val keep = s["detail"].str ?: "off"
+    SectionCard(
+        "Timeline of all your devices",
+        footer = "For your whole account. Whoever runs the server can read what it keeps.",
+    ) {
+        when {
+            outdated -> Text("Your server is too old for this: each device keeps its own timeline until it is updated.")
+            s["max_detail"].str == "off" -> Text("Whoever runs your server turned this off: each device keeps its own timeline.")
+            else -> {
+                val choices = lengths.map { (v, t) -> v to if (v == "off") "Nothing: don't share" else t }
+                Choice("Keep on the server", keep, choices + if (choices.any { it.first == keep }) emptyList() else listOf(keep to keep)) {
+                    if (!m.sharingBusy) m.configureSharing(jobj("detail" to it))
+                }
+                s["max_detail"].str?.takeIf { it != "forever" }?.let {
+                    Secondary("Your server keeps no more than: ${lengthText(it).lowercase()}.")
+                }
+                if (s["titles_allowed"].bool == true && keep != "off") {
+                    SwitchRow("Send titles and page addresses", s["titles"].bool == true) {
+                        if (!m.sharingBusy) m.configureSharing(jobj("titles" to it))
+                    }
+                }
+                s["shortens_at_ms"].long?.let { at ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.HourglassEmpty, null, tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(10.dp))
+                        Text("The server deletes what is older on ${dateText(at)}. Choose a longer time to keep it.")
+                    }
+                }
+                val names = s["devices"].arr.mapNotNull { it["name"].str }
+                if (names.isNotEmpty()) Secondary("Other devices: ${names.joinToString(", ")}")
+            }
+        }
+        s["last_error"].str?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+    }
 }
