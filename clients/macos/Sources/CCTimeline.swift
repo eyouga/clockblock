@@ -112,11 +112,18 @@ struct TimelineView: View {
 
     // MARK: the day at a glance
 
+    /// The most used get one, in the order they came up: a colour then
+    /// doesn't move when one app's time overtakes another's.
     private func colorsOf(_ blocks: [JSON]) -> [JSON: Color] {
         var secs: [JSON: Int] = [:]
-        for b in blocks { secs[b["target"], default: 0] += b["secs"].int ?? 0 }
-        let top = secs.sorted { ($0.value, name($1.key)) > ($1.value, name($0.key)) }.prefix(Self.palette.count)
-        return Dictionary(uniqueKeysWithValues: zip(top.map(\.key), Self.palette))
+        var order: [JSON] = []
+        for b in blocks {
+            if secs[b["target"]] == nil { order.append(b["target"]) }
+            secs[b["target"], default: 0] += b["secs"].int ?? 0
+        }
+        let top = Set(secs.sorted { ($0.value, name($1.key)) > ($1.value, name($0.key)) }
+            .prefix(Self.palette.count).map(\.key))
+        return Dictionary(uniqueKeysWithValues: zip(order.filter(top.contains), Self.palette))
     }
 
     private func name(_ target: JSON) -> String {

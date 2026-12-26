@@ -58,6 +58,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import org.clockblock.android.AppCatalog
+import org.clockblock.android.Level
 import org.clockblock.android.arr
 import org.clockblock.android.bool
 import org.clockblock.android.get
@@ -65,6 +66,7 @@ import org.clockblock.android.humanDuration
 import org.clockblock.android.isNull
 import org.clockblock.android.jobj
 import org.clockblock.android.leftText
+import org.clockblock.android.levelOf
 import org.clockblock.android.levelText
 import org.clockblock.android.long
 import org.clockblock.android.str
@@ -158,7 +160,8 @@ fun TodayScreen(m: ControlCenter) {
             budgets.forEach { BudgetRow(m, it) }
         }
         SectionCard("In effect now", Icons.Outlined.Bolt) {
-            val active = m.status["active"].arr
+            // `active` is schedules and focus; a budget running out limits too.
+            val active = m.status["budgets"].arr.filter { levelOf(it["level"]) != Level.Allow } + m.status["active"].arr
             if (active.isEmpty()) Secondary("Nothing is limited right now.")
             active.forEach { a ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

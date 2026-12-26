@@ -78,27 +78,32 @@ fun TimelineScreen(m: ControlCenter) {
     // A browser is left out where its sites say more.
     val blocks = remember(t) { t["blocks"].arr.filter { it["covered"].bool != true } }
     val colors = remember(blocks) {
-        blocks.groupBy { it["target"] }.entries
+        // The most used get one, in the order they came up: a colour then
+        // doesn't move when one app's time overtakes another's.
+        val top = blocks.groupBy { it["target"] }.entries
             .sortedByDescending { (_, b) -> b.sumOf { it["secs"].long ?: 0 } }
-            .take(palette.size).mapIndexed { i, (target, _) -> target to palette[i] }.toMap()
+            .take(palette.size).map { it.key }.toSet()
+        blocks.map { it["target"] }.distinct().filter { it in top }.zip(palette).toMap()
     }
     var deleting by remember { mutableStateOf<DeleteOffer?>(null) }
     LaunchedEffect(Unit) { m.showDay(m.timelineDay) }
     LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Header(m, t) { deleting = it }
-            if (m.timelineSettings["keep"].str == "off") Secondary("The timeline is off: nothing new is recorded.")
-            if (blocks.isEmpty()) {
-                Secondary(if ((t["short_blocks"].int ?: 0) > 0) "Only short visits that day." else "Nothing recorded that day.")
-            } else {
-                DayBar(blocks, colors)
-            }
-            val short = t["short_blocks"].int ?: 0
-            if (short > 0 || m.timelineShort) {
-                SwitchRow(
-                    if (m.timelineShort) "Visits under a minute" else "Visits under a minute ($short, ${humanDuration(t["short_secs"].long ?: 0)})",
-                    m.timelineShort,
-                ) { m.showShort(it) }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Header(m, t) { deleting = it }
+                if (m.timelineSettings["keep"].str == "off") Secondary("The timeline is off: nothing new is recorded.")
+                if (blocks.isEmpty()) {
+                    Secondary(if ((t["short_blocks"].int ?: 0) > 0) "Only short visits that day." else "Nothing recorded that day.")
+                } else {
+                    DayBar(blocks, colors)
+                }
+                val short = t["short_blocks"].int ?: 0
+                if (short > 0 || m.timelineShort) {
+                    SwitchRow(
+                        if (m.timelineShort) "Visits under a minute" else "Visits under a minute ($short, ${humanDuration(t["short_secs"].long ?: 0)})",
+                        m.timelineShort,
+                    ) { m.showShort(it) }
+                }
             }
         }
         items(blocks.asReversed()) { b ->

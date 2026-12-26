@@ -158,7 +158,8 @@ struct TodayView: View {
                 }
 
                 card("In effect now", icon: "bolt.shield") {
-                    let active = m.status["active"].array
+                    // `active` is schedules and focus; a budget running out limits too.
+                    let active = m.status["budgets"].array.filter { $0["level"].string != "allow" } + m.status["active"].array
                     if active.isEmpty { Text("Nothing is limited right now.").foregroundStyle(.secondary) }
                     ForEach(Array(active.enumerated()), id: \.offset) { _, a in
                         HStack {
