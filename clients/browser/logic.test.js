@@ -80,3 +80,22 @@ test("versions and durations", () => {
   assert.strictEqual(C.dur(3900), "1h05m");
   assert.strictEqual(C.dur(45), "45s");
 });
+
+test("a tab's title and address go along when wanted, never from private windows", () => {
+  const s = { ...state, sections: ["instagram.com/direct"] };
+  const tab = {
+    url: "https://me:pass@www.Instagram.com/direct/t/1?token=x#y",
+    title: "Chat",
+    incognito: false,
+  };
+  const section = { kind: "domain", host: "www.instagram.com/direct" };
+  assert.deepStrictEqual(C.shownBy(s, tab, false), section);
+  assert.deepStrictEqual(C.shownBy(s, tab, true), {
+    ...section,
+    title: "Chat",
+    url: "https://www.instagram.com/direct/t/1",
+  });
+  assert.deepStrictEqual(C.shownBy(s, { ...tab, incognito: true }, true), section);
+  assert.strictEqual(C.shownBy(s, { url: "about:config", title: "x" }, true), null);
+  assert.strictEqual(C.shownBy(s, undefined, true), null);
+});

@@ -149,19 +149,22 @@ browser.webRequest.onBeforeRequest.addListener(
 
 // ---- activity source ----------------------------------------------------------
 
+/** Whether the daemon keeps titles and addresses (ADR 0043): it says so. */
+let wantsTitles = false;
+
 async function activeTargets() {
   const targets = [];
   let st = "active";
   if (focusedWindow !== null && idleState === "active") {
     const [tab] = await browser.tabs.query({ active: true, windowId: focusedWindow });
-    const section = tab && Clockblock.sectionOf(state, Clockblock.siteOf(tab.url || ""));
-    if (section) targets.push({ kind: "domain", host: section });
+    const shown = Clockblock.shownBy(state, tab, wantsTitles);
+    if (shown) targets.push(shown);
   } else {
     // Unfocused or idle: only what is playing sound still counts.
     const audible = await browser.tabs.query({ audible: true });
     for (const t of audible) {
-      const section = Clockblock.sectionOf(state, Clockblock.siteOf(t.url || ""));
-      if (section) targets.push({ kind: "domain", host: section });
+      const shown = Clockblock.shownBy(state, t, wantsTitles);
+      if (shown) targets.push(shown);
     }
     st = targets.length ? "background_media" : idleState === "active" ? "active" : "afk";
   }
@@ -171,7 +174,15 @@ async function activeTargets() {
 async function report() {
   if (!connected) return;
   const { state: st, targets } = await activeTargets();
-  call("activity.report", { source: sourceName, kind: "browser", state: st, targets }).catch(() => {});
+  try {
+    const r = await call("activity.report", { source: sourceName, kind: "browser", state: st, targets });
+    const wanted = !!r && r.titles === true;
+    const begins = wanted && !wantsTitles;
+    wantsTitles = wanted;
+    if (begins) report();
+  } catch (_) {
+    // The next report says it again.
+  }
 }
 
 browser.tabs.onActivated.addListener(() => report());
@@ -180,7 +191,7 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     enforceTab(tabId, change.url);
     if (tab.active) report();
   }
-  if (change.audible !== undefined) report();
+  if (change.audible !== undefined || (change.title && tab.active)) report();
 });
 browser.windows.onFocusChanged.addListener((windowId) => {
   focusedWindow = windowId === browser.windows.WINDOW_ID_NONE ? null : windowId;

@@ -29,7 +29,8 @@ if [ -n "$features" ]; then
 fi
 cat <<MSG
 
-Browser extension (Zen or Firefox), once:
+Browser extension (Zen or Firefox), once and after each new version
+($(sed -n 's/.*"version": "\(.*\)".*/\1/p' clients/browser/manifest.json) now):
   1. open about:config and set xpinstall.signatures.required to false
   2. open about:addons, click the gear, "Install Add-on From File…", pick
      $xpi

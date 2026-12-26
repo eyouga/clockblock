@@ -67,6 +67,9 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var state = DesiredState()
     var status: [String: Any] = [:]
     var locked = false
+    /// Whether the daemon keeps titles (ADR 0043): its answers say so.
+    var wantsTitles = false
+    var lastTitle: String?
 
     // Per-app enforcement memory, reset when the state changes.
     var passedFriction: Set<String> = []
@@ -121,6 +124,7 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.enforceFrontmost()
+            self?.reportNewTitle()
         }
     }
 
@@ -242,14 +246,32 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func report() {
         guard client.connected else { return }
-        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let front = NSWorkspace.shared.frontmostApplication
         let afk = locked || idleSeconds() >= afkAfter
         var targets: [[String: Any]] = []
-        if let id = front { targets.append(["kind": "app", "platform_id": id]) }
+        lastTitle = nil
+        if let app = front, let id = app.bundleIdentifier {
+            var shown: [String: Any] = ["kind": "app", "platform_id": id]
+            if wantsTitles, !afk {
+                lastTitle = WindowTitle.of(app)
+                shown["title"] = lastTitle
+            }
+            targets.append(shown)
+        }
         client.call("activity.report", [
             "source": "macos", "kind": "app",
             "state": afk ? "afk" : "active", "targets": targets,
-        ])
+        ]) { [weak self] r in
+            guard case .success(let v) = r, let o = v as? [String: Any] else { return }
+            self?.wantsTitles = o["titles"] as? Bool ?? false
+        }
+    }
+
+    /// Another window or document in the same app: nothing else says so.
+    func reportNewTitle() {
+        guard client.connected, wantsTitles, !locked, idleSeconds() < afkAfter,
+              let app = NSWorkspace.shared.frontmostApplication else { return }
+        if WindowTitle.of(app) != lastTitle { report() }
     }
 
     // MARK: enforcer

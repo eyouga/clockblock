@@ -86,6 +86,24 @@ const Clockblock = (() => {
     return best ? host + best : host;
   }
 
+  /**
+   * What a report says about a tab: its section, which rules use, and for
+   * the timeline (ADR 0043), when the daemon wants them, the title and the
+   * address without user name, query and fragment. Private windows give
+   * the section only. Null for pages that aren't sites.
+   */
+  function shownBy(state, tab, titles) {
+    const section = sectionOf(state, siteOf((tab && tab.url) || ""));
+    if (!section) return null;
+    const shown = { kind: "domain", host: section };
+    if (titles && !tab.incognito) {
+      const u = new URL(tab.url);
+      shown.url = u.origin + u.pathname;
+      if (tab.title) shown.title = tab.title;
+    }
+    return shown;
+  }
+
   function bypassed(state, site) {
     const b = state && state.bypass;
     if (!b) return false;
@@ -122,7 +140,7 @@ const Clockblock = (() => {
     return m ? `${h}h${String(m).padStart(2, "0")}m` : `${h}h`;
   }
 
-  return { hostOf, siteOf, sectionOf, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
+  return { hostOf, siteOf, sectionOf, shownBy, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
 })();
 
 if (typeof module !== "undefined") module.exports = Clockblock;
