@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -95,7 +97,8 @@ fun AppRoot(m: ControlCenter) {
         },
         floatingActionButton = { if (page == null && m.tab == Tab.Rules) NewRuleButton(m) },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        // Shrinks above the keyboard, so the field being typed in stays in view.
+        Box(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             when (page) {
                 is Page.Rule -> RuleEditor(m, page.id)
                 is Page.Category -> CategoryEditor(m, page.id)

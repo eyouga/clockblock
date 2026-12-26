@@ -61,6 +61,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -516,7 +517,14 @@ fun WebsiteDialog(onDismiss: () -> Unit, add: (String) -> Unit) {
 /** A duration in seconds: a text field ("1h30m") and −/+ 5 minutes. */
 @Composable
 fun DurationField(label: String, seconds: Long, onChange: (Long) -> Unit, step: Long = 300) {
-    var text by remember(seconds) { mutableStateOf(durationText(seconds)) }
+    // Typing changes `seconds` too; rewriting the text then would turn "1"
+    // into "1s" before "10m" is finished. Only follow changes from elsewhere.
+    var text by remember { mutableStateOf(durationText(seconds)) }
+    var typed by remember { mutableLongStateOf(seconds) }
+    if (seconds != typed) {
+        typed = seconds
+        text = durationText(seconds)
+    }
     val parsed = parseDuration(text)
     LabeledRow(label) {
         IconButton({ onChange(maxOf(0, seconds - step)) }) { Icon(Icons.Outlined.Remove, "Less") }
@@ -524,7 +532,10 @@ fun DurationField(label: String, seconds: Long, onChange: (Long) -> Unit, step: 
             text,
             {
                 text = it
-                parseDuration(it)?.let(onChange)
+                parseDuration(it)?.let { secs ->
+                    typed = secs
+                    onChange(secs)
+                }
             },
             Modifier.width(110.dp),
             singleLine = true,
