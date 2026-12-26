@@ -3,28 +3,28 @@
 //!
 //! History only: nothing here feeds budgets or rules.
 
-use clockblock_model::history::Keep;
+use std::collections::HashSet;
+
+use clockblock_model::history::{Forget, Keep, LONGEST_MS, TITLE_CHARS, URL_CHARS};
+use uuid::Uuid;
 
 use super::*;
-use crate::store::StretchRow;
+use crate::store::{LogNo, StretchRow, THIS};
 
 /// Shorter than this is flicking past: not kept, and what surrounds it is
 /// one stretch. The two follow from one number, so stretches of one source
 /// never overlap.
 const SHORTEST_MS: i64 = 1000;
-/// A longer stretch is stored as several.
-const LONGEST_MS: i64 = 12 * 3_600_000;
 /// Shown as one block when the same thing comes back within this.
 const JOIN_MS: i64 = 120_000;
 /// How long a shortened limit waits before it deletes.
 const GRACE_MS: i64 = 86_400_000;
 const PRUNE_EVERY_MS: i64 = 86_400_000;
-const TITLE_CHARS: usize = 300;
-const URL_CHARS: usize = 1000;
 /// Sites whose whole address is kept, at most.
 const FULL_SITES: usize = 200;
 /// Titles listed for one block of the timeline.
 const LINES: usize = 50;
+const NAME_CHARS: usize = 100;
 
 const KEEP: &str = "detail_keep";
 const TITLES: &str = "detail_titles";
@@ -36,6 +36,9 @@ const PRUNE_AT: &str = "detail_prune_at";
 pub struct Shown {
     #[serde(flatten)]
     pub target: Target,
+    /// What this device calls the app, for the account's others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +49,7 @@ impl From<Target> for Shown {
     fn from(target: Target) -> Self {
         Shown {
             target,
+            name: None,
             title: None,
             url: None,
         }
@@ -144,6 +148,7 @@ struct Open {
     /// Its row, once written.
     id: Option<i64>,
     row: StretchRow,
+    name: Option<String>,
     unwritten: bool,
 }
 
@@ -211,6 +216,14 @@ impl Recorder {
                 .filter(|_| title_allowed)
                 .and_then(|t| clean_title(&t)),
             url: s.url.filter(|_| self.titles).and_then(|u| self.address(&u)),
+            name: s
+                .name
+                .map(|n| n.trim().chars().take(NAME_CHARS).collect::<String>())
+                // A source that doesn't know a name may repeat the id.
+                .filter(|n| {
+                    matches!(&s.target, Target::App { platform_id } if n != platform_id)
+                        && !n.is_empty()
+                }),
             target: s.target,
         }
     }
@@ -243,7 +256,9 @@ impl Recorder {
             Some(_) => {}
             None => self.open.push(Open {
                 id: None,
+                name: shown.name.clone(),
                 row: StretchRow {
+                    log: THIS,
                     source: source.to_owned(),
                     start_ms: from,
                     end_ms: to,
@@ -281,7 +296,14 @@ impl Recorder {
                 due.iter()
                     .map(|o| match o.id {
                         Some(id) => s.extend_stretch(id, o.row.end_ms).map(|()| id),
-                        None => s.add_stretch(&o.row),
+                        None => {
+                            if let (Target::App { platform_id }, Some(name)) =
+                                (&o.row.target, &o.name)
+                            {
+                                s.put_app_name(platform_id, name)?;
+                            }
+                            s.add_stretch(&o.row)
+                        }
                     })
                     .collect::<rusqlite::Result<Vec<i64>>>()
             })?;
@@ -294,20 +316,29 @@ impl Recorder {
         Ok(())
     }
 
+    pub(super) fn keep(&self) -> Keep {
+        self.keep
+    }
+
+    /// What goes on becomes a new stretch.
+    pub(super) fn close(&mut self) {
+        self.open.clear();
+    }
+
     /// Deletes what is over the limit, once a day and once a shortened
-    /// limit's grace is over.
-    fn prune(&mut self, store: &mut Store, now: i64) -> Result<()> {
+    /// limit's grace is over. Returns whether it was time to.
+    fn prune(&mut self, store: &mut Store, now: i64) -> Result<bool> {
         let due = self
             .pruned_ms
             .is_none_or(|last| now - last >= PRUNE_EVERY_MS || last < self.prune_at || now < last);
         if now < self.prune_at || !due {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(cutoff) = self.keep.cutoff_ms(now) {
-            store.transaction(|s| s.prune_stretches(cutoff))?;
+            store.transaction(|s| s.prune_stretches(cutoff, false))?;
         }
         self.pruned_ms = Some(now);
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -323,7 +354,7 @@ pub struct TimelineSettings {
     /// Sites whose address keeps what follows `?` and `#`: which video, not
     /// just that it was one.
     pub full_addresses: Vec<String>,
-    /// Stretches kept, and when the first began.
+    /// Stretches kept, of every device, and when the first began.
     pub stretches: u64,
     pub since_ms: Option<i64>,
     /// What a shortened limit is about to delete.
@@ -368,9 +399,35 @@ fn clean_sites(sites: &[String]) -> Result<Vec<String>> {
     Ok(clean.into_iter().collect())
 }
 
+/// Which devices something is about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Whose {
+    #[default]
+    All,
+    This,
+    /// Another one, by its log.
+    Other(Uuid),
+}
+
+impl std::str::FromStr for Whose {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "all" => Ok(Whose::All),
+            "this" => Ok(Whose::This),
+            id => id
+                .parse()
+                .map(Whose::Other)
+                .map_err(|_| format!("`{id}` is not all, this or a device's id")),
+        }
+    }
+}
+
 /// What to delete ([`Engine::delete_timeline`]): everything, or less.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Forget {
+pub struct Deletion {
+    pub whose: Whose,
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
     pub target: Option<Target>,
@@ -388,17 +445,33 @@ pub struct Timeline {
     pub end_ms: i64,
     /// The first day there is detail of.
     pub first_day: Option<i32>,
+    /// Every device there is history of, this one first.
+    pub devices: Vec<TimelineDevice>,
     /// Time with something in front, each moment once.
     pub secs: u64,
     pub blocks: Vec<Block>,
     /// Left out for being shorter than asked.
     pub short_blocks: usize,
     pub short_secs: u64,
+    /// What the devices call the apps in `blocks`.
+    pub names: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TimelineDevice {
+    /// `this`, or the id of its log.
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    /// Its time that day.
+    pub secs: u64,
 }
 
 /// Time on one app or site, with short breaks in it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Block {
+    /// Its id among [`Timeline::devices`].
+    pub device: String,
     pub source: String,
     pub target: Target,
     pub start_ms: i64,
@@ -426,6 +499,7 @@ type Text = (Option<String>, Option<String>);
 
 /// A block being put together.
 struct Draft {
+    log: LogNo,
     source: String,
     target: Target,
     start: i64,
@@ -438,6 +512,7 @@ impl Draft {
     fn of(r: StretchRow) -> Self {
         let ms = r.end_ms - r.start_ms;
         Draft {
+            log: r.log,
             source: r.source,
             target: r.target,
             start: r.start_ms,
@@ -458,7 +533,7 @@ impl Draft {
         }
     }
 
-    fn finish(self, covered: bool) -> Block {
+    fn finish(self, device: String, covered: bool) -> Block {
         let mut lines: Vec<Line> = self
             .texts
             .into_iter()
@@ -473,6 +548,7 @@ impl Draft {
         let more = lines.len().saturating_sub(LINES);
         lines.truncate(LINES);
         Block {
+            device,
             source: self.source,
             target: self.target,
             start_ms: self.start,
@@ -485,11 +561,15 @@ impl Draft {
     }
 }
 
-/// One block for the same thing in a row on one source.
+/// One block for the same thing in a row on one source of a device.
 fn join(drafts: Vec<Draft>) -> Vec<Draft> {
     let mut out: Vec<Draft> = Vec::new();
     for d in drafts {
-        match out.iter_mut().rev().find(|o| o.source == d.source) {
+        match out
+            .iter_mut()
+            .rev()
+            .find(|o| o.log == d.log && o.source == d.source)
+        {
             Some(o) if o.target == d.target && d.start - o.end <= JOIN_MS => o.absorb(d),
             _ => out.push(d),
         }
@@ -538,13 +618,15 @@ impl Engine {
     pub(super) fn flush_detail(&mut self) -> Result<()> {
         let now = self.sync_clock.server_ms(self.clock.now());
         self.recorder.write(&mut self.store)?;
-        self.recorder.prune(&mut self.store, now)
+        if self.recorder.prune(&mut self.store, now)? {
+            self.prune_history()?;
+        }
+        Ok(())
     }
 
     pub fn timeline_settings(&self) -> Result<TimelineSettings> {
         let now = self.sync_clock.server_ms(self.clock.now());
         let r = &self.recorder;
-        let (stretches, since_ms) = self.store.stretch_stats()?;
         let over = match r.keep.cutoff_ms(now) {
             Some(cutoff) if now < r.prune_at => self.store.stretches_before(cutoff)?,
             _ => 0,
@@ -553,8 +635,8 @@ impl Engine {
             keep: r.keep,
             titles: r.titles,
             full_addresses: r.full.clone(),
-            stretches,
-            since_ms,
+            stretches: self.store.count_stretches()?,
+            since_ms: self.store.first_stretch(None)?,
             deletes: (over > 0).then_some(Deletes {
                 at_ms: r.prune_at,
                 stretches: over,
@@ -598,6 +680,7 @@ impl Engine {
                 }),
             )
         })?;
+        let longer = new_keep > r.keep;
         r.keep = new_keep;
         r.titles = new_titles;
         r.full = full;
@@ -609,24 +692,35 @@ impl Engine {
             let url = shown.url.take().filter(|_| new_titles);
             shown.url = url.and_then(|u| r.address(&u));
         }
+        if longer {
+            self.history_from_start()?;
+        }
         Ok(())
     }
 
-    /// Deletes detail on this device. Screen time per hour, budgets and the
-    /// time they counted stay.
-    pub fn delete_timeline(&mut self, what: &Forget) -> Result<u64> {
+    /// Deletes detail here, and on the server and the account's other
+    /// devices if they have it. Screen time per hour, budgets and the time
+    /// they counted stay.
+    pub fn delete_timeline(&mut self, what: &Deletion) -> Result<u64> {
         self.flush()?;
-        // What goes on becomes a new stretch.
-        self.recorder.open.clear();
+        self.recorder.close();
         let now = self.clock.now().wall.0;
-        let from = what.from_ms.unwrap_or(i64::MIN);
-        let to = what.to_ms.unwrap_or(i64::MAX);
+        let own = self.own_log()?;
+        let f = Forget {
+            id: Uuid::new_v4(),
+            log: match what.whose {
+                // On its own, it speaks for itself only.
+                Whose::All if self.enrolled()? => None,
+                Whose::All | Whose::This => Some(own),
+                Whose::Other(log) => Some(log),
+            },
+            from_ms: what.from_ms.unwrap_or(i64::MIN),
+            to_ms: what.to_ms.unwrap_or(i64::MAX),
+            target: what.target.clone(),
+            titles_only: what.titles_only,
+        };
         let n = self.store.transaction(|s| {
-            let n = if what.titles_only {
-                s.delete_texts(from, to, what.target.as_ref())?
-            } else {
-                s.delete_stretches(from, to, what.target.as_ref())?
-            };
+            let n = s.forget(&f, own)?;
             // That something was deleted, not what.
             s.audit(
                 now,
@@ -635,6 +729,7 @@ impl Engine {
             )?;
             Ok(n)
         })?;
+        self.tell_deleted(&f)?;
         self.store.checkpoint()?;
         Ok(n)
     }
@@ -648,38 +743,85 @@ impl Engine {
         })
     }
 
-    /// One logical day, as blocks of at least `min_secs`.
-    pub fn timeline(&mut self, day: i32, min_secs: u64) -> Result<Timeline> {
+    /// One logical day of this device, another or all of them, as blocks of
+    /// at least `min_secs`.
+    pub fn timeline(&mut self, day: i32, min_secs: u64, whose: Whose) -> Result<Timeline> {
         self.flush()?;
         let (start, end) = (self.day_start_ms(day), self.day_start_ms(day + 1));
-        let mut rows = self.store.stretches(start, end, LONGEST_MS)?;
+        let mut rows = self.store.stretches(start, end)?;
         for r in &mut rows {
             r.start_ms = r.start_ms.max(start);
             r.end_ms = r.end_ms.min(end);
         }
-        let secs = secs_between(0, union_ms(rows.iter().map(|r| (r.start_ms, r.end_ms))));
-        let sites: Vec<(i64, i64)> = rows
+        let time = |log: Option<LogNo>| {
+            let rows = rows.iter().filter(|r| log.is_none_or(|l| l == r.log));
+            secs_between(0, union_ms(rows.map(|r| (r.start_ms, r.end_ms))))
+        };
+        let logs = self.store.logs()?;
+        let this = TimelineDevice {
+            id: "this".into(),
+            name: match self.device_name()? {
+                Some(name) => name,
+                None => "This device".into(),
+            },
+            platform: std::env::consts::OS.into(),
+            secs: time(Some(THIS)),
+        };
+        let others = logs.iter().map(|(no, l)| TimelineDevice {
+            id: l.log.to_string(),
+            name: l.name.clone(),
+            platform: l.platform.clone(),
+            secs: time(Some(*no)),
+        });
+        let devices: Vec<TimelineDevice> = std::iter::once(this).chain(others).collect();
+        let ids: HashMap<LogNo, String> = std::iter::once(THIS)
+            .chain(logs.iter().map(|(no, _)| *no))
+            .zip(devices.iter().map(|d| d.id.clone()))
+            .collect();
+        let log = match whose {
+            Whose::All => None,
+            Whose::This => Some(THIS),
+            Whose::Other(id) => {
+                let known = logs.iter().find(|(_, l)| l.log == id);
+                let unknown = || EngineError::NotFound("no such device in the timeline".into());
+                Some(known.ok_or_else(unknown)?.0)
+            }
+        };
+        let secs = time(log);
+        rows.retain(|r| log.is_none_or(|l| l == r.log));
+        let sites: Vec<(LogNo, i64, i64)> = rows
             .iter()
             .filter(|r| matches!(r.target, Target::Domain { .. }))
-            .map(|r| (r.start_ms, r.end_ms))
+            .map(|r| (r.log, r.start_ms, r.end_ms))
             .collect();
         let (long, short): (Vec<_>, Vec<_>) = join(rows.into_iter().map(Draft::of).collect())
             .into_iter()
             .partition(|d| secs_between(0, d.ms) >= min_secs);
-        let blocks = join(long)
+        let blocks: Vec<Block> = join(long)
             .into_iter()
             .map(|d| {
                 let covered = self.is_browser(&d.target) && {
                     let inside = sites
                         .iter()
-                        .map(|(s, e)| (*s.max(&d.start), *e.min(&d.end)))
+                        .filter(|(log, ..)| *log == d.log)
+                        .map(|(_, s, e)| (*s.max(&d.start), *e.min(&d.end)))
                         .filter(|(s, e)| e > s);
                     union_ms(inside) * 2 >= d.ms
                 };
-                d.finish(covered)
+                let device = ids.get(&d.log).cloned().unwrap_or_default();
+                d.finish(device, covered)
             })
             .collect();
-        let first_day = self.store.stretch_stats()?.1.map(|ms| {
+        let shown: HashSet<&str> = blocks
+            .iter()
+            .filter_map(|b| match &b.target {
+                Target::App { platform_id } => Some(platform_id.as_str()),
+                Target::Domain { .. } => None,
+            })
+            .collect();
+        let mut names = self.store.app_names()?;
+        names.retain(|id, _| shown.contains(id.as_str()));
+        let first_day = self.store.first_stretch(log)?.map(|ms| {
             let local = LocalDateTime::from_unix_millis(ms, (self.offset)(UnixMillis(ms)));
             Window::Day.start_day(&local, self.settings.day_start)
         });
@@ -690,10 +832,12 @@ impl Engine {
             start_ms: start,
             end_ms: end,
             first_day,
+            devices,
             secs,
             blocks,
             short_blocks: short.len(),
             short_secs: short.iter().map(|d| secs_between(0, d.ms)).sum(),
+            names,
         })
     }
 

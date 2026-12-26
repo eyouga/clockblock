@@ -32,14 +32,17 @@ use crate::store::{
     BypassRow, HistoryRow, ItemKind, OutboxRow, PendingRow, SharedUsage, Store, UsageRow,
 };
 
+mod history;
 mod sync;
 mod timeline;
+pub use history::{Device, HISTORY_EVERY, HistoryOutgoing, HistoryReport, HistoryStatus};
 pub use sync::{
     Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
     clean_server_url,
 };
 pub use timeline::{
-    Block, Deletes, Forget, Line, Shown, Timeline, TimelineChange, TimelineSettings,
+    Block, Deletes, Deletion, Line, Shown, Timeline, TimelineChange, TimelineDevice,
+    TimelineSettings, Whose,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -441,6 +444,7 @@ pub struct Engine {
     state: DesiredState,
     budget_levels: HashMap<LineageId, Level>,
     sync_clock: sync::SyncClock,
+    history_clock: history::HistoryClock,
     recorder: timeline::Recorder,
 }
 
@@ -507,6 +511,7 @@ impl Engine {
             },
             budget_levels: HashMap::new(),
             sync_clock: sync::SyncClock::default(),
+            history_clock: history::HistoryClock::default(),
             recorder,
         };
         e.sync_clock = sync::SyncClock::resume(&e.store)?;

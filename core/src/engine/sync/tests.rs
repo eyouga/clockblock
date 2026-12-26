@@ -13,7 +13,7 @@ use crate::ports::ActivityState;
 use crate::store::{Store, UsageRow};
 
 /// 2026-12-14 (Monday) 10:00 in Paris.
-const START: i64 = 1_797_238_800_000;
+pub(in crate::engine) const START: i64 = 1_797_238_800_000;
 
 const BUNDLE: &str = r#"
 format: clockblock.bundle/v1
@@ -46,13 +46,13 @@ fn counted(lineage: LineageId, day: i32, secs: u64) -> UsageRow {
     }
 }
 
-struct T {
-    clock: Arc<FakeClock>,
-    engine: Engine,
+pub(in crate::engine) struct T {
+    pub(in crate::engine) clock: Arc<FakeClock>,
+    pub(in crate::engine) engine: Engine,
 }
 
 impl T {
-    fn new() -> Self {
+    pub(in crate::engine) fn new() -> Self {
         let clock = Arc::new(FakeClock::new(UnixMillis(START)));
         let c: Arc<dyn Clock> = clock.clone();
         let mut engine = Engine::open(
@@ -67,12 +67,16 @@ impl T {
     }
 
     fn enroll(&mut self) {
+        self.enroll_as("u1");
+    }
+
+    pub(in crate::engine) fn enroll_as(&mut self, user: &str) {
         self.engine
             .set_enrollment(&Enrollment {
                 url: "http://192.168.1.20:8080".into(),
                 token: "cbd_test".into(),
                 device_id: "d1".into(),
-                user_id: "u1".into(),
+                user_id: user.into(),
                 user_name: "Lucien".into(),
                 device_name: "biggie".into(),
             })
@@ -80,7 +84,7 @@ impl T {
     }
 
     /// Enrolled, joined at version 1, with the scope as it is here.
-    fn joined() -> Self {
+    pub(in crate::engine) fn joined() -> Self {
         let mut t = T::new();
         t.enroll();
         let out = t.engine.sync_request().unwrap().unwrap();
@@ -92,7 +96,12 @@ impl T {
         t
     }
 
-    fn answer(&mut self, out: &Outgoing, status: u16, body: Value) -> SyncReport {
+    pub(in crate::engine) fn answer(
+        &mut self,
+        out: &Outgoing,
+        status: u16,
+        body: Value,
+    ) -> SyncReport {
         self.engine
             .sync_answer(out, Ok((status, body.to_string())))
             .unwrap()
@@ -435,7 +444,8 @@ fn other_devices_time_counts_and_survives_offline_and_restarts() {
     assert_eq!(t.used(), (19, 10));
 }
 
-/// Until the user has said yes to history (ADR 0043, step 2).
+/// Rules sync never carries them; history does, once the user said yes
+/// (ADR 0043).
 #[test]
 fn titles_and_addresses_are_not_sent() {
     let mut t = T::joined();
@@ -447,6 +457,7 @@ fn titles_and_addresses_are_not_sent() {
                 state: ActivityState::Active,
                 targets: vec![crate::engine::Shown {
                     target: Target::domain("bsky.app"),
+                    name: None,
                     title: Some("Secret title".into()),
                     url: Some("https://bsky.app/private-path".into()),
                 }],
@@ -457,7 +468,10 @@ fn titles_and_addresses_are_not_sent() {
     }
     t.engine.flush().unwrap();
     let today = t.engine.today();
-    let kept = t.engine.timeline(today, 0).unwrap();
+    let kept = t
+        .engine
+        .timeline(today, 0, crate::engine::Whose::This)
+        .unwrap();
     assert_eq!(
         kept.blocks[0].lines[0].title.as_deref(),
         Some("Secret title")

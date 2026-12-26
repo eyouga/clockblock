@@ -712,4 +712,6 @@ pub async fn prune(db: &mut Client, now: UnixMillis, limits: &Limits) -> Result<
 }
 
 #[cfg(test)]
+mod device_tests;
+#[cfg(test)]
 mod tests;

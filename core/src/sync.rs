@@ -7,13 +7,15 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use clockblock_model::history::Configure;
 use clockblock_model::time::UnixMillis;
 use serde_json::{Value, json};
 use ureq::tls::{TlsConfig, TlsProvider};
 
 use crate::api::{ApiError, Event, Reply, codes};
 use crate::engine::{
-    DEV_MODE_AVAILABLE, Engine, Enrollment, Notice, SyncOutcome, SyncReport, clean_server_url,
+    DEV_MODE_AVAILABLE, Engine, Enrollment, HistoryReport, Notice, SyncOutcome, SyncReport,
+    clean_server_url,
 };
 
 /// How long one request may take, connecting included.
@@ -23,6 +25,12 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const KEEP: Duration = Duration::from_secs(60);
 /// Rounds one sync may take: joining, then sending what was edited meanwhile.
 const MAX_ROUNDS: usize = 3;
+/// How long one exchange of history may take: up to a megabyte each way,
+/// also on a slow phone network.
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Exchanges in a row before the rules have their turn again. The first
+/// time there can be hundreds.
+const HISTORY_ROUNDS: usize = 10;
 
 fn lock(m: &Mutex<Engine>) -> MutexGuard<'_, Engine> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -36,7 +44,6 @@ fn agent() -> ureq::Agent {
     #[allow(deprecated)]
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
         .max_idle_age(KEEP)
         .http_status_as_error(false)
         .user_agent(concat!("clockblock/", env!("CARGO_PKG_VERSION")))
@@ -80,27 +87,34 @@ impl Kept {
         url: &str,
         token: &str,
         body: &Value,
+        timeout: Duration,
     ) -> Result<(u16, String), String> {
         // By the wall clock: monotonic time stops while a device sleeps.
         let fresh = |at: &UnixMillis| (0..KEEP.as_millis() as i64).contains(&(now.0 - at.0));
         if let Some((agent, _)) = self.0.take().filter(|(_, at)| fresh(at)) {
-            if let Ok(answer) = request(&agent, url, Some(token), Some(body)) {
+            if let Ok(answer) = request(&agent, url, Some(token), Some(body), timeout) {
                 self.0 = Some((agent, now));
                 return Ok(answer);
             }
         }
         let agent = agent();
-        let answer = request(&agent, url, Some(token), Some(body))?;
+        let answer = request(&agent, url, Some(token), Some(body), timeout)?;
         self.0 = Some((agent, now));
         Ok(answer)
     }
 }
 
 /// [`Kept::post`] over this process's connection.
-fn post(now: UnixMillis, url: &str, token: &str, body: &Value) -> Result<(u16, String), String> {
+fn post(
+    now: UnixMillis,
+    url: &str,
+    token: &str,
+    body: &Value,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
     let kept = || KEPT.lock().unwrap_or_else(|p| p.into_inner());
     let mut mine = std::mem::take(&mut *kept());
-    let answer = mine.post(now, url, token, body);
+    let answer = mine.post(now, url, token, body, timeout);
     *kept() = mine;
     answer
 }
@@ -111,18 +125,27 @@ fn request(
     url: &str,
     token: Option<&str>,
     body: Option<&Value>,
+    timeout: Duration,
 ) -> Result<(u16, String), String> {
     let auth = token.map(|t| format!("Bearer {t}"));
     let res = match body {
         Some(b) => {
-            let mut r = agent.post(url);
+            let mut r = agent
+                .post(url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build();
             if let Some(a) = &auth {
                 r = r.header("Authorization", a);
             }
             r.send_json(b)
         }
         None => {
-            let mut r = agent.get(url);
+            let mut r = agent
+                .get(url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build();
             if let Some(a) = &auth {
                 r = r.header("Authorization", a);
             }
@@ -172,8 +195,8 @@ pub fn enroll(
     // Name the address: a typo is the likeliest reason it fails.
     let agent = agent();
     let to = format!("{url}/api/v1/devices/enroll");
-    let (status, text) =
-        request(&agent, &to, None, Some(&body)).map_err(|e| refused(format!("{url}: {e}")))?;
+    let (status, text) = request(&agent, &to, None, Some(&body), TIMEOUT)
+        .map_err(|e| refused(format!("{url}: {e}")))?;
     if status != 201 {
         return Err(refused(server_message(status, &text)));
     }
@@ -184,11 +207,17 @@ pub fn enroll(
         return Err(refused("the server sent no token"));
     }
     // The account's name, for people to check they used the right code.
-    let user_name = request(&agent, &format!("{url}/api/v1/device"), Some(&token), None)
-        .ok()
-        .and_then(|(_, t)| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|me| me["user_name"].as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let user_name = request(
+        &agent,
+        &format!("{url}/api/v1/device"),
+        Some(&token),
+        None,
+        TIMEOUT,
+    )
+    .ok()
+    .and_then(|(_, t)| serde_json::from_str::<Value>(&t).ok())
+    .and_then(|me| me["user_name"].as_str().map(str::to_owned))
+    .unwrap_or_default();
     let e = Enrollment {
         url: url.clone(),
         token,
@@ -213,7 +242,7 @@ pub fn sync_once(engine: &Mutex<Engine>) -> Result<Option<(SyncReport, Vec<Event
         let Some(out) = out else {
             break;
         };
-        let answer = post(now, &out.url, &out.token, &out.body);
+        let answer = post(now, &out.url, &out.token, &out.body, TIMEOUT);
         let mut e = lock(engine);
         let before = e.desired_state().version;
         let report = e.sync_answer(&out, answer)?;
@@ -235,15 +264,89 @@ pub fn sync_once(engine: &Mutex<Engine>) -> Result<Option<(SyncReport, Vec<Event
     Ok(last.map(|r| (r, events)))
 }
 
+/// Sends the user's choice, if there is one, and exchanges history until
+/// both sides have it, or for `rounds`. `None` when not enrolled, or while
+/// another exchange runs.
+fn exchange(
+    engine: &Mutex<Engine>,
+    mut choice: Option<Configure>,
+    rounds: usize,
+) -> Result<Option<HistoryReport>, ApiError> {
+    let mut last = None;
+    for _ in 0..rounds {
+        let (out, now) = {
+            let mut e = lock(engine);
+            (e.history_request(choice.take())?, e.now().wall)
+        };
+        let Some(out) = out else {
+            break;
+        };
+        let answer = post(now, &out.url, &out.token, &out.body, HISTORY_TIMEOUT);
+        let report = lock(engine).history_answer(&out, answer)?;
+        let again = report.again;
+        last = Some(report);
+        if !again {
+            break;
+        }
+    }
+    Ok(last)
+}
+
+/// Exchanges history with the server if it is time to
+/// ([ADR 0043](../../docs/adr/0043-history.md)); call every few seconds.
+pub fn history_tick(engine: &Mutex<Engine>) -> Result<Option<HistoryReport>, ApiError> {
+    // Its own statement: `exchange` locks again.
+    let due = lock(engine).history_due()?;
+    if due {
+        exchange(engine, None, HISTORY_ROUNDS)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Tells the server what the user chose to share.
+fn configure_history(engine: &Mutex<Engine>, choice: Configure) -> Result<Value, ApiError> {
+    if !lock(engine).history_status()?.supported {
+        return Err(refused(
+            "this device is not enrolled, or its server is too old to share history",
+        ));
+    }
+    // An exchange under way ends within its time limit.
+    let mut report = exchange(engine, Some(choice), 1)?;
+    for _ in 0..HISTORY_TIMEOUT.as_millis() / 100 {
+        if report.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        report = exchange(engine, Some(choice), 1)?;
+    }
+    match report {
+        Some(r) if r.outcome == SyncOutcome::Synced => {}
+        Some(r) => return Err(refused(r.message.unwrap_or_default())),
+        None => return Err(refused("another exchange is still under way: try again")),
+    }
+    Ok(json!(lock(engine).history_status()?))
+}
+
 /// The methods [`call`] handles: they block on the network.
-pub const METHODS: &[&str] = &["sync.enroll", "sync.now", "sync.tick"];
+pub const METHODS: &[&str] = &[
+    "sync.enroll",
+    "sync.now",
+    "sync.tick",
+    "history.configure",
+    "history.sync",
+];
 
 /// The methods that reach the server; `None` for every other one, which
 /// [`crate::api::call`] handles.
 ///
 /// - `sync.enroll {url, code, name}` → `{server, device_id, user_name}`
 /// - `sync.now` → the sync's report (`null` while another sync runs)
-/// - `sync.tick`: syncs if due (call every few seconds) → report or `null`
+/// - `sync.tick`: syncs if due, and exchanges history if due (call every
+///   few seconds) → the sync's report or `null`
+/// - `history.configure {detail?, titles?}`: the user's choice, for the
+///   account → `history.status`
+/// - `history.sync`: exchanges history now → its report or `null`
 pub fn call(
     engine: &Mutex<Engine>,
     method: &str,
@@ -285,7 +388,15 @@ pub fn call(
                 Err(e) => Err(e.into()),
             }
         }
-        "sync.tick" => run(true),
+        "sync.tick" => run(true).inspect(|_| {
+            // Not its caller's problem: `history.status` has the error.
+            let _ = history_tick(engine);
+        }),
+        "history.configure" => serde_json::from_value(params.clone())
+            .map_err(|e| ApiError::new(codes::INVALID_PARAMS, e.to_string()))
+            .and_then(|choice| configure_history(engine, choice))
+            .map(Reply::just),
+        "history.sync" => exchange(engine, None, HISTORY_ROUNDS).map(|r| Reply::just(json!(r))),
         _ => return None,
     })
 }
@@ -354,7 +465,8 @@ mod tests {
     impl Server {
         fn sync(&self, kept: &mut Kept, at_secs: i64) -> Result<(u16, String), String> {
             // Without a length the body would be chunked: not read above.
-            kept.post(UnixMillis(at_secs * 1000), &self.url, "token", &json!({}))
+            let now = UnixMillis(at_secs * 1000);
+            kept.post(now, &self.url, "token", &json!({}), TIMEOUT)
         }
 
         /// `(connections, requests)` so far.

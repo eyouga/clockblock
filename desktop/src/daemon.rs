@@ -106,6 +106,23 @@ impl Shared {
         }
     }
 
+    /// Exchanges history with the account's other devices, if due (ADR 0043).
+    /// Blocking, as [`Shared::sync_tick`].
+    pub fn history_tick(&self, last: &mut Option<String>) {
+        let line = match sync::history_tick(&self.engine) {
+            Ok(None) => return,
+            Ok(Some(r)) => match r.message {
+                None => "exchanged".to_owned(),
+                Some(m) => format!("{:?}: {m}", r.outcome),
+            },
+            Err(err) => format!("failed: {}", err.message),
+        };
+        if last.as_deref() != Some(line.as_str()) {
+            log(format_args!("history: {line}"));
+            *last = Some(line);
+        }
+    }
+
     pub fn flush(&self) {
         if let Err(err) = self.engine().flush() {
             log(format_args!("flush failed: {err}"));
@@ -180,19 +197,27 @@ async fn serve(stream: UnixStream, shared: Arc<Shared>) {
     let mut lines = BufReader::new(r).lines();
     let mut events = shared.events.subscribe();
     let mut subscribed = false;
+    // Replies of what waits for the network, in the order they are ready:
+    // the client goes on reporting activity over this connection meanwhile.
+    let (reply, mut replies) = tokio::sync::mpsc::unbounded_channel();
     loop {
         let out = tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(l)) if l.trim().is_empty() => continue,
                 Ok(Some(l)) if reaches_server(&l) => {
-                    let shared = shared.clone();
-                    tokio::task::spawn_blocking(move || shared.handle_line(&l, &mut false))
-                        .await
-                        .unwrap_or(None)
+                    let (shared, reply) = (shared.clone(), reply.clone());
+                    tokio::task::spawn_blocking(move || {
+                        if let Some(v) = shared.handle_line(&l, &mut false) {
+                            // The client may be gone by now.
+                            let _ = reply.send(v);
+                        }
+                    });
+                    continue;
                 }
                 Ok(Some(l)) => shared.handle_line(&l, &mut subscribed),
                 _ => break,
             },
+            Some(v) = replies.recv() => Some(v),
             ev = events.recv(), if subscribed => match ev {
                 Ok(v) => Some(v),
                 Err(broadcast::error::RecvError::Lagged(_)) => Some(notification(
@@ -253,9 +278,10 @@ pub async fn run(socket: PathBuf, shared: Arc<Shared>) -> std::io::Result<()> {
         std::thread::Builder::new()
             .name("sync".into())
             .spawn(move || {
-                let mut last = None;
+                let (mut last, mut last_history) = (None, None);
                 loop {
                     shared.sync_tick(&mut last);
+                    shared.history_tick(&mut last_history);
                     std::thread::sleep(Duration::from_secs(2));
                 }
             })?;
@@ -444,5 +470,30 @@ mod tests {
         }
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Activity has to be heard while an exchange with the server hangs.
+    #[tokio::test]
+    async fn a_slow_server_holds_up_nothing_else() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let (client, daemon) = UnixStream::pair().unwrap();
+        tokio::spawn(serve(daemon, shared().1));
+        let (r, mut w) = client.into_split();
+        let mut replies = BufReader::new(r).lines();
+        let code = json!({ "url": url, "code": "ABCD-EFGH-JKLM", "name": "mac" });
+        for (id, method, params) in [(1, "sync.enroll", code), (2, "status", json!({}))] {
+            let r = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            w.write_all(format!("{r}\n").as_bytes()).await.unwrap();
+        }
+        let first = replies.next_line().await.unwrap().unwrap();
+        assert!(first.contains(r#""id":2"#), "{first}");
+        // It hangs up without an answer.
+        drop(server.accept().unwrap());
+        drop(server);
+        let second: Value =
+            serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(second["id"], 1);
+        assert!(second["error"]["message"].is_string(), "{second}");
     }
 }

@@ -1312,6 +1312,6 @@ pub async fn sync(
 }
 
 #[cfg(test)]
-mod device_tests;
+pub(crate) mod device_tests;
 #[cfg(test)]
 pub(crate) mod tests;

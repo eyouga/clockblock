@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use crate::engine::{ActivityReport, Engine, EngineError, Forget, Notice, TimelineChange};
+use crate::engine::{ActivityReport, Deletion, Engine, EngineError, Notice, TimelineChange, Whose};
 use crate::ports::Target;
 use crate::presets;
 use crate::store::ItemKind;
@@ -108,7 +108,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn just(result: Value) -> Self {
+    pub(crate) fn just(result: Value) -> Self {
         Reply {
             result,
             events: Vec::new(),
@@ -126,6 +126,16 @@ fn bad(e: serde_json::Error) -> ApiError {
 
 /// A parameter that may be left out, but not be of another type: a mistyped
 /// limit must not read as "no limit".
+/// `device`: `all`, `this` or another one's id.
+fn whose(params: &Value, default: Whose) -> Result<Whose, ApiError> {
+    match optional(params, "device", |v| v.as_str().map(str::to_owned))? {
+        None => Ok(default),
+        Some(w) => w
+            .parse()
+            .map_err(|e| ApiError::new(codes::INVALID_PARAMS, format!("device: {e}"))),
+    }
+}
+
 fn optional<T>(
     params: &Value,
     name: &str,
@@ -279,7 +289,8 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                 .as_i64()
                 .map_or(today, |d| d.clamp(0, i64::from(today) + 1) as i32);
             let min_secs = params["min_secs"].as_u64().unwrap_or(0);
-            Reply::just(to_json(&engine.timeline(day, min_secs)?))
+            let whose = whose(params, Whose::This)?;
+            Reply::just(to_json(&engine.timeline(day, min_secs, whose)?))
         }
         "timeline.settings" => Reply::just(to_json(&engine.timeline_settings()?)),
         "timeline.configure" => {
@@ -302,7 +313,8 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
         // everything needs `{all: true}`.
         "timeline.delete" => {
             let day = optional(params, "day", Value::as_i64)?;
-            let mut what = Forget {
+            let mut what = Deletion {
+                whose: whose(params, Whose::All)?,
                 from_ms: optional(params, "from_ms", Value::as_i64)?,
                 to_ms: optional(params, "to_ms", Value::as_i64)?,
                 target: match &params["target"] {
@@ -328,6 +340,8 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
             }
             Reply::just(json!({ "deleted": engine.delete_timeline(&what)? }))
         }
+        // The account's choice and the server are in `crate::sync::call`.
+        "history.status" => Reply::just(to_json(&engine.history_status()?)),
         "pending.list" => Reply::just(to_json(&engine.pending()?)),
         // Enrollment and syncing reach the server: `crate::sync::call`.
         "sync.status" => Reply::just(to_json(&engine.sync_status()?)),
@@ -487,6 +501,8 @@ mod tests {
 
     use clockblock_model::time::{Clock, FakeClock, UnixMillis};
 
+    use clockblock_model::ids::LineageId;
+
     use super::*;
     use crate::engine::EngineConfig;
     use crate::store::Store;
@@ -517,10 +533,21 @@ mod tests {
             .result;
         assert_eq!(
             day["blocks"],
-            json!([ { "source": "zen", "target": { "kind": "domain", "host": "example.org" },
+            json!([ { "device": "this", "source": "zen", "target": { "kind": "domain", "host": "example.org" },
                 "start_ms": 1_797_238_800_000_i64, "end_ms": 1_797_238_820_000_i64,
                 "secs": 20, "covered": false, "more": 0,
                 "lines": [ { "title": "Hello", "url": "https://example.org/a", "secs": 20 } ] } ])
+        );
+        assert_eq!(day["devices"][0]["id"], "this");
+        let all = ask("timeline.get", json!({ "device": "all" })).unwrap();
+        assert_eq!(all.result["secs"], 20);
+        let nobody = json!({ "device": LineageId::random().0 });
+        let r = ask("timeline.get", nobody).unwrap_err();
+        assert_eq!(r.code, codes::NOT_FOUND);
+        let shared = ask("history.status", json!({})).unwrap().result;
+        assert_eq!(
+            (&shared["supported"], &shared["asks"]),
+            (&json!(false), &json!(false))
         );
         let s = ask("timeline.settings", json!({})).unwrap().result;
         assert_eq!((&s["keep"], &s["titles"]), (&json!("1y"), &json!(true)));
@@ -549,6 +576,7 @@ mod tests {
             json!({ "from_ms": "0", "to_ms": 5 }),
             json!({ "target": "example.org" }),
             json!({ "day": 1, "titles_only": "yes" }),
+            json!({ "day": 1, "device": "mine" }),
         ] {
             let r = ask("timeline.delete", wrong.clone());
             assert_eq!(r.unwrap_err().code, codes::INVALID_PARAMS, "{wrong}");

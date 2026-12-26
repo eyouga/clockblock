@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::history::{self, HistoryClock};
 use super::{
     Change, Engine, EngineError, Result, USAGE_DAYS, WindowKey, apply_change, direction_key,
 };
@@ -144,6 +145,8 @@ pub struct Outgoing {
     /// This device's time in each budget window sent.
     usage: HashMap<WindowKey, Duration>,
     resets: Vec<i64>,
+    /// History exchanges over by then.
+    history_answers: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -199,6 +202,10 @@ struct Answer {
     usage: Option<Vec<UsageAnswer>>,
     #[serde(default)]
     server_time_ms: Option<i64>,
+    /// Read apart: rules sync whatever is new in it. Absent from servers
+    /// before 0.0.5.
+    #[serde(default)]
+    history: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +273,22 @@ pub fn clean_server_url(url: &str, http_allowed: bool) -> std::result::Result<St
     Ok(format!("{scheme}://{rest}"))
 }
 
+/// How long to wait after so many failures: 30 s, 1 min, 2 min, 4 min, then
+/// every 5 min.
+pub(super) fn backoff(failures: u32) -> Duration {
+    let n = failures.saturating_sub(1).min(4);
+    SYNC_EVERY.saturating_mul(1 << n).min(MAX_BACKOFF)
+}
+
+/// What a server that didn't do as asked says about it.
+pub(super) fn error_message(status: u16, body: &str) -> String {
+    serde_json::from_str::<ErrorAnswer>(body)
+        .ok()
+        .map(|e| e.message)
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| format!("the server answered {status}"))
+}
+
 fn queued(s: &Store) -> crate::store::Result<usize> {
     Ok(s.outbox()?.len() + s.sync_ops()?.len())
 }
@@ -278,6 +301,15 @@ impl Engine {
     /// The device holds a server's token.
     pub fn enrolled(&self) -> Result<bool> {
         Ok(self.meta_of(TOKEN)?.is_some())
+    }
+
+    /// Its address, and this device's token.
+    pub(super) fn server(&self) -> Result<Option<(String, String)>> {
+        Ok(self.meta_of(URL)?.zip(self.meta_of(TOKEN)?))
+    }
+
+    pub(super) fn device_name(&self) -> Result<Option<String>> {
+        self.meta_of(DEVICE_NAME)
     }
 
     pub fn sync_status(&self) -> Result<SyncStatus> {
@@ -320,6 +352,7 @@ impl Engine {
                 s.delete_meta(k)?;
             }
             s.clear_sync_queue()?;
+            history::joined(s, &e.user_id)?;
             s.audit(
                 now,
                 "sync_enrolled",
@@ -327,6 +360,7 @@ impl Engine {
             )
         })?;
         self.sync_clock = SyncClock::default();
+        self.history_clock = HistoryClock::default();
         // Another server, or another device to it: it has nothing of ours.
         for u in self.usage.values_mut() {
             u.confirmed = false;
@@ -339,7 +373,11 @@ impl Engine {
     pub fn leave_sync(&mut self) -> Result<()> {
         let now = self.clock.now().wall.0;
         let server = self.meta_of(URL)?;
+        let user = self.meta_of(USER)?;
         self.store.transaction(|s| {
+            if let Some(user) = &user {
+                history::left(s, user)?;
+            }
             for k in KEYS {
                 s.delete_meta(k)?;
             }
@@ -347,7 +385,9 @@ impl Engine {
             s.clear_pending_change_ids()?;
             s.audit(now, "sync_left", &json!({ "server": server }))
         })?;
+        self.store.checkpoint()?;
         self.sync_clock = SyncClock::default();
+        self.history_clock = HistoryClock::default();
         Ok(())
     }
 
@@ -370,7 +410,7 @@ impl Engine {
         if self.sync_clock.in_flight {
             return Ok(None);
         }
-        let (Some(url), Some(token)) = (self.meta_of(URL)?, self.meta_of(TOKEN)?) else {
+        let Some((url, token)) = self.server()? else {
             return Ok(None);
         };
         // On disk before it is sent: a crash must not lose what the server
@@ -432,6 +472,7 @@ impl Engine {
             ops: ops.into_iter().map(|(seq, _, _)| seq).collect(),
             usage,
             resets: resets.into_iter().map(|(seq, _, _)| seq).collect(),
+            history_answers: self.history_clock.answers,
         }))
     }
 
@@ -633,9 +674,7 @@ impl Engine {
         } else if ok {
             SYNC_EVERY
         } else {
-            // 30 s, 1 min, 2 min, 4 min, then every 5 min.
-            let n = self.sync_clock.failures.saturating_sub(1).min(4);
-            SYNC_EVERY.saturating_mul(1 << n).min(MAX_BACKOFF)
+            backoff(self.sync_clock.failures)
         };
         self.sync_clock.next_ms = now.wall.0 + wait.as_millis() as i64;
         Ok(report)
@@ -657,6 +696,8 @@ impl Engine {
         if let Some(t) = a.server_time_ms {
             self.sync_clock.heard = Some((now, t));
         }
+        let history = serde_json::from_value(a.history).ok();
+        self.heard_of_history(history, out.history_answers)?;
         // Before the scope: it may move this time to other lineages.
         self.take_usage(out, a.usage.as_deref().unwrap_or_default());
         self.flush()?;
@@ -787,4 +828,4 @@ fn settle(s: &Store, out: &Outgoing) -> crate::store::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

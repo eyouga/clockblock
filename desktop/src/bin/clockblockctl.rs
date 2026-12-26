@@ -33,7 +33,7 @@ enum Cmd {
     /// Apply a rules file (YAML or JSON). Tighter rules apply now; looser
     /// ones wait (24 h by default).
     Apply { file: PathBuf },
-    /// What was in front, from when to when, on this device.
+    /// What was in front, from when to when, on all your devices.
     Timeline {
         /// How many days back (0 = today).
         #[arg(default_value_t = 0)]
@@ -41,6 +41,14 @@ enum Cmd {
         /// Leave out what lasted less than this many seconds.
         #[arg(long, default_value_t = 60)]
         min_secs: u64,
+        /// Only this device's: its name, or `this`.
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Whether your devices share their timelines through the server.
+    History {
+        #[command(subcommand)]
+        action: Option<HistoryAction>,
     },
     /// Print the current rules as a bundle.
     Export,
@@ -151,6 +159,24 @@ enum SyncAction {
     },
 }
 
+#[derive(Subcommand)]
+enum HistoryAction {
+    /// Share the timeline between your devices. The server keeps what each
+    /// of them recorded; whoever runs it can read that.
+    Share {
+        /// How long the server keeps it: a length like 90d or 2y, or
+        /// `forever` (the default, if its admin allows that).
+        #[arg(long)]
+        keep: Option<String>,
+        /// Send titles and page addresses too.
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL")]
+        titles: Option<bool>,
+    },
+    /// Each device keeps its own again. The server deletes what it has
+    /// after a day.
+    Off,
+}
+
 const EXAMPLE: &str = include_str!("../../examples/personal.yaml");
 const EXTENSION_ID: &str = "clockblock@clockblock.invalid";
 const NMH_NAME: &str = "org.clockblock.nmh";
@@ -187,7 +213,10 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
             paths::socket().display()
         )
     })?;
-    if matches!(cmd, Cmd::Enroll { .. } | Cmd::Sync { action: None }) {
+    if matches!(
+        cmd,
+        Cmd::Enroll { .. } | Cmd::Sync { action: None } | Cmd::History { action: Some(_) }
+    ) {
         // Up to a few server round trips.
         c.set_timeout(std::time::Duration::from_secs(90))?;
     }
@@ -201,6 +230,12 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
             return Ok(());
         }
         let server = s["server"].as_str().unwrap_or("the server");
+        if c.call("history.status", json!({}))?["deletions_waiting"] == true {
+            println!(
+                "Something you deleted from the timeline has not reached {server} yet. If you leave \
+                 now, it stays there and on your other devices."
+            );
+        }
         let answer = prompt(&format!(
             "Stop syncing with {server}? The rules stay here; joining again needs a new code. [y/N] "
         ))?;
@@ -223,6 +258,13 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         // The first sync sends this device's rules.
         let r = c.call("sync.now", json!({}))?;
         print_sync(&r);
+        // The account's user was asked on another device.
+        if c.call("history.status", json!({}))?["sharing"] == true {
+            println!(
+                "Your devices share their timeline: this one's is sent too, with what it recorded \
+                 before. To see or change that: clockblockctl history"
+            );
+        }
         return Ok(());
     }
     let (method, params) = match &cmd {
@@ -240,14 +282,38 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
                 std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
             ("bundle.apply", json!({ "text": text }))
         }
-        Cmd::Timeline { days_ago, min_secs } => {
-            let mut params = json!({ "min_secs": min_secs });
+        Cmd::Timeline {
+            days_ago,
+            min_secs,
+            device,
+        } => {
+            let whose = match device.as_deref() {
+                None => "all".to_owned(),
+                Some(name) => device_id(&c.call("history.status", json!({}))?, name)?,
+            };
+            let mut params = json!({ "min_secs": min_secs, "device": whose });
             if *days_ago > 0 {
                 let now = c.call("timeline.get", json!({ "min_secs": u32::MAX }))?;
                 params["day"] = json!(now["today"].as_i64().unwrap_or(0) - i64::from(*days_ago));
             }
             ("timeline.get", params)
         }
+        Cmd::History { action: None } => ("history.status", json!({})),
+        Cmd::History {
+            action: Some(HistoryAction::Share { keep, titles }),
+        } => {
+            let known = c.call("history.status", json!({}))?;
+            // Shared before, then turned off: for ever again, not off.
+            let again = known["detail"] == "off" && keep.is_none();
+            let keep = keep.clone().or(again.then(|| "forever".to_owned()));
+            (
+                "history.configure",
+                json!({ "detail": keep, "titles": titles }),
+            )
+        }
+        Cmd::History {
+            action: Some(HistoryAction::Off),
+        } => ("history.configure", json!({ "detail": "off" })),
         Cmd::Export => ("bundle.export", json!({})),
         Cmd::Pending => ("pending.list", json!({})),
         Cmd::Cancel { id } => ("pending.cancel", json!({ "id": id })),
@@ -341,6 +407,7 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::Explain { .. } => print_explain(&v),
         Cmd::Apply { .. } => print_apply(&v),
         Cmd::Timeline { .. } => print_timeline(&v),
+        Cmd::History { .. } => print_history(&v),
         Cmd::Export => print!("{}", v["text"].as_str().unwrap_or("")),
         Cmd::Pending => print_pending(&v),
         Cmd::Cancel { id } => println!("Withdrawn: pending change #{id}."),
@@ -707,6 +774,86 @@ fn target_list(v: &Value) -> String {
         .join(", ")
 }
 
+/// `this`, or the id of the device with this name.
+fn device_id(status: &Value, name: &str) -> Res<String> {
+    if name == "this" {
+        return Ok(name.to_owned());
+    }
+    let devices = status["devices"].as_array().cloned().unwrap_or_default();
+    let named = |d: &&Value| {
+        d["name"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    let mut found = devices.iter().filter(named);
+    match (found.next(), found.next()) {
+        (Some(d), None) => Ok(d["id"].as_str().unwrap_or_default().to_owned()),
+        (Some(_), Some(_)) => Err(format!("two devices are called {name}").into()),
+        (None, _) => {
+            let names: Vec<_> = devices.iter().filter_map(|d| d["name"].as_str()).collect();
+            Err(format!(
+                "no device called {name}; there is: this{}",
+                names.iter().map(|n| format!(", {n}")).collect::<String>()
+            )
+            .into())
+        }
+    }
+}
+
+fn print_history(v: &Value) {
+    if v["supported"] != true {
+        println!(
+            "{}",
+            if v["outdated"] == true {
+                "The server is too old to share timelines: each device keeps its own."
+            } else {
+                "Not shared: this device is not enrolled, or has not synced yet."
+            }
+        );
+        return;
+    }
+    let s = |k: &str| v[k].as_str().unwrap_or("?");
+    if v["sharing"] == true {
+        println!(
+            "Shared between your devices, {} titles and addresses. The server keeps it: {}.",
+            if v["titles"] == true && v["titles_allowed"] == true {
+                "with"
+            } else {
+                "without"
+            },
+            s("detail")
+        );
+    } else if v["asks"] == true {
+        println!("Not shared. The server can: clockblockctl history share");
+    } else {
+        println!("Not shared: each device keeps its own.");
+    }
+    if let Some(ms) = v["shortens_at_ms"].as_i64() {
+        let when = chrono::DateTime::from_timestamp_millis(ms).map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%F %H:%M")
+                .to_string()
+        });
+        println!(
+            "The server deletes what is older at {}.",
+            when.unwrap_or_default()
+        );
+    }
+    for d in v["devices"].as_array().into_iter().flatten() {
+        println!(
+            "Also here: {} ({})",
+            d["name"].as_str().unwrap_or("?"),
+            d["platform"].as_str().unwrap_or("?")
+        );
+    }
+    if v["waiting"] == true {
+        println!("Some of this device's has not been sent yet.");
+    }
+    if let Some(e) = v["last_error"].as_str() {
+        println!("Problem: {e}");
+    }
+}
+
 fn print_timeline(v: &Value) {
     let time = |k: &Value| {
         chrono::DateTime::from_timestamp_millis(k.as_i64().unwrap_or(0))
@@ -718,18 +865,34 @@ fn print_timeline(v: &Value) {
         v["date"].as_str().unwrap_or(""),
         dur(v["secs"].as_u64().unwrap_or(0))
     );
+    let devices = v["devices"].as_array().cloned().unwrap_or_default();
+    let several = devices.len() > 1;
+    if several {
+        for d in devices.iter().filter(|d| d["secs"].as_u64() > Some(0)) {
+            println!(
+                "  {:>6}  {}",
+                dur(d["secs"].as_u64().unwrap_or(0)),
+                d["name"].as_str().unwrap_or("")
+            );
+        }
+    }
     let blocks = v["blocks"].as_array().into_iter().flatten();
     for b in blocks.filter(|b| b["covered"] != true) {
         let t = &b["target"];
+        let app = t["platform_id"].as_str().unwrap_or("");
+        let on = devices.iter().find(|d| several && d["id"] == b["device"]);
         println!(
-            "{}–{}  {:>6}  {}",
+            "{}–{}  {:>6}  {}{}",
             time(&b["start_ms"]),
             time(&b["end_ms"]),
             dur(b["secs"].as_u64().unwrap_or(0)),
             t["host"]
                 .as_str()
-                .or(t["platform_id"].as_str())
-                .unwrap_or("")
+                .or(v["names"][app].as_str())
+                .unwrap_or(app),
+            on.and_then(|d| d["name"].as_str())
+                .map(|n| format!("  ({n})"))
+                .unwrap_or_default()
         );
         for l in b["lines"].as_array().into_iter().flatten().take(3) {
             let text = l["title"].as_str().or(l["url"].as_str()).unwrap_or("");

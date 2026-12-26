@@ -21,9 +21,9 @@ use crate::audit::Actor;
 use crate::directory::{DEFAULT_CODE_TTL, create_user, issue_code};
 use crate::{AppState, testing};
 
-type Core = Arc<Mutex<Engine>>;
+pub(crate) type Core = Arc<Mutex<Engine>>;
 
-const MAC: &str = r#"
+pub(crate) const MAC: &str = r#"
 format: clockblock.bundle/v1
 categories:
   - id: social
@@ -53,10 +53,10 @@ rules:
     spec: { targets: [ { category: video } ], limit: 45m }
 "#;
 
-struct Server {
+pub(crate) struct Server {
     url: String,
-    state: AppState,
-    clock: Arc<FakeClock>,
+    pub(crate) state: AppState,
+    pub(crate) clock: Arc<FakeClock>,
     stop: Option<oneshot::Sender<()>>,
 }
 
@@ -68,7 +68,7 @@ impl Drop for Server {
     }
 }
 
-async fn server() -> Server {
+pub(crate) async fn server() -> Server {
     let (state, clock) = testing::state().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -104,7 +104,7 @@ impl Server {
             .code
     }
 
-    fn core(&self, bundle: &str) -> Core {
+    pub(crate) fn core(&self, bundle: &str) -> Core {
         let clock: Arc<dyn Clock> = self.clock.clone();
         let mut e = Engine::open(
             Store::in_memory().unwrap(),
@@ -117,7 +117,7 @@ impl Server {
         Arc::new(Mutex::new(e))
     }
 
-    async fn enroll(&self, core: &Core, name: &str) {
+    pub(crate) async fn enroll(&self, core: &Core, name: &str) {
         let (core, url, code, name) = (
             core.clone(),
             self.url.clone(),
@@ -133,7 +133,7 @@ impl Server {
 }
 
 /// Through `sync::call`, as the daemon and the app do.
-async fn sync_now(core: &Core) -> SyncReport {
+pub(crate) async fn sync_now(core: &Core) -> SyncReport {
     let core = core.clone();
     let reply = tokio::task::spawn_blocking(move || {
         sync::call(&core, "sync.now", &Value::Null).expect("a sync method")

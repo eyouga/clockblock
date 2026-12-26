@@ -43,8 +43,8 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 - Default: a year of **detail**: which app or site was in front, from when
   to when, with window titles and page addresses. The user can change it per
   device (`off` to `forever`) and leave titles out. A shorter limit deletes a
-  day later ([ADR 0043](adr/0043-history.md)). For now a device has its own
-  detail only; the other devices' come with the server's part.
+  day later ([ADR 0043](adr/0043-history.md)). If the user shares it, this
+  includes the detail of their other devices, so any day is there offline.
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.
 - Local rollups kept as long as the longest window plus one.
@@ -216,13 +216,17 @@ Each interface ships a fake implementation in `core/testing` for tests.
 - Per-session helper (user agent) for things that need the user session
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.
-- CLI `clockblockctl status | timeline [days ago] | explain <target> |
+- CLI `clockblockctl status | timeline [days ago] [--device <name>] |
+  history [share | off] | explain <target> |
   apply <file> | export | pending | cancel <id> | bypass | test | log | install | uninstall |
   enroll <url> <code> | sync [status | leave]`.
 - Enrolled ([ADR 0039](adr/0039-personal-sync.md)): a `sync` thread asks
   the core every 2 s whether a sync is due (every 30 s, at once after an
-  edit, backing off while the server is unreachable) and runs it; the
-  engine stays unlocked during the network call.
+  edit, backing off while the server is unreachable) and runs it, then the
+  same for the timeline (every 5 min, ten requests in a row at most); the
+  engine stays unlocked during the network calls. A client's request that
+  waits for the server is answered when it is done; the others on its
+  connection don't wait for it.
 
 ## 6. Mobile
 

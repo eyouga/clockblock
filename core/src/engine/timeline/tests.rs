@@ -24,6 +24,7 @@ fn shown(target: Target, title: &str, url: &str) -> Shown {
     let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
     Shown {
         target,
+        name: None,
         title: some(title),
         url: some(url),
     }
@@ -90,10 +91,7 @@ impl T {
 
     fn rows(&mut self) -> Vec<StretchRow> {
         self.engine.flush().unwrap();
-        self.engine
-            .store
-            .stretches(0, i64::MAX, LONGEST_MS)
-            .unwrap()
+        self.engine.store.stretches(0, i64::MAX).unwrap()
     }
 
     /// `(what, title, first second, last second)` of each stretch.
@@ -194,7 +192,7 @@ fn a_silent_source_stops_and_a_long_stretch_is_split() {
     assert_eq!(rows[0].end_ms - rows[0].start_ms, LONGEST_MS);
     assert_eq!(rows[1].start_ms, rows[0].end_ms);
     // Shown as one.
-    let day = t.engine.timeline(DAY, 0).unwrap();
+    let day = t.engine.timeline(DAY, 0, Whose::This).unwrap();
     assert_eq!(day.blocks.len(), 1);
     assert_eq!(day.blocks[0].secs, 13 * 3600);
 }
@@ -314,7 +312,7 @@ fn the_timeline_shows_blocks_with_their_titles() {
     t.on(app("music", "Song"), 20);
     t.away(60);
     t.on(app("mail", "Inbox"), 200);
-    let all = t.engine.timeline(DAY, 0).unwrap();
+    let all = t.engine.timeline(DAY, 0, Whose::This).unwrap();
     assert_eq!((all.today, all.date.as_str()), (DAY, "2026-12-14"));
     assert_eq!(all.first_day, Some(DAY));
     assert_eq!(all.end_ms - all.start_ms, DAY_MS);
@@ -323,7 +321,7 @@ fn the_timeline_shows_blocks_with_their_titles() {
     assert_eq!(all.blocks.len(), 3);
     assert_eq!((all.short_blocks, all.short_secs), (0, 0));
     // Without the short visit, mail before and after it is one block.
-    let long = t.engine.timeline(DAY, 60).unwrap();
+    let long = t.engine.timeline(DAY, 60, Whose::This).unwrap();
     assert_eq!((long.short_blocks, long.short_secs), (1, 20));
     let [mail] = long.blocks.as_slice() else {
         panic!("{:?}", long.blocks)
@@ -337,7 +335,7 @@ fn the_timeline_shows_blocks_with_their_titles() {
         .collect();
     assert_eq!(lines, [("Inbox", 400), ("Holidays", 300)]);
     // Nothing on the day before.
-    let before = t.engine.timeline(DAY - 1, 0).unwrap();
+    let before = t.engine.timeline(DAY - 1, 0, Whose::This).unwrap();
     assert_eq!((before.secs, before.blocks.len()), (0, 0));
 }
 
@@ -349,7 +347,7 @@ fn a_browser_steps_back_for_its_sites() {
         vec![page("https://docs.rs/serde", "serde")],
         120,
     );
-    let day = t.engine.timeline(DAY, 0).unwrap();
+    let day = t.engine.timeline(DAY, 0, Whose::This).unwrap();
     assert_eq!(day.secs, 120); // at once, counted once
     let covered: Vec<_> = day.blocks.iter().map(|b| (&b.target, b.covered)).collect();
     assert!(covered.contains(&(&Target::app(ZEN), true)));
@@ -357,7 +355,7 @@ fn a_browser_steps_back_for_its_sites() {
     // Without the extension the browser is all there is to show.
     let mut t = T::new();
     t.on(app(ZEN, ""), 120);
-    assert!(!t.engine.timeline(DAY, 0).unwrap().blocks[0].covered);
+    assert!(!t.engine.timeline(DAY, 0, Whose::This).unwrap().blocks[0].covered);
 }
 
 #[test]
@@ -366,7 +364,7 @@ fn a_stretch_over_the_day_start_counts_for_both_days() {
     t.clock.advance(Duration::from_secs(18 * 3600 - 600)); // 03:50
     t.on(app("game", ""), 1200);
     for day in [DAY, DAY + 1] {
-        let d = t.engine.timeline(day, 0).unwrap();
+        let d = t.engine.timeline(day, 0, Whose::This).unwrap();
         assert_eq!((d.secs, d.blocks[0].secs), (600, 600), "{day}");
     }
 }
@@ -388,7 +386,7 @@ fn detail_goes_on_after_a_restart() {
         t.engine.set_timeline(full(&["youtube.com"])).unwrap();
     }
     let mut e = open(Store::open(&path).unwrap(), &clock);
-    let day = e.timeline(DAY, 0).unwrap();
+    let day = e.timeline(DAY, 0, Whose::This).unwrap();
     assert_eq!((day.blocks.len(), day.blocks[0].secs), (1, 120));
     let s = e.timeline_settings().unwrap();
     assert_eq!(s.keep, Keep::Forever);
@@ -460,9 +458,9 @@ fn titles_can_be_left_out_and_deleted_alone() {
     );
     let gone = t
         .engine
-        .delete_timeline(&Forget {
+        .delete_timeline(&Deletion {
             titles_only: true,
-            ..Forget::default()
+            ..Deletion::default()
         })
         .unwrap();
     assert_eq!((gone, t.texts()), (1, 0));
@@ -476,11 +474,11 @@ fn deletes_a_period_a_target_or_everything() {
     t.on(app("mail", "Inbox"), 100);
     t.on(app("notes", "List"), 100);
     // The middle of one stretch: both ends stay.
-    let period = |from, to, target| Forget {
+    let period = |from, to, target| Deletion {
         from_ms: at(from),
         to_ms: at(to),
         target,
-        titles_only: false,
+        ..Deletion::default()
     };
     t.engine.delete_timeline(&period(20, 50, None)).unwrap();
     assert_eq!(
@@ -501,15 +499,15 @@ fn deletes_a_period_a_target_or_everything() {
             row("notes", "List", 120, 200),
         ]
     );
-    let mail = Forget {
+    let mail = Deletion {
         target: Some(Target::app("mail")),
-        ..Forget::default()
+        ..Deletion::default()
     };
     assert_eq!(t.engine.delete_timeline(&mail).unwrap(), 2);
     assert_eq!(t.texts(), 1);
     // Recording goes on, as a new stretch.
     t.on(app("notes", "List"), 30);
-    assert_eq!(t.engine.delete_timeline(&Forget::default()).unwrap(), 2);
+    assert_eq!(t.engine.delete_timeline(&Deletion::default()).unwrap(), 2);
     t.on(app("notes", "List"), 30);
     assert_eq!(t.seen(), [row("notes", "List", 230, 260)]);
     // The hourly screen time stays, and the log says no titles.
@@ -537,7 +535,7 @@ fn deleted_titles_are_gone_from_the_file() {
         })
     };
     assert!(holds());
-    t.engine.delete_timeline(&Forget::default()).unwrap();
+    t.engine.delete_timeline(&Deletion::default()).unwrap();
     assert!(!holds());
     std::fs::remove_dir_all(&dir).unwrap();
 }
