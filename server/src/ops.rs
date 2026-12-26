@@ -13,7 +13,7 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::db::{DbError, migrate};
+use crate::db::{self, DbError, migrate};
 
 /// How long `/readyz` waits for the database.
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -52,11 +52,11 @@ fn not_ready(reason: &str) -> (StatusCode, Json<Value>) {
 
 async fn ready(state: &AppState) -> Result<(), &'static str> {
     let client = state.pool.get().await.map_err(|e| {
-        tracing::warn!("readiness: {e}");
+        tracing::warn!("readiness: {}", db::whole(&e));
         "database unreachable"
     })?;
     let status = migrate::status(&client).await.map_err(|e| {
-        tracing::warn!("readiness: {e}");
+        tracing::warn!("readiness: {}", db::whole(&e));
         "database unreachable"
     })?;
     if status.is_current() {

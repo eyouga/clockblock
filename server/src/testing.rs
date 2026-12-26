@@ -128,6 +128,13 @@ async fn connect_admin(config: &tokio_postgres::Config) -> tokio_postgres::Clien
     }
 }
 
+/// Settings for the maintenance database of the test PostgreSQL, once it
+/// takes connections.
+pub async fn admin() -> tokio_postgres::Config {
+    connect_admin(&cluster().admin).await;
+    cluster().admin.clone()
+}
+
 /// A new, empty database (no migrations).
 pub async fn empty_database() -> Pool {
     let cluster = cluster();

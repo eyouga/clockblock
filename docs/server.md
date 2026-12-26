@@ -191,6 +191,10 @@ answer "why is this blocked / allowed".
   as a separate job (`migrate`, Helm hook). Without `--migrate`, `serve`
   refuses pending migrations. Every command refuses a database that a newer
   server migrated, or whose applied migrations differ from the binary's.
+- Starting: `serve` waits up to 15 s for the database to take connections
+  (they may start together), then exits with the cause; a wrong password or a
+  missing database fails at once. Once running it reconnects by itself, and
+  `/readyz` says `503` meanwhile.
 - Probes: `/healthz` (process up, never touches the database), `/readyz`
   (database answers within 2 s and has this server's schema; `503` with a
   generic reason otherwise, details in the log).

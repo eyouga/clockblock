@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{self, AuthError, DeviceAuth};
-use crate::db::DbError;
+use crate::db::{self, DbError};
 use crate::directory::{self, DirectoryError, EnrollError, EnrollRequest};
 use crate::net::{self, TooMany};
 use crate::scope::{self, SyncError, SyncRequest, SyncResponse};
@@ -107,7 +107,7 @@ impl IntoResponse for ApiError {
 
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
-        tracing::error!("{e}");
+        tracing::error!("{}", db::whole(&e));
         ApiError::Internal
     }
 }
@@ -145,7 +145,7 @@ impl From<DirectoryError> for ApiError {
             DirectoryError::Invalid(m) => ApiError::BadRequest(m),
             DirectoryError::Db(e) => e.into(),
             other => {
-                tracing::error!("{other}");
+                tracing::error!("{}", db::whole(&other));
                 ApiError::Internal
             }
         }

@@ -136,7 +136,7 @@ fn main() -> ExitCode {
     match runtime.block_on(run(args.command, config)) {
         Ok(code) => code,
         Err(e) => {
-            tracing::error!("{e}");
+            tracing::error!("{}", db::whole(&*e));
             ExitCode::FAILURE
         }
     }
@@ -148,6 +148,7 @@ async fn run(command: Cmd, config: Config) -> Result<ExitCode, Box<dyn Error>> {
     match command {
         Cmd::Serve { migrate } => {
             let state = AppState::new(pool.clone(), clock, &config)?;
+            db::wait(&pool, db::START_PATIENCE).await?;
             migrate::prepare(&pool, migrate).await?;
             let instance = ops::instance_id(&*pool.get().await?).await?;
             let listener = TcpListener::bind(config.listen).await?;

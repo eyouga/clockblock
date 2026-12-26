@@ -23,7 +23,7 @@ use crate::audit::Actor;
 use crate::auth::oidc::{Attempt, CALLBACK_PATH, OidcError};
 use crate::auth::same_secret;
 use crate::auth::session::{self, SignInError, WebSession};
-use crate::db::DbError;
+use crate::db::{self, DbError};
 use crate::directory::{self, DEFAULT_CODE_TTL, Device, DirectoryError, IssuedCode, User};
 use crate::net::{self, TooMany};
 
@@ -477,7 +477,7 @@ impl From<OidcError> for Problem {
 
 impl From<DbError> for Problem {
     fn from(e: DbError) -> Self {
-        tracing::error!("{e}");
+        tracing::error!("{}", db::whole(&e));
         Problem::Internal
     }
 }
@@ -490,7 +490,7 @@ impl From<deadpool_postgres::PoolError> for Problem {
 
 impl From<DirectoryError> for Problem {
     fn from(e: DirectoryError) -> Self {
-        tracing::error!("{e}");
+        tracing::error!("{}", db::whole(&e));
         Problem::Internal
     }
 }

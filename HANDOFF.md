@@ -64,7 +64,7 @@ offers premade categories.
   `nix build .#server-image` makes the container image (ADR 0040); a
   `server-v*` tag publishes it. How a cluster deploys it isn't in
   this repository.
-  In use since 2026-12-26 (0.0.3): the owner signs in on the web, and their
+  In use since 2026-12-26: the owner signs in on the web, and their
   Mac and phone sync with it.
 
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
@@ -84,12 +84,12 @@ PostgreSQL from the dev shell; to run the server by hand:
 
 ## Next
 
-1. Combined budgets: image 0.0.4 is published and the owner's Mac has the
-   new build (2026-12-26). The server (deployed from another repository) and
-   the phone still have to be updated; then try them for real. After that:
-   history (docs/open-questions.md, Q15) or slice 5; debt can wait. Also open
-   on the server: link codes and re-validation (ADR 0041), and the Mac
-   helper's view of syncing.
+1. History (docs/open-questions.md, Q15), then slice 5; debt can wait.
+   Combined budgets are in use on the owner's server (0.0.4), Mac and phone
+   since 2026-12-26. Not in an image yet: the server waits for its database
+   when it starts, and logs why it can't reach it. Also open on the server:
+   link codes and re-validation (ADR 0041), and the Mac helper's view of
+   syncing.
 2. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
 3. The owner is dogfooding on the Mac and the phone. Fix what comes up.

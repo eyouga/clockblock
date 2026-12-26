@@ -9,7 +9,7 @@ use clockblock_model::time::UnixMillis;
 
 use crate::auth::oidc::Provider;
 use crate::config::{Config, encrypted_or_local};
-use crate::db::{DbError, Pool, migrate};
+use crate::db::{self, DbError, Pool, migrate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -103,7 +103,7 @@ pub async fn database(pool: &Pool) -> Finding {
     let (version, status) = match look.await {
         Ok(found) => found,
         Err(e) => {
-            let why = whole(&e);
+            let why = db::whole(&e);
             let why = why.strip_prefix("database: ").unwrap_or(&why);
             return Finding::new(Level::Broken, "database", why);
         }
@@ -126,19 +126,6 @@ pub async fn database(pool: &Pool) -> Finding {
         "database",
         format!("PostgreSQL {version}, schema current"),
     )
-}
-
-/// "database: error connecting to server" says little without its cause.
-fn whole(e: &dyn std::error::Error) -> String {
-    let mut text = e.to_string();
-    let mut cause = e.source();
-    while let Some(c) = cause {
-        if !text.contains(&c.to_string()) {
-            text = format!("{text}: {c}");
-        }
-        cause = c.source();
-    }
-    text
 }
 
 pub async fn provider(provider: &Arc<Provider>, now: UnixMillis) -> Vec<Finding> {
