@@ -68,3 +68,4 @@ Read in this order:
 | [0039](adr/0039-personal-sync.md) | Personal sync: the server holds the scope, devices edit optimistically (proposed) |
 | [0040](adr/0040-container-image.md) | Container image: one static binary, built with Nix (proposed) |
 | [0041](adr/0041-web-sign-in-and-hardening.md) | Web sign-in by the OIDC standards, sessions, limits, `check` (proposed) |
+| [0042](adr/0042-combined-budgets.md) | Combined budgets: counters with spans, exchanged on every sync (proposed) |
