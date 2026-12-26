@@ -56,6 +56,7 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    scope, later ones merge. Built: `POST /api/v1/sync`, enrolled mode in
    the core (outbox, adopting the server's scope), the daemon's sync
    thread and `clockblockctl enroll | sync`, More → Server on Android.
+   In use on the owner's devices since 2026-12-26.
    Next: the Mac helper's view of it. HTTP polling first; `/sync/v1` and
    the handshake later.
 4. **Combined budgets**: counters, aggregates, leases, offline allowance,

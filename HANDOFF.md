@@ -1,6 +1,6 @@
 # Handoff
 
-## State (2026-12-16): working prototype, server started
+## State (2026-12-26): working prototype, server in use
 
 ADR 0028 switched to **local first**. Usable standalone clients exist on
 macOS (with the Zen/Firefox extension) and Android, and the owner runs them
@@ -60,6 +60,8 @@ offers premade categories.
   `nix build .#server-image` makes the container image (ADR 0040); a
   `server-v*` tag publishes it. How a cluster deploys it isn't in
   this repository.
+  In use since 2026-12-26 (0.0.3): the owner signs in on the web, and their
+  Mac and phone sync with it.
 
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.
@@ -78,11 +80,10 @@ PostgreSQL from the dev shell; to run the server by hand:
 
 ## Next
 
-1. Run the server for real, with sign-in, and move the owner's Mac and phone
-   to it (`clockblockctl sync leave`, then `enroll`; More → Server on the
-   phone) with codes from the page. Both tried slice 3 against a server on
-   the Mac, which no longer runs. Then link codes and re-validation (ADR
-   0041), the Mac helper's view of syncing, and slice 4 (combined budgets).
+1. Slice 4, combined budgets: until then the devices share rules, but each
+   counts its own time, so a budget is per device. Also open on the server:
+   link codes and re-validation (ADR 0041), and the Mac helper's view of
+   syncing.
 2. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
 3. The owner is dogfooding on the Mac and the phone. Fix what comes up.
