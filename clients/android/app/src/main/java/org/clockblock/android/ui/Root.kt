@@ -103,6 +103,7 @@ fun AppRoot(m: ControlCenter) {
                 Page.Changes -> ChangesScreen(m)
                 Page.Settings -> SettingsScreen(m)
                 Page.Server -> ServerScreen(m)
+                Page.Timeline -> TimelineScreen(m)
                 null -> when (m.tab) {
                     Tab.Today -> TodayScreen(m)
                     Tab.ScreenTime -> ScreenTimeScreen(m)
@@ -158,6 +159,7 @@ private fun title(m: ControlCenter, page: Page?): String = when (page) {
     Page.Changes -> "Changes"
     Page.Settings -> "Settings"
     Page.Server -> "Server"
+    Page.Timeline -> "Timeline"
     null -> if (m.tab == Tab.Today) "Clockblock" else m.tab.title
 }
 

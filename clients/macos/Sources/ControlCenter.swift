@@ -7,11 +7,12 @@ import AppKit
 import SwiftUI
 
 enum Pane: String, CaseIterable, Identifiable, Hashable {
-    case today, screenTime, rules, categories, changes, settings
+    case today, timeline, screenTime, rules, categories, changes, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .today: return "Today"
+        case .timeline: return "Timeline"
         case .screenTime: return "Screen Time"
         case .rules: return "Rules"
         case .categories: return "Categories"
@@ -22,6 +23,7 @@ enum Pane: String, CaseIterable, Identifiable, Hashable {
     var icon: String {
         switch self {
         case .today: return "sun.max"
+        case .timeline: return "calendar.day.timeline.left"
         case .screenTime: return "chart.bar.xaxis"
         case .rules: return "list.bullet.rectangle"
         case .categories: return "square.grid.2x2"
@@ -73,6 +75,13 @@ final class ControlCenter: ObservableObject {
     @Published var span: Span = .day { didSet { refreshScreen() } }
     /// Last day of the shown range; nil = today.
     @Published var endDay: Int? { didSet { refreshScreen() } }
+    /// `timeline.get` (ADR 0043).
+    @Published var timeline: JSON = .null
+    @Published var timelineSettings: JSON = .null
+    /// The day shown; nil = today.
+    @Published var timelineDay: Int? { didSet { refreshTimeline() } }
+    /// Also visits under a minute.
+    @Published var timelineShort = false { didSet { refreshTimeline() } }
     @Published var selectedRule: String?
     @Published var selectedCategory: String?
     @Published var review: ReviewReport?
@@ -101,6 +110,7 @@ final class ControlCenter: ObservableObject {
         refreshBundle()
         refreshHistory()
         refreshScreen()
+        refreshTimelineSettings()
         client.call("dev.get") { [weak self] r in
             if case .success(let v) = r { self?.devAvailable = JSON(v)["available"].bool == true }
         }
@@ -119,6 +129,7 @@ final class ControlCenter: ObservableObject {
             if case .success(let v) = r { self?.todayScreen = JSON(v) }
         }
         if endDay == nil { refreshScreen() }
+        if pane == .timeline && timelineDay == nil { refreshTimeline() }
     }
 
     func refreshStatus() {
@@ -152,6 +163,39 @@ final class ControlCenter: ObservableObject {
             let j = JSON(v)
             self.screen = j
             if self.endDay == nil && self.span == .day { self.todayScreen = j }
+        }
+    }
+
+    func refreshTimeline() {
+        var params: [String: Any] = ["min_secs": timelineShort ? 0 : 60]
+        if let day = timelineDay { params["day"] = day }
+        client.call("timeline.get", params) { [weak self] r in
+            if case .success(let v) = r { self?.timeline = JSON(v) }
+        }
+    }
+
+    func refreshTimelineSettings() {
+        client.call("timeline.settings") { [weak self] r in
+            if case .success(let v) = r { self?.timelineSettings = JSON(v) }
+        }
+    }
+
+    /// At once: what this Mac keeps is no rule.
+    func configureTimeline(_ params: [String: Any]) {
+        client.call("timeline.configure", params) { [weak self] r in
+            switch r {
+            case .success(let v): self?.timelineSettings = JSON(v)
+            case .failure(let e): self?.errorMessage = e.description
+            }
+            self?.refreshTimeline()
+        }
+    }
+
+    func deleteTimeline(_ params: [String: Any]) {
+        client.call("timeline.delete", params) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshTimeline()
+            self?.refreshTimelineSettings()
         }
     }
 

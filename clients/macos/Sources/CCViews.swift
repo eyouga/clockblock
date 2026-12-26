@@ -46,6 +46,7 @@ struct RootView: View {
     @ViewBuilder private var pane: some View {
         switch m.pane ?? .today {
         case .today: TodayView()
+        case .timeline: TimelineView()
         case .screenTime: ScreenTimeView()
         case .rules: RulesView()
         case .categories: CategoriesView()

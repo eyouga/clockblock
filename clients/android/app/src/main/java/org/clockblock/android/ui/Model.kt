@@ -49,6 +49,7 @@ sealed interface Page {
     data object Changes : Page
     data object Settings : Page
     data object Server : Page
+    data object Timeline : Page
 }
 
 /** What saving would do, from a dry run. */
@@ -81,6 +82,19 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         private set
     /** Last day of the shown range; null = today. */
     var endDay by mutableStateOf<Int?>(null)
+        private set
+    /** `timeline.get` and `timeline.settings` (ADR 0043). */
+    var timeline by mutableStateOf<JsonElement>(JsonNull)
+        private set
+    var timelineSettings by mutableStateOf<JsonElement>(JsonNull)
+        private set
+
+    /** The day shown; null = today. */
+    var timelineDay by mutableStateOf<Int?>(null)
+        private set
+
+    /** Also visits under a minute. */
+    var timelineShort by mutableStateOf(false)
         private set
     var review by mutableStateOf<ReviewReport?>(null)
     var error by mutableStateOf<String?>(null)
@@ -157,6 +171,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             refreshBundle()
             refreshHistory()
             refreshScreen()
+            refreshTimelineSettings()
             if (presets.isEmpty()) call("presets.list")?.let { presets = it.arr }
             call("dev.get")?.let { devAvailable = it["available"].bool == true }
         }
@@ -171,6 +186,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
                 refreshStatus()
                 call("screentime.get", jobj("days" to 1))?.let { todayScreen = it }
                 if (endDay == null) refreshScreen()
+                if (pages.lastOrNull() == Page.Timeline && timelineDay == null) refreshTimeline()
                 delay(5000)
             }
         }
@@ -209,6 +225,41 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         this.span = span
         this.endDay = endDay
         viewModelScope.launch { refreshScreen() }
+    }
+
+    // MARK: timeline (ADR 0043)
+
+    private suspend fun refreshTimeline() {
+        val params = jobj("day" to timelineDay, "min_secs" to if (timelineShort) 0 else 60)
+        timeline = call("timeline.get", params) ?: return
+    }
+
+    fun showDay(day: Int?) {
+        timelineDay = day
+        viewModelScope.launch { refreshTimeline() }
+    }
+
+    fun showShort(on: Boolean) {
+        timelineShort = on
+        viewModelScope.launch { refreshTimeline() }
+    }
+
+    private suspend fun refreshTimelineSettings() {
+        timelineSettings = call("timeline.settings") ?: return
+    }
+
+    fun configureTimeline(params: JsonElement) {
+        viewModelScope.launch {
+            timelineSettings = call("timeline.configure", params) ?: return@launch
+        }
+    }
+
+    fun deleteTimeline(params: JsonElement) {
+        viewModelScope.launch {
+            call("timeline.delete", params)
+            refreshTimeline()
+            refreshTimelineSettings()
+        }
     }
 
     // MARK: saving

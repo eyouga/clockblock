@@ -523,6 +523,7 @@ struct SettingsView: View {
                            footer: "System apps and clockblock itself are always left alone.")
             AppListSection(title: "Browsers with the clockblock extension", apps: settings.field("browsers"),
                            footer: "While their extension is connected, focus mode judges their tabs instead of the whole browser.")
+            TimelineSection()
             Section("Rules file") {
                 HStack {
                     Button("Export…") { exportFile() }

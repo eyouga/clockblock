@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.ViewTimeline
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -89,6 +90,13 @@ fun ScreenTimeScreen(m: ControlCenter) {
             TextButton({ m.setRange(endDay = null) }, Modifier.align(Alignment.CenterHorizontally)) { Text("Back to today") }
         }
         Chart(s)
+        SectionCard {
+            NavRow(Icons.Outlined.ViewTimeline, "Timeline", "What was in front, from when to when") {
+                // The day looked at, or the last one of the range.
+                m.showDay(m.endDay)
+                m.open(Page.Timeline)
+            }
+        }
         val cats = s["categories"].arr
         if (cats.isNotEmpty()) {
             SectionCard("Categories", Icons.Outlined.Category) {

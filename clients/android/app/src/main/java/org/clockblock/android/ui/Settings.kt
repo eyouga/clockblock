@@ -86,7 +86,7 @@ fun MoreScreen(m: ControlCenter) {
 }
 
 @Composable
-private fun NavRow(icon: ImageVector, title: String, subtitle: String, badge: Int = 0, onClick: () -> Unit) {
+fun NavRow(icon: ImageVector, title: String, subtitle: String, badge: Int = 0, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(16.dp))
@@ -153,6 +153,7 @@ fun SettingsScreen(m: ControlCenter) {
             "Focus mode never blocks", s.field("focus_exempt_apps"),
             "The phone, settings, the launcher, keyboards and clockblock are always left alone.",
         )
+        TimelineSection(m)
         if (m.devAvailable) DevSection(m)
         SectionCard("Rules file", footer = "The same rules as a YAML file, for backups or editing by hand. Importing shows what changes before saving.") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
