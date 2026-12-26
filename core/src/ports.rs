@@ -47,6 +47,13 @@ pub enum ActivityState {
     BackgroundMedia,
 }
 
+impl ActivityState {
+    /// Whether time in this state counts.
+    pub fn counts(self) -> bool {
+        matches!(self, Self::Active | Self::BackgroundMedia)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActivityEvent {
     /// Stamped by the core when it receives the event (adapters may run in

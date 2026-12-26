@@ -8,10 +8,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use clockblock_model::ids::LineageId;
+use clockblock_model::target::Target;
 use clockblock_model::usage::{Counter, Spans};
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -105,6 +106,27 @@ CREATE TABLE usage_resets (
     window_day INTEGER NOT NULL);
 ",
     ),
+    (
+        5,
+        // Detail (ADR 0043): what was in front, from when to when. Titles
+        // and addresses repeat a lot, so each text is stored once.
+        "
+CREATE TABLE texts (
+    id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL UNIQUE);
+CREATE TABLE stretches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    offset_secs INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('app', 'domain')),
+    target TEXT NOT NULL,
+    title INTEGER REFERENCES texts (id),
+    url INTEGER REFERENCES texts (id));
+CREATE INDEX stretches_start ON stretches (start_ms);
+",
+    ),
 ];
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -180,6 +202,26 @@ pub struct ScreenRow {
     pub ms: i64,
 }
 
+/// One app or site in front of one source, from start to end (ADR 0043).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StretchRow {
+    pub source: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// The device's offset from UTC then: a trip abroad shows local time.
+    pub offset_secs: i32,
+    pub target: Target,
+    pub title: Option<String>,
+    pub url: Option<String>,
+}
+
+fn target_key(t: &Target) -> (&str, &str) {
+    match t {
+        Target::App { platform_id } => ("app", platform_id),
+        Target::Domain { host } => ("domain", host),
+    }
+}
+
 /// One applied change, with the definitions before and after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
@@ -221,6 +263,8 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Deleted titles are overwritten, not just unlinked (ADR 0043).
+        conn.pragma_update(None, "secure_delete", "ON")?;
         conn.execute_batch(SCHEMA)?;
         let mut s = Store { conn };
         let current: i64 = s
@@ -747,6 +791,166 @@ impl Store {
             .execute("DELETE FROM screen_time WHERE day < ?1", [before_day])
     }
 
+    // ---- detail (ADR 0043) --------------------------------------------------------
+
+    /// Adds a stretch; returns its row, to move its end with
+    /// [`Store::extend_stretch`].
+    pub fn add_stretch(&self, s: &StretchRow) -> Result<i64> {
+        let text = |t: &Option<String>| -> Result<Option<i64>> {
+            let Some(t) = t else { return Ok(None) };
+            self.conn
+                .execute("INSERT OR IGNORE INTO texts (text) VALUES (?1)", [t])?;
+            self.conn
+                .query_row("SELECT id FROM texts WHERE text = ?1", [t], |r| r.get(0))
+                .map(Some)
+        };
+        let (kind, target) = target_key(&s.target);
+        self.conn.execute(
+            "INSERT INTO stretches (source, start_ms, end_ms, offset_secs, kind, target, title, url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                s.source,
+                s.start_ms,
+                s.end_ms,
+                s.offset_secs,
+                kind,
+                target,
+                text(&s.title)?,
+                text(&s.url)?,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn extend_stretch(&self, id: i64, end_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE stretches SET end_ms = ?2 WHERE id = ?1",
+            [id, end_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Stretches that overlap `from..to`, by start. None is longer than
+    /// `longest`, which keeps the search to a small part of the table.
+    pub fn stretches(&self, from: i64, to: i64, longest: i64) -> Result<Vec<StretchRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT s.source, s.start_ms, s.end_ms, s.offset_secs, s.kind, s.target, t.text, u.text
+             FROM stretches s
+             LEFT JOIN texts t ON t.id = s.title
+             LEFT JOIN texts u ON u.id = s.url
+             WHERE s.start_ms >= ?1 - ?3 AND s.start_ms < ?2 AND s.end_ms > ?1
+             ORDER BY s.start_ms, s.id",
+        )?;
+        st.query_map([from, to, longest], |r| {
+            let kind: String = r.get(4)?;
+            let target: String = r.get(5)?;
+            Ok(StretchRow {
+                source: r.get(0)?,
+                start_ms: r.get(1)?,
+                end_ms: r.get(2)?,
+                offset_secs: r.get(3)?,
+                target: if kind == "app" {
+                    Target::App {
+                        platform_id: target,
+                    }
+                } else {
+                    Target::Domain { host: target }
+                },
+                title: r.get(6)?,
+                url: r.get(7)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// How many stretches there are, and when the first began.
+    pub fn stretch_stats(&self) -> Result<(u64, Option<i64>)> {
+        self.conn
+            .query_row("SELECT COUNT(*), MIN(start_ms) FROM stretches", [], |r| {
+                Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get(1)?))
+            })
+    }
+
+    /// Stretches that ended before `cutoff`.
+    pub fn stretches_before(&self, cutoff: i64) -> Result<u64> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM stretches WHERE start_ms < ?1 AND end_ms <= ?1",
+            [cutoff],
+            |r| Ok(r.get::<_, i64>(0)?.max(0) as u64),
+        )
+    }
+
+    /// Deletes stretches that ended before `cutoff`, with their texts.
+    pub fn prune_stretches(&self, cutoff: i64) -> Result<u64> {
+        let n = self.conn.execute(
+            "DELETE FROM stretches WHERE start_ms < ?1 AND end_ms <= ?1",
+            [cutoff],
+        )?;
+        self.forget_texts(n)?;
+        Ok(n as u64)
+    }
+
+    /// Deletes detail between two times, of one target or of all. A stretch
+    /// that reaches outside keeps the part outside.
+    pub fn delete_stretches(&self, from: i64, to: i64, target: Option<&Target>) -> Result<u64> {
+        let (kind, id) = target.map(target_key).unzip();
+        let p = params![from, to, kind, id];
+        const WHICH: &str = "(?3 IS NULL OR (kind = ?3 AND target = ?4))";
+        let run = |sql: &str| self.conn.execute(&format!("{sql} AND {WHICH}"), p);
+        // Around the whole period: the part after becomes a stretch.
+        run(
+            "INSERT INTO stretches (source, start_ms, end_ms, offset_secs, kind, target, title, url)
+             SELECT source, ?2, end_ms, offset_secs, kind, target, title, url
+             FROM stretches WHERE start_ms < ?1 AND end_ms > ?2",
+        )?;
+        let cut = run("UPDATE stretches SET end_ms = ?1 WHERE start_ms < ?1 AND end_ms > ?1")?;
+        let begun = run(
+            "UPDATE stretches SET start_ms = ?2 WHERE start_ms >= ?1 AND start_ms < ?2 AND end_ms > ?2",
+        )?;
+        let whole = run("DELETE FROM stretches WHERE start_ms >= ?1 AND end_ms <= ?2")?;
+        self.forget_texts(whole)?;
+        Ok((cut + begun + whole) as u64)
+    }
+
+    /// Deletes titles and addresses only, of the same stretches.
+    pub fn delete_texts(&self, from: i64, to: i64, target: Option<&Target>) -> Result<u64> {
+        let (kind, id) = target.map(target_key).unzip();
+        let n = self.conn.execute(
+            "UPDATE stretches SET title = NULL, url = NULL
+             WHERE start_ms < ?2 AND end_ms > ?1 AND (title IS NOT NULL OR url IS NOT NULL)
+               AND (?3 IS NULL OR (kind = ?3 AND target = ?4))",
+            params![from, to, kind, id],
+        )?;
+        self.forget_texts(n)?;
+        Ok(n as u64)
+    }
+
+    /// Drops texts no stretch uses any more, if any stretch lost some.
+    fn forget_texts(&self, changed: usize) -> Result<()> {
+        if changed > 0 {
+            self.conn.execute(
+                "DELETE FROM texts WHERE id NOT IN (
+                     SELECT title FROM stretches WHERE title IS NOT NULL
+                     UNION SELECT url FROM stretches WHERE url IS NOT NULL)",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn count_texts(&self) -> i64 {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM texts", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Empties the write-ahead log, where deleted rows would stay readable.
+    pub fn checkpoint(&self) -> Result<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    }
+
     // ---- usage ------------------------------------------------------------------
 
     pub fn usage(&self, since_day: i32) -> Result<Vec<UsageRow>> {
@@ -932,7 +1136,8 @@ mod tests {
         )
         .unwrap();
         let s = Store::init(conn).unwrap();
-        assert_eq!(s.meta("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(s.meta("schema_version").unwrap().as_deref(), Some("5"));
+        assert_eq!(s.stretch_stats().unwrap(), (0, None));
         assert_eq!(s.pending().unwrap()[0].direction, "loosen");
         assert_eq!(s.pending().unwrap()[0].change_id, None);
         assert!(s.history(None, 10).unwrap().is_empty());

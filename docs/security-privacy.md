@@ -5,7 +5,8 @@
 - Who sees what is decided by **admins and users**, not hard-coded by the
   project ([ADR 0019](adr/0019-privacy-admin-configurable.md)). The project's
   job is to make those choices possible, visible and safe by default.
-- Defaults are privacy-preserving.
+- Defaults are privacy-preserving: what is recorded in detail stays on the
+  device until its user agrees to send it.
 - Security is tight: least privilege everywhere, everything audited.
 
 ## 2. Collection policy
@@ -21,10 +22,10 @@ Two layers:
 |---|---|
 | `collect.apps` | on |
 | `collect.domains` | on |
-| `collect.titles` | off |
-| `collect.urls` | off |
+| `collect.titles` | on, on the device ([ADR 0043](adr/0043-history.md)); one switch with `collect.urls` |
+| `collect.urls` | on, on the device: without user name, query and fragment |
 | `collect.titles_for_categories` | per-category opt-in (e.g. titles only for "Video") |
-| `upload.raw_events` | on (durations always uploaded as counters) |
+| `upload.raw_events` | nothing until the user says yes (ADR 0043; not built) |
 
 Filtering happens at the `ActivitySource` (never collected if disallowed).
 
@@ -32,7 +33,7 @@ Filtering happens at the `ActivitySource` (never collected if disallowed).
 ([ADR 0039](adr/0039-personal-sync.md)), and for each combined budget the time
 it counted with the start and end of each stretch
 ([ADR 0042](adr/0042-combined-budgets.md)), kept for 16 days. Not which app or
-site it was, no titles, no URLs, no screen time history. A budget with
+site it was, no titles, no URLs, no timeline, no screen time history. A budget with
 `combined: false` sends no time.
 
 ## 3. Visibility (permissions)

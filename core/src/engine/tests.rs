@@ -72,7 +72,7 @@ impl T {
             source: format!("{kind:?}"),
             kind,
             state: ActivityState::Active,
-            targets: targets.to_vec(),
+            targets: targets.iter().cloned().map(Shown::from).collect(),
         };
         self.engine.report_activity(report.clone()).unwrap();
         for i in 0..d.as_secs() {
@@ -128,7 +128,7 @@ fn afk_and_stale_sources_do_not_count() {
             source: "mac".into(),
             kind: SourceKind::App,
             state: ActivityState::Afk,
-            targets: vec![Target::app("com.hnc.Discord")],
+            targets: vec![Target::app("com.hnc.Discord").into()],
         })
         .unwrap();
     for _ in 0..120 {
@@ -140,7 +140,7 @@ fn afk_and_stale_sources_do_not_count() {
             source: "mac".into(),
             kind: SourceKind::App,
             state: ActivityState::Active,
-            targets: vec![Target::app("com.hnc.Discord")],
+            targets: vec![Target::app("com.hnc.Discord").into()],
         })
         .unwrap();
     // No heartbeat: only the source timeout (20 s) is charged.
@@ -395,7 +395,7 @@ fn budget_notices_fire_once_per_step() {
         source: "zen".into(),
         kind: SourceKind::Browser,
         state: ActivityState::Active,
-        targets: vec![bsky()],
+        targets: vec![bsky().into()],
     };
     for _ in 0..(31 * 60) {
         t.clock.advance(Duration::from_secs(1));

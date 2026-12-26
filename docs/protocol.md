@@ -194,7 +194,7 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | Method | Params → result |
 |---|---|
 | `ipc.hello` | `{min, max, client}` → `{version, daemon}` |
-| `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed}` |
+| `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed, titles}`. A target may have a `title` and a `url`, for the timeline; send them only while `titles` is true, never from a private window |
 | `state.get`, `state.subscribe` | → `DesiredState`; subscribers then get `state.changed`, `notice` and `rules.changed` notifications |
 | `status` | → budgets, rules in effect, pending changes, bypass, test, sources, `dev_mode` |
 | `explain` | `{target}` → level, rules behind it, every applicable rule |
@@ -204,6 +204,9 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `presets.list` | → built-in category templates: `{preset, name, group, description?, matchers, excludes?, superseded?}`; pickers offer only those not `superseded` (older versions, listed so copies still name them) |
 | `presets.suggest` | `{targets: [{app} \| {domain}]}` → the service templates that contain one of them, whole service first ([ADR 0035](adr/0035-category-includes-templates-site-sections.md)) |
 | `screentime.get` | `{days}` or `{from, to}` (day numbers, default today) → totals per day and hour, apps, sites, categories |
+| `timeline.get` | `{day, min_secs}` (default today, 0) → blocks of one app or site with start, end and titles; how many shorter ones were left out ([ADR 0043](adr/0043-history.md)) |
+| `timeline.settings` / `timeline.configure` | what this device keeps: `{keep: off\|90d\|2y\|forever, titles}`, and what a shorter limit is about to delete |
+| `timeline.delete` | `{day}`, `{from_ms, to_ms}`, `{target}` or `{all: true}`, with `titles_only` to keep the times → `{deleted}` |
 | `pending.list`, `pending.cancel` | `{id}` |
 | `bypass.start`, `bypass.end` | `{reason, duration?, targets?}` → bypass info |
 | `test.start`, `test.end` | `{targets, level?, duration?}` → test info; → `{ended}` ([ADR 0034](adr/0034-test-blocks.md)) |

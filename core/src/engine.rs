@@ -33,10 +33,12 @@ use crate::store::{
 };
 
 mod sync;
+mod timeline;
 pub use sync::{
     Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
     clean_server_url,
 };
+pub use timeline::{Block, Deletes, Forget, Line, Shown, Timeline, TimelineSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -101,14 +103,17 @@ pub struct ActivityReport {
     pub kind: SourceKind,
     pub state: ActivityState,
     #[serde(default)]
-    pub targets: Vec<Target>,
+    pub targets: Vec<Shown>,
 }
 
 #[derive(Debug, Clone)]
 struct SourceState {
     kind: SourceKind,
     state: ActivityState,
+    /// What rules and budgets see.
     targets: Vec<Target>,
+    /// The same, as the timeline keeps it.
+    shown: Vec<Shown>,
     seen: MonotonicNanos,
 }
 
@@ -432,6 +437,7 @@ pub struct Engine {
     state: DesiredState,
     budget_levels: HashMap<LineageId, Level>,
     sync_clock: sync::SyncClock,
+    recorder: timeline::Recorder,
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -472,6 +478,7 @@ impl Engine {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         let now = clock.now();
+        let recorder = timeline::Recorder::load(&store)?;
         let mut e = Engine {
             store,
             clock,
@@ -496,6 +503,7 @@ impl Engine {
             },
             budget_levels: HashMap::new(),
             sync_clock: sync::SyncClock::default(),
+            recorder,
         };
         e.sync_clock = sync::SyncClock::resume(&e.store)?;
         e.convert_presets(now.wall.0)?;
@@ -602,12 +610,7 @@ impl Engine {
         self.sources
             .values()
             .filter(|s| self.alive(s, now.mono))
-            .filter(|s| {
-                matches!(
-                    s.state,
-                    ActivityState::Active | ActivityState::BackgroundMedia
-                )
-            })
+            .filter(|s| s.state.counts())
             .flat_map(|s| s.targets.iter().cloned())
             .collect()
     }
@@ -732,6 +735,7 @@ impl Engine {
         if elapsed.is_zero() {
             return;
         }
+        self.record(now, elapsed);
         let active = self.active_targets(now);
         if active.is_empty() {
             return;
@@ -767,12 +771,14 @@ impl Engine {
     pub fn report_activity(&mut self, r: ActivityReport) -> Result<bool> {
         let now = self.clock.now();
         self.account(now);
-        let targets = r
+        let shown: Vec<Shown> = r
             .targets
             .into_iter()
-            .map(|t| match t {
-                Target::Domain { host } => Target::domain(&self.section_of(&host)),
-                app => app,
+            .map(|mut s| {
+                if let Target::Domain { host } = &s.target {
+                    s.target = Target::domain(&self.section_of(host));
+                }
+                self.recorder.cleaned(s, &self.settings.browsers)
             })
             .collect();
         self.sources.insert(
@@ -780,7 +786,8 @@ impl Engine {
             SourceState {
                 kind: r.kind,
                 state: r.state,
-                targets,
+                targets: shown.iter().map(|s| s.target.clone()).collect(),
+                shown,
                 seen: now.mono,
             },
         );
@@ -825,8 +832,9 @@ impl Engine {
         })
     }
 
-    /// Writes usage and screen time counters to disk, and drops screen
-    /// time older than [`EngineConfig::screen_time_days`].
+    /// Writes usage, screen time counters and detail to disk, and drops
+    /// screen time older than [`EngineConfig::screen_time_days`] and detail
+    /// over its limit.
     pub fn flush(&mut self) -> Result<()> {
         let dirty = std::mem::take(&mut self.dirty);
         let screen = std::mem::take(&mut self.screen);
@@ -855,6 +863,7 @@ impl Engine {
             self.store.prune_screen_time(keep_from)?;
             self.pruned_before = keep_from;
         }
+        self.flush_detail()?;
         self.last_flush = self.clock.now().mono;
         Ok(())
     }

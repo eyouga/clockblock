@@ -8,6 +8,7 @@ pub mod bundle;
 pub mod category;
 pub mod change;
 pub mod duration_text;
+pub mod history;
 pub mod ids;
 pub mod level;
 pub mod localtime;

@@ -20,7 +20,9 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
   a domain with a path covers that path and below (`instagram.com/direct`
   covers `/direct/t/1`, not `/directory`), ignoring case, query and
   fragment. The browser extension enforces with the full URL but reports
-  only the host plus the longest section the rules name, never the page.
+  only the host plus the longest section the rules name; the page itself
+  goes to the timeline, not to rules
+  ([ADR 0043](adr/0043-history.md)).
   Android apps count as a whole for now.
 - **Includes and excludes**: a category can include other categories
   (`includes: [instagram, x]`) and leave matchers out

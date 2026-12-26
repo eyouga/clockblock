@@ -1,7 +1,7 @@
 # 0043 — History: totals and detail, kept for as long as the admin and the user say
 
 - Status: Proposed
-- Date: 2026-12-26
+- Date: 2026-12-26 (approved by the owner the same day; step 1 built)
 - Related: [0019](0019-privacy-admin-configurable.md), [0021](0021-precomputed-rollups.md), [0032](0032-control-center-and-local-history.md), [0039](0039-personal-sync.md), [0042](0042-combined-budgets.md), [security-privacy.md §2](../security-privacy.md#2-collection-policy)
 
 ## Context
@@ -27,21 +27,23 @@ PostgreSQL 18 in the tables below, indexes included. One device:
 
 - Two devices for ten years: about 550 MB without titles, 2.7 GB with them.
   ActivityWatch itself used 97 MB for its 300 days.
-- On a device (SQLite), two weeks of one device's detail are 0.1 MB, a year
-  2.5 MB.
+- On a device (SQLite), a year of one device's detail is 2.5 MB, and about
+  80 MB with titles and addresses (each distinct text stored once, made-up
+  data at the rates above). Reading one day of it takes a few ms.
 - A phone is assumed to be like the Mac. The Mac's busiest days had up to
   six times the average number of stretches.
 
-Space decides nothing here except for titles. Privacy does.
+Space decides nothing here. Privacy does.
 
 ## Decision
 
 ### Two layers
 - **Totals** answer "how much, on what" for any day since the first.
 - **Detail** answers "what was I doing at 15:40". A stretch is one app or
-  site on one device from start to end; the time between is AFK or off.
-- Both name apps and sites, not pages. Of a site only its host, or a section
-  that a rule names ([ADR 0035](0035-category-includes-templates-site-sections.md)).
+  site on one device from start to end, with its title and address; the time
+  between is AFK or off.
+- Totals name apps and sites only: of a site its host, or a section that a
+  rule names ([ADR 0035](0035-category-includes-templates-site-sections.md)).
 - Categories are worked out when reading, as today: a new category also shows
   its past.
 - History never feeds budgets; they have their own counters (0042).
@@ -53,13 +55,15 @@ Every limit is a setting: `off`, a length (`90d`, `2y`) or `forever`.
 |---|---|---|
 | `history.max_totals`, `history.max_detail` on the server | the admin, in the server's configuration | `forever` |
 | Totals kept on the server | the user | `forever` |
-| Detail kept on the server | the user | `1y` |
-| Detail kept on this device, of every device | the user, per device | `14d` |
+| Detail kept on the server | the user | `forever` |
+| Detail kept on this device, of every device | the user, per device | `1y` |
+| Titles and addresses in the detail | the user; the admin can refuse them on the server | on |
 
 - **The shorter of the two applies**: the admin's is a maximum, the user
   chooses within it. With `off` devices don't send that layer at all.
 - **Asked first**: an account sends no history until its user has said yes,
-  once, in an app or on the web page. The question shows the defaults above.
+  once, in an app or on the web page. The question shows the defaults above,
+  and that titles are part of it, with a switch to leave them out.
   Devices enrolled today were told that apps and sites stay on them.
 - For a managed user the guardian chooses, once guardianship exists on the
   server (slice 5).
@@ -100,29 +104,60 @@ hour.
 - Whoever runs the server can read its database. The question says so.
 
 ### Titles and addresses
-Not in the first version. They need more than a setting: the Mac app would
-need the Accessibility permission to read window titles, Android's service
-deliberately can't see screen contents
-([ADR 0031](0031-android-mechanism.md)), and they hold the most private data
-there is (subjects of messages, searches). Later as a third layer, `off`
-unless both the admin and the user turn it on, with a length of its own. The
-browser extension could go first.
+In the first version (owner, 2026-12-26): a tracker without them says
+little, and rules on parts of a site build on addresses. This changes the
+default of [ADR 0019](0019-privacy-admin-configurable.md) from off to on:
+locally they never leave the device, and the server gets them only after the
+question. They are the most private data there is, so:
+
+- **Browser**: the extension sends the tab's title and address. The address
+  loses what follows `?` and `#`, and any user name: tokens and searches
+  live there. A page that is loading has its address for a title: dropped.
+  **Private windows** give neither.
+- **macOS**: window titles need the Accessibility permission, which the user
+  gives in Settings; without it only apps are recorded. A browser's window
+  title is never kept, since it can't be told from a private window's.
+- **Android**: apps only. The service deliberately can't see screen contents
+  ([ADR 0031](0031-android-mechanism.md)), and that stays.
+- Titles that differ only in a counter or a spinner in front ("(3) Inbox")
+  are one stretch.
+- Sources send them only while the core wants them: its answer to each
+  report says so. The core cleans them again, whatever the source did.
+- Turning titles off stops recording them; the ones already there can be
+  deleted, also alone. Deleted texts are overwritten in the file.
+- Rules, budgets, `status` and what is synced keep seeing only the host or
+  section (0035). The daemon's log and audit never contain a title.
+
+### On the device (step 1)
+- `core/src/engine/timeline.rs`: a report's time extends the stretch with the
+  same source, target, title and address, or begins one. Under a second is
+  flicking past: not kept, and what surrounds it stays one stretch.
+- The timeline shows **blocks**: the same app or site in a row, breaks of up
+  to two minutes included, with its titles by time. Visits under a minute
+  are left out until asked for, and their sum is shown.
+- A browser is left out where the extension's sites cover its time.
+- `timeline.get`, `timeline.settings`, `timeline.configure` and
+  `timeline.delete` ([protocol.md](../protocol.md)) serve the Mac, the phone and
+  `clockblockctl timeline`. What a device keeps is its own setting, applied
+  at once: neither a rule nor a change request.
+- Deleting removes detail only; the hourly totals follow with step 2.
 
 ### Steps
 Each is usable on its own:
-1. Devices record detail and show a timeline of their own day.
+1. Devices record detail and show a timeline of their own day. Built.
 2. The question, uploading, limits, deleting.
 3. Every device shows all devices.
 4. The web page: any day since the first, by day, week, month and year.
 5. Import from ActivityWatch, for the time before clockblock.
-6. Titles, if still wanted.
 
 ## Alternatives considered
 - One layer of events, totals worked out from them: a year's view would read
   120 000 rows per device, and limiting detail would lose the totals.
-- Detail for ever by default: cheap (21 MB a year), but a minute-by-minute
-  record of years is a lot to lose if a server is broken into. One choice
-  away.
+- A year of detail on the server by default, two weeks on devices: less to
+  lose if either is broken into. The owner prefers looking back without
+  limits; each is one setting away.
+- Titles as a third layer with a length of its own: one more thing to
+  explain, for a choice few would make differently.
 - End-to-end encryption, so the server can't read history: the web page and
   views granted to others would need the keys, and losing them loses
   everything. Could be offered per account later.
@@ -141,5 +176,10 @@ Each is usable on its own:
   say so.
 - `upload.raw_events` in security-privacy.md, on by default, is replaced by
   the question.
-- Two endpoints, two tables on the server, one on devices, one job that
+- A year of detail on a phone includes the Mac's titles: whoever unlocks the
+  phone can read them.
+- On the Mac, an update signed ad hoc loses the Accessibility permission;
+  signing with one's own certificate keeps it
+  (`CLOCKBLOCK_SIGN_IDENTITY`, `clients/macos/build.sh`).
+- Two endpoints, two tables on the server, two on devices, one job that
   deletes.

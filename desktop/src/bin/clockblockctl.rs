@@ -33,6 +33,15 @@ enum Cmd {
     /// Apply a rules file (YAML or JSON). Tighter rules apply now; looser
     /// ones wait (24 h by default).
     Apply { file: PathBuf },
+    /// What was in front, from when to when, on this device.
+    Timeline {
+        /// How many days back (0 = today).
+        #[arg(default_value_t = 0)]
+        days_ago: u16,
+        /// Leave out what lasted less than this many seconds.
+        #[arg(long, default_value_t = 60)]
+        min_secs: u64,
+    },
     /// Print the current rules as a bundle.
     Export,
     /// Print a commented example rules file to start from.
@@ -231,6 +240,14 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
                 std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
             ("bundle.apply", json!({ "text": text }))
         }
+        Cmd::Timeline { days_ago, min_secs } => {
+            let mut params = json!({ "min_secs": min_secs });
+            if *days_ago > 0 {
+                let now = c.call("timeline.get", json!({ "min_secs": u32::MAX }))?;
+                params["day"] = json!(now["today"].as_i64().unwrap_or(0) - i64::from(*days_ago));
+            }
+            ("timeline.get", params)
+        }
         Cmd::Export => ("bundle.export", json!({})),
         Cmd::Pending => ("pending.list", json!({})),
         Cmd::Cancel { id } => ("pending.cancel", json!({ "id": id })),
@@ -323,6 +340,7 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::Status => print_status(&v),
         Cmd::Explain { .. } => print_explain(&v),
         Cmd::Apply { .. } => print_apply(&v),
+        Cmd::Timeline { .. } => print_timeline(&v),
         Cmd::Export => print!("{}", v["text"].as_str().unwrap_or("")),
         Cmd::Pending => print_pending(&v),
         Cmd::Cancel { id } => println!("Withdrawn: pending change #{id}."),
@@ -687,6 +705,44 @@ fn target_list(v: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn print_timeline(v: &Value) {
+    let time = |k: &Value| {
+        chrono::DateTime::from_timestamp_millis(k.as_i64().unwrap_or(0))
+            .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .unwrap_or_default()
+    };
+    println!(
+        "{}: {} in front",
+        v["date"].as_str().unwrap_or(""),
+        dur(v["secs"].as_u64().unwrap_or(0))
+    );
+    let blocks = v["blocks"].as_array().into_iter().flatten();
+    for b in blocks.filter(|b| b["covered"] != true) {
+        let t = &b["target"];
+        println!(
+            "{}–{}  {:>6}  {}",
+            time(&b["start_ms"]),
+            time(&b["end_ms"]),
+            dur(b["secs"].as_u64().unwrap_or(0)),
+            t["host"]
+                .as_str()
+                .or(t["platform_id"].as_str())
+                .unwrap_or("")
+        );
+        for l in b["lines"].as_array().into_iter().flatten().take(3) {
+            let text = l["title"].as_str().or(l["url"].as_str()).unwrap_or("");
+            println!(
+                "             {:>6}    {text}",
+                dur(l["secs"].as_u64().unwrap_or(0))
+            );
+        }
+    }
+    if let Some(n) = v["short_blocks"].as_u64().filter(|n| *n > 0) {
+        let time = dur(v["short_secs"].as_u64().unwrap_or(0));
+        println!("and {n} short visits, {time} in all (--min-secs 0 lists them)");
+    }
 }
 
 fn print_explain(v: &Value) {

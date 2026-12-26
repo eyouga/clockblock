@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-06
+- Amended by: [0043](0043-history.md) (titles and addresses are on by default, on the device)
 - Related: [security-privacy.md](../security-privacy.md)
 
 ## Decision

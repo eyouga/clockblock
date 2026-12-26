@@ -363,14 +363,14 @@ const MIN: u64 = 60;
 impl T {
     /// Looks at Bluesky for `secs`, in 5 s steps; then at nothing.
     fn spend(&mut self, secs: u64) -> Vec<Notice> {
-        let report = |targets: Vec<Target>| ActivityReport {
+        let report = |targets: Vec<crate::engine::Shown>| ActivityReport {
             source: "zen".into(),
             kind: SourceKind::Browser,
             state: ActivityState::Active,
             targets,
         };
         let mut notices = Vec::new();
-        let site = vec![Target::domain("bsky.app")];
+        let site = vec![Target::domain("bsky.app").into()];
         self.engine.report_activity(report(site.clone())).unwrap();
         for _ in 0..secs / 5 {
             self.clock.advance(Duration::from_secs(5));
@@ -433,6 +433,38 @@ fn other_devices_time_counts_and_survives_offline_and_restarts() {
     assert_eq!(t.used(), (19, 10));
     t.restart();
     assert_eq!(t.used(), (19, 10));
+}
+
+/// Until the user has said yes to history (ADR 0043, step 2).
+#[test]
+fn titles_and_addresses_are_not_sent() {
+    let mut t = T::joined();
+    for _ in 0..12 {
+        t.engine
+            .report_activity(ActivityReport {
+                source: "zen".into(),
+                kind: SourceKind::Browser,
+                state: ActivityState::Active,
+                targets: vec![crate::engine::Shown {
+                    target: Target::domain("bsky.app"),
+                    title: Some("Secret title".into()),
+                    url: Some("https://bsky.app/private-path".into()),
+                }],
+            })
+            .unwrap();
+        t.clock.advance(Duration::from_secs(5));
+        t.engine.tick().unwrap();
+    }
+    t.engine.flush().unwrap();
+    let today = t.engine.today();
+    let kept = t.engine.timeline(today, 0).unwrap();
+    assert_eq!(
+        kept.blocks[0].lines[0].title.as_deref(),
+        Some("Secret title")
+    );
+    let sent = t.engine.sync_request().unwrap().unwrap().body.to_string();
+    assert!(sent.contains("used_ms"));
+    assert!(!sent.contains("Secret title") && !sent.contains("private-path"));
 }
 
 #[test]

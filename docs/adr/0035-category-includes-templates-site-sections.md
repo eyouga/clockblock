@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-14
+- Amended by: [0043](0043-history.md) (the page goes to the timeline, not to rules)
 - Related: [rules.md §1](../rules.md#1-categories-and-matchers), [rules.md §6.2](../rules.md#62-direction), [ADR 0030](0030-macos-and-firefox-mechanisms.md), [ADR 0031](0031-android-mechanism.md)
 
 ## Context

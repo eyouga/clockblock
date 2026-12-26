@@ -321,7 +321,7 @@ fn offline(sim: Sim<'_>) -> Sim<'_> {
 
 fn show(core: &Core, social: bool) {
     let targets = if social {
-        vec![Target::domain("bsky.app")]
+        vec![Target::domain("bsky.app").into()]
     } else {
         vec![]
     };

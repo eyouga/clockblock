@@ -40,14 +40,16 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 
 ## 3. Local retention
 
-- Default: 14 days of detail (raw events), of every device of the account.
-  The user can change it per device; older detail is read from the server
-  ([ADR 0043](adr/0043-history.md), proposed, not built).
+- Default: a year of **detail**: which app or site was in front, from when
+  to when, with window titles and page addresses. The user can change it per
+  device (`off` to `forever`) and leave titles out. A shorter limit deletes a
+  day later ([ADR 0043](adr/0043-history.md)). For now a device has its own
+  detail only; the other devices' come with the server's part.
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.
 - Local rollups kept as long as the longest window plus one.
 - v0 standalone ([ADR 0032](adr/0032-control-center-and-local-history.md)):
-  no raw events yet. Hourly screen time per app, per site and in total, kept
+  hourly screen time per app, per site and in total, kept
   400 days; budget counters per window; the history of every applied rule,
   category and settings change (before and after), kept without limit.
 
@@ -204,15 +206,18 @@ Each interface ships a fake implementation in `core/testing` for tests.
   than 5 s between ticks are not charged.
 - In standalone mode the core trusts the wall clock for windows (see
   [open-questions.md](open-questions.md)).
-- The helper's control center window shows screen time and edits rules,
+- The helper reads the focused window's title through the Accessibility API,
+  if the user allows it and wants titles; never a browser's (ADR 0043).
+- The helper's control center window shows the timeline of a day and screen
+  time, and edits rules,
   categories and settings in place. It saves like `clockblockctl apply`,
   after showing what applies now and what waits
   ([ADR 0032](adr/0032-control-center-and-local-history.md)).
 - Per-session helper (user agent) for things that need the user session
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.
-- CLI `clockblockctl status | explain <target> | apply <file> | export |
-  pending | cancel <id> | bypass | test | log | install | uninstall |
+- CLI `clockblockctl status | timeline [days ago] | explain <target> |
+  apply <file> | export | pending | cancel <id> | bypass | test | log | install | uninstall |
   enroll <url> <code> | sync [status | leave]`.
 - Enrolled ([ADR 0039](adr/0039-personal-sync.md)): a `sync` thread asks
   the core every 2 s whether a sync is due (every 30 s, at once after an
@@ -230,12 +235,14 @@ Each interface ships a fake implementation in `core/testing` for tests.
   the server can push, the app will also request the battery optimisation
   exemption to keep the connection alive.
 - The Android app is a control center like the macOS window: Today, Screen
-  Time, Rules, and More (Categories, Changes, Settings), with the same
+  Time (with the timeline of a day), Rules, and More (Categories, Changes, Settings), with the same
   review before saving ([ADR 0032](adr/0032-control-center-and-local-history.md)).
 
 ## 7. Browser extension
 
-- Activity source: active tab domain (and URL/title if policy allows).
+- Activity source: the active tab's host or section, and for the timeline
+  its title and address if the core wants them; never from a private window
+  ([ADR 0043](adr/0043-history.md)).
 - Enforcer: redirect blocked domains to an extension block page with
   explanation + bypass entry point. Friction is the same page with a
   countdown; passing it holds until the state changes.
