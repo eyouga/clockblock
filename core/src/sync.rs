@@ -61,8 +61,8 @@ fn describe(e: ureq::Error) -> String {
     }
 }
 
-/// The connection of the last sync. A new one costs several kilobytes (the
-/// server's certificates), a sync with nothing new a few hundred bytes.
+/// The connection of the last sync. Measured on a phone: about 7 KB for a
+/// sync on a new one (mostly the server's certificates), 1.7 KB on this one.
 #[derive(Default)]
 struct Kept(Option<(ureq::Agent, UnixMillis)>);
 
