@@ -93,8 +93,10 @@ PostgreSQL from the dev shell; to run the server by hand:
    exchange at random: run it after any change there. It needs server
    0.0.5. Step 4 is half done: Screen Time is worked out from the detail
    (`core/src/engine/screentime.rs`). The hourly counters still count, only to
-   compare: remove them and their table after a few real days. Next is the web
-   page. Then slice 5; debt can wait.
+   compare: remove them and their table after a few real days. Then step 5:
+   away time in a log of its own. Next is the web page, then slice 5; debt can
+   wait. The owner's ActivityWatch history is in the timeline since 2026-12-26,
+   imported once by hand; keep its database, the time away is only there.
    Combined budgets are in use on the owner's server (0.0.5), Mac and phone
    since 2026-12-26. Since 0.0.5 the server also waits for its database
    when it starts, and logs why it can't reach it. Also open on the server:

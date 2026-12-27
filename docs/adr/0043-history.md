@@ -43,7 +43,7 @@ two layers, with hourly totals stored next to the detail.
 
 - **Detail** is the only record of what was used: a stretch is one app or
   site on one device from start to end, with its title and address; the time
-  between is AFK or off.
+  between is AFK or off (from step 5, away time has its own log, below).
 - **Totals** ("how much, on what") are worked out from the stretches when
   reading, as ActivityWatch does, per hour, day, week, month or year. The
   timeline and Screen Time can't disagree, and time on two devices at once
@@ -65,6 +65,36 @@ two layers, with hourly totals stored next to the detail.
   the owner's two devices, the only ones that had any (owner): no code for it
   is kept. Their length is right, their place within the hour is not, and
   their title says so. Then the counters and their `screen_time` table go.
+
+### Away time is a log of its own
+Decided by the owner on 2026-12-26, not built (step 5). Until then a device
+records nothing while its user is away: that time is lost, a gap doesn't say
+why it is there, and the minutes before being marked away count as use. The
+timeline had taken the signal made for budgets, without weighing it.
+
+As in ActivityWatch, what was in front and whether someone was there are
+recorded apart, and put together when reading:
+
+- **Stretches go on while away**, as long as the device says what is in front.
+- **Away stretches** have a start, an end and a reason: no input, locked, or
+  screen off. No input begins at the **last input**, not when the threshold
+  (3 min) has passed.
+- **Reading subtracts them**: Screen Time counts what was in front less away
+  time. The timeline shows the gaps with their reason; with neither log, the
+  device was off, asleep or not running clockblock.
+- **Sound counts while away**, as for budgets: a stretch says whether it was
+  playing, and away time is not taken from one that was.
+- **Budgets keep counting live** and are unchanged: blocking can't wait to
+  learn that someone had left. So a budget can show up to 3 minutes more than
+  Screen Time for each time away. Giving them back is not decided.
+- What was recorded before stays valid: it has no away time in it. Its gaps
+  stay without a reason.
+- Away stretches are shared, limited and deleted by period like the others.
+  Deleting an app or site leaves them.
+- An older app would count time away as use, so the exchange says which form
+  a device understands; one that doesn't know away time gets stretches with
+  it already cut out.
+- Space: the owner's ActivityWatch had 102 AFK records a day.
 
 ### Who decides what is kept
 Every limit is a setting: `off`, a length (`90d`, `2y`) or `forever`.
@@ -196,7 +226,13 @@ Each is usable on its own:
    Built on the devices. New days are still counted both ways, to compare
    them on real days; then the counters and their table go. The web page is
    next.
-5. Import from ActivityWatch, for the time before clockblock.
+5. The log of away time. Before the web page, which reads the same way.
+   Compare the hourly counters of step 4 first: from here on they differ on
+   purpose, by the minutes before being marked away.
+6. Import from ActivityWatch, for the time before clockblock. Done once by
+   hand for the owner on 2026-12-26; there is no importer in the repo. Time
+   away was cut out, so those gaps have no reason. Its AFK events can still
+   become away stretches after step 5.
 
 ## Alternatives considered
 - Hourly totals as a second record, uploaded too (the first decision): they
@@ -204,6 +240,8 @@ Each is usable on its own:
   120 000 rows per device. But two records can disagree, need two
   limits and two exchanges, and hourly sums can't tell time on two devices at
   once. Reading can be cached instead.
+- Only recording while someone is there (as built first): less to store, but
+  what counts as away can't be changed for the past, and gaps say nothing.
 - Totals only in the budgets' counters: nothing on what has no budget.
 - A year of detail on the server by default, two weeks on devices: less to
   lose if either is broken into. The owner prefers looking back without

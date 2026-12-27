@@ -70,7 +70,8 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    what was in front, with titles and addresses; once the user said yes, the
    server keeps it for as long as the admin and they say, and every device
    shows the timeline of all of them, and Screen Time worked out from it.
-   Next: the web page, going back to the first day.
+   Next: away time in a log of its own, then the web page, going back to the
+   first day.
 5. **Directory**: circles, memberships, grants, incoming caps, effective
    permissions, child profiles, approvals, push.
 6. **Packaging**: container image, built ahead of its turn to run the
