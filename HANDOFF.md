@@ -112,9 +112,12 @@ PostgreSQL from the dev shell; to run the server by hand:
    when it starts, and logs why it can't reach it. Also open on the server:
    link codes and re-validation (ADR 0041), and the Mac helper's view of
    syncing.
-2. Mac control center UI rework: the owner is writing a list of how it
+2. Alpha releases ([ADR 0044](docs/adr/0044-alpha-releases.md)): the workflow
+   builds everything; the first tag `apps-v0.0.6` waits for the owner's
+   Android signing key (two repository secrets) and the license (Q1).
+3. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
-3. The owner is dogfooding on the Mac and the phone. Fix what comes up.
+4. The owner is dogfooding on the Mac and the phone. Fix what comes up.
    Proposed ADRs 0029–0031 and 0033–0039 become Accepted once used.
 
 `docs/walkthrough.md` explains the design (written before the prototype;

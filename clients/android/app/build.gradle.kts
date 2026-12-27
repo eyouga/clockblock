@@ -14,6 +14,12 @@ val rustProfile = if (findProperty("clockblock.rustDebug") == "true") "dev" else
 // Dev mode in a release build, for alpha testing (ADR 0036). Debug Rust
 // builds (clockblock.rustDebug) always have it.
 val rustDevMode = findProperty("clockblock.dev") == "true"
+// One version for the daemon, the server and the apps: the workspace's.
+val appVersion = Regex("(?m)^version = \"(\\d+)\\.(\\d+)\\.(\\d+)\"").find(repoRoot.resolve("Cargo.toml").readText())!!
+    .groupValues.drop(1).map { it.toInt() }
+// The key the published APK is signed with (ADR 0044). Without it, this
+// computer's debug key: such builds can't replace a published one.
+val publishKey: String? = System.getenv("CLOCKBLOCK_ANDROID_KEYSTORE")
 val jniOut = layout.projectDirectory.dir("src/main/jniLibs")
 val bindingsOut = layout.buildDirectory.dir("generated/uniffi/kotlin")
 
@@ -26,19 +32,28 @@ android {
         applicationId = "org.clockblock.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.0.1"
+        versionCode = appVersion.let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
+        versionName = appVersion.joinToString(".")
         ndk { abiFilters += rustAbis }
     }
 
+    signingConfigs {
+        publishKey?.let { path ->
+            create("publish") {
+                storeFile = file(path)
+                storePassword = System.getenv("CLOCKBLOCK_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = "clockblock"
+                keyPassword = storePassword
+            }
+        }
+    }
     buildTypes {
         release {
             // Shrinks the icon library; keeps JNA and the bindings (reflection).
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Debug-signed until releases are published (ADR 0033).
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (publishKey == null) "debug" else "publish")
         }
     }
     compileOptions {

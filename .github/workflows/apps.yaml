@@ -1,0 +1,123 @@
+# Builds the apps (ADR 0044): the Mac package, the Android APK and the
+# browser extension. On a pull request that touches how they are packaged,
+# only that. On a tag `apps-v<version>`, also publishes them as a GitHub
+# pre-release:
+#
+#   git tag apps-v0.0.6 && git push origin apps-v0.0.6
+#
+# The APK is signed with the project's key, from two repository secrets:
+# CLOCKBLOCK_ANDROID_KEYSTORE (PKCS #12, in base64) and
+# CLOCKBLOCK_ANDROID_KEYSTORE_PASSWORD.
+name: apps
+
+on:
+  push:
+    tags: ["apps-v*"]
+  pull_request:
+    paths:
+      - .github/workflows/apps.yaml
+      - scripts/package-macos.sh
+      - clients/macos/build.sh
+      - clients/browser/build.sh
+      - clients/android/**/*.kts
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is Cargo.toml's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "apps-v$version" ]; then
+            echo "::error::$GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+      - name: Tests
+        run: |
+          cargo test --locked -p clockblock-model -p clockblock-core -p clockblock-desktop
+          node --test clients/browser/logic.test.js
+      - name: Package
+        run: |
+          mkdir out
+          cp "$(scripts/package-macos.sh)" out/
+          version=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' clients/browser/manifest.json)
+          cp "$(clients/browser/build.sh)" "out/clockblock-$version-firefox.xpi"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: out/
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # Only for a tag: a pull request's build gets a throwaway key.
+      - name: Signing key
+        if: github.ref_type == 'tag'
+        env:
+          KEYSTORE: ${{ secrets.CLOCKBLOCK_ANDROID_KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::no CLOCKBLOCK_ANDROID_KEYSTORE secret: phones could never update this APK"
+            exit 1
+          fi
+          (umask 077; printf %s "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/key.p12")
+          echo "CLOCKBLOCK_ANDROID_KEYSTORE=$RUNNER_TEMP/key.p12" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          CLOCKBLOCK_ANDROID_KEYSTORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.CLOCKBLOCK_ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: |
+          (cd clients/android && nix develop ../.. -c ./gradlew :app:assembleRelease)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          mkdir out
+          cp clients/android/app/build/outputs/apk/release/app-release.apk "out/clockblock-$version-android.apk"
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key.p12"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [mac, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish as a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd out && sha256sum -- * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+            --title "Clockblock ${GITHUB_REF_NAME#apps-v} (alpha)" \
+            --notes-file docs/alpha.md out/*

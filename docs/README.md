@@ -71,3 +71,4 @@ Read in this order:
 | [0041](adr/0041-web-sign-in-and-hardening.md) | Web sign-in by the OIDC standards, sessions, limits, `check` (proposed) |
 | [0042](adr/0042-combined-budgets.md) | Combined budgets: counters with spans, exchanged on every sync (proposed) |
 | [0043](adr/0043-history.md) | History: a detailed record, kept for as long as the admin and the user say (proposed; built but for the away log and the web page) |
+| [0044](adr/0044-alpha-releases.md) | Alpha releases: the Mac app, the APK and the extension as GitHub pre-releases (proposed) |

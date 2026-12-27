@@ -7,6 +7,10 @@ out="$here/build/Clockblock.app"
 rm -rf "$out"
 mkdir -p "$out/Contents/MacOS"
 cp "$here/Info.plist" "$out/Contents/Info.plist"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/../../Cargo.toml")
+for key in CFBundleShortVersionString CFBundleVersion; do
+  /usr/libexec/PlistBuddy -c "Set :$key $version" "$out/Contents/Info.plist"
+done
 xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
   -o "$out/Contents/MacOS/clockblock-helper" "$here"/Sources/*.swift
 # Ad hoc by default. macOS then ties permissions (Accessibility, for window
