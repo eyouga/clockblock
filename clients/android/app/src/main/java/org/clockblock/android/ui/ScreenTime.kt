@@ -4,6 +4,7 @@
 package org.clockblock.android.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,26 +17,35 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.ViewTimeline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,13 +116,15 @@ fun ScreenTimeScreen(m: ControlCenter) {
             }
         }
         val cats = s["categories"].arr
-        if (cats.isNotEmpty()) {
+        val unsorted = s["unsorted_secs"].long ?: 0
+        if (cats.isNotEmpty() || unsorted > 0) {
             SectionCard("Categories", Icons.Outlined.Category) {
-                val top = maxOf(1, cats.first()["secs"].long ?: 1)
+                val top = maxOf(1, cats.firstOrNull()?.get("secs")?.long ?: 1, unsorted)
                 cats.forEach { c ->
                     val id = c["id"].str ?: ""
                     UsageRow(m, jobj("category" to id), c["secs"].long ?: 0, top, null)
                 }
+                if (unsorted > 0) Unsorted(m, s, unsorted, top)
             }
         }
         SectionCard("Apps", Icons.Outlined.Apps) {
@@ -125,6 +137,88 @@ fun ScreenTimeScreen(m: ControlCenter) {
             SectionCard("Websites (from your computer)", Icons.Outlined.Language) { Targets(m, domains) }
         }
     }
+}
+
+/**
+ * What has no category: its time, and when opened each app and site, most
+ * used first, with a menu to give it one. The choices gather in the draft,
+ * so one review saves them all.
+ */
+@Composable
+private fun Unsorted(m: ControlCenter, s: JsonElement, secs: Long, top: Long) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var limit by rememberSaveable { mutableStateOf(15) }
+    var naming by remember { mutableStateOf<JsonElement?>(null) }
+    Column(
+        Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Close" else "Sort them") { open = !open }.padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconLabel(Icons.AutoMirrored.Outlined.HelpOutline, "No category", Modifier.weight(1f), MaterialTheme.colorScheme.onSurfaceVariant)
+            Secondary(humanDuration(secs))
+            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.padding(horizontal = 12.dp))
+        }
+        ShareBar(secs.toDouble() / top, MaterialTheme.colorScheme.outline)
+    }
+    if (open) {
+        val items = (s["apps"].arr + s["domains"].arr)
+            .filter { it["unsorted"].bool == true }.sortedByDescending { it["secs"].long ?: 0 }
+        items.take(limit).forEach { t ->
+            val target = targetRef(t["target"])
+            HorizontalDivider()
+            key(target) { UnsortedRow(m, target, t["secs"].long ?: 0) { naming = target } }
+        }
+        if (items.size > limit) TextButton({ limit += 25 }) { Text("Show ${minOf(25, items.size - limit)} more") }
+    }
+    naming?.let { target ->
+        NameDialog({ naming = null }) { name ->
+            m.sort(target, m.addCategory(name, null, open = false))
+            naming = null
+        }
+    }
+}
+
+@Composable
+private fun UnsortedRow(m: ControlCenter, target: JsonElement, secs: Long, newCategory: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val picked = m.categoryListing(target)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            TargetView(m, target)
+            Secondary(humanDuration(secs), Modifier.padding(start = 34.dp))
+        }
+        Box {
+            TextButton({ menu = true }) { Text(picked?.let { m.categoryName(it) } ?: "Add to…") }
+            DropdownMenu(menu, { menu = false }) {
+                m.categoryIds.forEach { id ->
+                    DropdownMenuItem(
+                        { Text(m.categoryName(id)) },
+                        {
+                            menu = false
+                            m.sort(target, id.takeIf { it != picked })
+                        },
+                        trailingIcon = { if (id == picked) Icon(Icons.Outlined.Check, "Chosen") },
+                    )
+                }
+                DropdownMenuItem({ Text("New category…") }, {
+                    menu = false
+                    newCategory()
+                }, leadingIcon = { Icon(Icons.Outlined.Add, null) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun NameDialog(dismiss: () -> Unit, create: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("New category") },
+        text = { OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true) },
+        confirmButton = { TextButton({ create(name.trim()) }, enabled = name.isNotBlank()) { Text("Create") } },
+        dismissButton = { TextButton(dismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

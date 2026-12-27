@@ -126,6 +126,74 @@ fn moments_on_two_devices_count_once() {
 }
 
 #[test]
+fn what_has_no_category_is_unsorted() {
+    let (clock, mut e) = new();
+    let unsorted = |st: &ScreenTime| -> Vec<String> {
+        let all = st.apps.iter().chain(&st.domains);
+        let mut ids: Vec<String> = all
+            .filter(|t| t.unsorted)
+            .map(|t| match &t.target {
+                Target::App { platform_id } => platform_id.clone(),
+                Target::Domain { host } => host.clone(),
+            })
+            .collect();
+        ids.sort();
+        ids
+    };
+    // Another device, whose browser says nothing about sites.
+    let phone = LogInfo {
+        log: Uuid::from_u128(7),
+        name: "phone".into(),
+        platform: "android".into(),
+    };
+    let no = e.store.put_log(&phone).unwrap();
+    e.store.put_copy(no, &copy(1, ZEN, 0, 10)).unwrap();
+
+    // Before any site, this device's browser is like any app.
+    spend(&clock, &mut e, &[("macos", Target::app(ZEN))], 10);
+    let st = e.screen_time(DAY, DAY, Whose::This).unwrap();
+    assert_eq!((unsorted(&st), st.unsorted_secs), (vec![ZEN.into()], 10));
+
+    let zen = ("macos", Target::app(ZEN));
+    spend(
+        &clock,
+        &mut e,
+        &[zen.clone(), ("zen", Target::domain("a.org"))],
+        60,
+    );
+    spend(&clock, &mut e, &[zen, ("zen", Target::domain("b.org"))], 30);
+    // Two at once count once.
+    let both = [
+        ("macos", Target::app("mail")),
+        ("zen", Target::domain("b.org")),
+    ];
+    spend(&clock, &mut e, &both, 20);
+    let st = e.screen_time(DAY, DAY, Whose::This).unwrap();
+    assert_eq!(unsorted(&st), ["a.org", "b.org", "mail"]);
+    assert_eq!((st.unsorted_secs, st.total_secs), (110, 120));
+
+    // Sorting covers the past.
+    let sorted = r#"
+format: clockblock.bundle/v1
+owner: { kind: personal }
+categories:
+  - id: reading
+    matchers:
+      - { kind: domain, pattern: a.org }
+      - { kind: app_id, pattern: mail }
+"#;
+    e.apply_bundle(sorted).unwrap();
+    let st = e.screen_time(DAY, DAY, Whose::This).unwrap();
+    assert_eq!(
+        (unsorted(&st), st.unsorted_secs),
+        (vec!["b.org".into()], 50)
+    );
+    let st = e.screen_time(DAY - 1, DAY, Whose::All).unwrap();
+    assert_eq!(unsorted(&st), [ZEN, "b.org"]);
+    assert_eq!(st.unsorted_secs, 10 * 60 + 50);
+}
+
+#[test]
 fn a_night_belongs_to_the_day_before() {
     let (_, mut e) = new();
     let no = e

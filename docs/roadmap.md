@@ -77,7 +77,7 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    - budgets drop the last minutes before someone was away;
    - settings for titles that keep changing, and for apps and sites recorded
      without titles;
-   - Screen Time shows what has no category, and puts it in one;
+   - Screen Time shows what has no category, and puts it in one (built);
    - timeline: a filter by app, site or category, then search in titles, and
      larger views (proposed: day with zoom, week, month).
 5. **Directory**: circles, memberships, grants, incoming caps, effective

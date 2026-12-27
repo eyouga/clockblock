@@ -493,7 +493,7 @@ and two windows side by side, where input shows which one is used.
      every 10 s, 1 min (default) or 5 min;
    - apps and sites recorded without title and address: a list, empty at
      first.
-6. **"No category" in Screen Time: decided 2026-12-27.** Add it.
+6. **"No category" in Screen Time: decided 2026-12-27.** Built the same day.
 7. **Timeline: decided 2026-12-27.** Add the filter by app, site or category,
    then the search in titles, and polish the view, with larger views as an
    option. Proposed for those:

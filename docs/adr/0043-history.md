@@ -56,6 +56,9 @@ two layers, with hourly totals stored next to the detail.
   rule names ([ADR 0035](0035-category-includes-templates-site-sections.md)).
 - Categories are worked out when reading, as today: a new category also shows
   its past.
+- What is in no category is shown as **"No category"** (2026-12-27): its time,
+  and the apps and sites to sort, most used first. A browser is left out on a
+  device that records its sites: those are what to sort.
 - What follows from one record: deleting a stretch lowers Screen Time, Screen
   Time goes back as far as the detail kept, and with detail `off` there is
   none. The delete dialog and the setting say so.

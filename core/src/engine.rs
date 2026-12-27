@@ -229,6 +229,8 @@ pub struct ScreenTime {
     pub apps: Vec<TargetTime>,
     pub domains: Vec<TargetTime>,
     pub categories: Vec<CategoryTime>,
+    /// Time on apps and sites that have no category.
+    pub unsorted_secs: u64,
     /// What the devices call the apps in `apps`.
     pub names: BTreeMap<String, String>,
 }
@@ -246,6 +248,8 @@ pub struct TargetTime {
     pub secs: u64,
     /// Categories the target belongs to.
     pub categories: Vec<String>,
+    /// It could be put in a category and is in none.
+    pub unsorted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

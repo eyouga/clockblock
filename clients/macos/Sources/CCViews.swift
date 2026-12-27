@@ -495,6 +495,7 @@ struct TestSheet: View {
 
 struct ScreenTimeView: View {
     @EnvironmentObject var m: ControlCenter
+    @State private var sorting = false
 
     var body: some View {
         let s = m.screen
@@ -616,10 +617,11 @@ struct ScreenTimeView: View {
 
     private func categories(_ s: JSON) -> some View {
         let cats = s["categories"].array
+        let unsorted = s["unsorted_secs"].int ?? 0
         return Group {
-            if !cats.isEmpty {
+            if !cats.isEmpty || unsorted > 0 {
                 card("Categories", icon: "square.grid.2x2") {
-                    let top = cats.first?["secs"].int ?? 1
+                    let top = max(cats.first?["secs"].int ?? 1, unsorted)
                     ForEach(Array(cats.enumerated()), id: \.offset) { _, c in
                         let id = c["id"].string ?? ""
                         HStack {
@@ -629,6 +631,29 @@ struct ScreenTimeView: View {
                             Text(humanDuration(c["secs"].int ?? 0)).monospacedDigit().frame(width: 90, alignment: .trailing)
                         }
                         .contextMenu { limitMenu(["category": .string(id)]) }
+                    }
+                    if unsorted > 0 {
+                        Button { sorting.toggle() } label: {
+                            HStack {
+                                HStack(spacing: 5) {
+                                    Text("No category")
+                                    Image(systemName: sorting ? "chevron.down" : "chevron.right").font(.caption)
+                                }
+                                .foregroundStyle(.secondary)
+                                .frame(width: 160, alignment: .leading)
+                                ShareBar(fraction: Double(unsorted) / Double(max(1, top)), color: .secondary.opacity(0.6))
+                                Text(humanDuration(unsorted)).monospacedDigit().frame(width: 90, alignment: .trailing)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Apps and websites that are in no category")
+                        if sorting {
+                            Divider()
+                            UnsortedList(items: (s["apps"].array + s["domains"].array)
+                                .filter { $0["unsorted"].bool == true }
+                                .sorted { ($0["secs"].int ?? 0) > ($1["secs"].int ?? 0) })
+                        }
                     }
                 }
             }
@@ -677,5 +702,56 @@ struct ScreenTimeView: View {
                 }
             }
         }
+    }
+}
+
+/// What has no category, most used first, each with a menu to give it one.
+/// The choices gather in the draft, so one review saves them all.
+struct UnsortedList: View {
+    @EnvironmentObject var m: ControlCenter
+    let items: [JSON]
+    @State private var limit = 15
+    @State private var naming: JSON?
+    @State private var name = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(items.prefix(limit), id: \.["target"]) { t in
+                let ref = targetRef(t["target"])
+                HStack {
+                    TargetView(target: ref).lineLimit(1)
+                    Spacer()
+                    Text(humanDuration(t["secs"].int ?? 0)).monospacedDigit().foregroundStyle(.secondary)
+                    menu(ref, picked: m.category(listing: ref))
+                        .frame(width: 170, alignment: .trailing)
+                }
+            }
+            if items.count > limit {
+                Button("Show \(min(25, items.count - limit)) more") { limit += 25 }.buttonStyle(.link)
+            }
+        }
+        .alert("New category", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
+               presenting: naming) { target in
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                let name = name.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { m.sort(target, into: m.addCategory(name: name, template: nil, open: false)) }
+            }
+        }
+    }
+
+    private func menu(_ target: JSON, picked: String?) -> some View {
+        Menu(picked.map(m.categoryName) ?? "Add to…") {
+            ForEach(m.categoryIds, id: \.self) { id in
+                Toggle(m.categoryName(id), isOn: Binding(get: { picked == id }, set: { m.sort(target, into: $0 ? id : nil) }))
+            }
+            Divider()
+            Button("New category…") {
+                name = ""
+                naming = target
+            }
+        }
+        .fixedSize()
     }
 }

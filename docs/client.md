@@ -215,6 +215,9 @@ Each interface ships a fake implementation in `core/testing` for tests.
   categories and settings in place. It saves like `clockblockctl apply`,
   after showing what applies now and what waits
   ([ADR 0032](adr/0032-control-center-and-local-history.md)).
+- Screen time ends its categories with "No category": opened, it lists the
+  apps and sites in none, each with a menu to give it one. The choices gather
+  in the draft and are saved by one review. Android does the same.
 - Per-session helper (user agent) for things that need the user session
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.

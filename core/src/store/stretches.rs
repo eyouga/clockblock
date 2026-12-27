@@ -189,6 +189,15 @@ impl Store {
         .collect()
     }
 
+    /// Whether a device ever recorded a site.
+    pub fn has_sites(&self, log: LogNo) -> Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM stretches WHERE log = ?1 AND kind = 'domain')",
+            [log],
+            |r| r.get(0),
+        )
+    }
+
     /// How many stretches there are, of every device.
     pub fn count_stretches(&self) -> Result<u64> {
         self.conn

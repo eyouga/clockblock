@@ -1,6 +1,7 @@
 //! Screen time, worked out from the stretches
 //! ([ADR 0043](../../../docs/adr/0043-history.md)).
 
+use std::collections::hash_map::Entry;
 use std::hash::Hash;
 
 use clockblock_model::history::Keep;
@@ -42,7 +43,7 @@ impl Lane {
 fn tally<K: Copy + Eq + Hash>(
     slots: &[Slot],
     spans: &[Span],
-    keys: impl Fn(usize, &mut Vec<K>),
+    mut keys: impl FnMut(usize, &mut Vec<K>),
     mut add: impl FnMut(K, &Slot, i64),
 ) {
     let mut parts: Vec<(usize, i64, i64, usize)> = Vec::with_capacity(spans.len());
@@ -78,6 +79,7 @@ enum Key {
     Device(LogNo),
     Target(usize),
     Category(usize),
+    Unsorted,
 }
 
 impl Engine {
@@ -104,7 +106,8 @@ impl Engine {
     /// Screen time of days `from..=to` (logical days) of this device,
     /// another or all of them, with apps, sites and categories sorted by
     /// time. Categories are worked out from the targets' time, so a new
-    /// category shows past time too.
+    /// category shows past time too. What has none is unsorted, but for a
+    /// browser on a device that records its sites: those are what to sort.
     pub fn screen_time(&mut self, from: i32, to: i32, whose: Whose) -> Result<ScreenTime> {
         self.flush()?;
         let log = self.log_of(whose)?;
@@ -134,11 +137,24 @@ impl Engine {
             })
             .collect();
 
+        let mut with_sites = HashMap::new();
+        let mut unsorted = Vec::with_capacity(spans.len());
+        for (span, t) in spans.iter().zip(&target_of) {
+            let sorted_by_site = self.is_browser(&targets[*t].0)
+                && match with_sites.entry(span.log) {
+                    Entry::Occupied(known) => *known.get(),
+                    Entry::Vacant(new) => *new.insert(self.store.has_sites(span.log)?),
+                };
+            unsorted.push(of_target[*t].is_empty() && !sorted_by_site);
+        }
+
         let mut days: BTreeMap<i32, i64> = (from..=to).map(|d| (d, 0)).collect();
         let mut hours = [0i64; 24];
         let mut devices: HashMap<LogNo, i64> = HashMap::new();
         let mut by_target = vec![0i64; targets.len()];
         let mut by_category = vec![0i64; all.len()];
+        let mut target_unsorted = vec![false; targets.len()];
+        let mut unsorted_ms = 0;
         tally(
             &slots,
             &spans,
@@ -148,6 +164,10 @@ impl Engine {
                     let t = target_of[i];
                     keys.extend([Key::Total, Key::Target(t)]);
                     keys.extend(of_target[t].iter().map(|c| Key::Category(*c)));
+                    if unsorted[i] {
+                        target_unsorted[t] = true;
+                        keys.push(Key::Unsorted);
+                    }
                 }
             },
             |key, slot, ms| match key {
@@ -158,6 +178,7 @@ impl Engine {
                 Key::Device(log) => *devices.entry(log).or_default() += ms,
                 Key::Target(t) => by_target[t] += ms,
                 Key::Category(c) => by_category[c] += ms,
+                Key::Unsorted => unsorted_ms += ms,
             },
         );
 
@@ -166,10 +187,12 @@ impl Engine {
             .into_iter()
             .zip(by_target)
             .zip(&of_target)
-            .map(|(((target, _), ms), categories)| TargetTime {
+            .zip(target_unsorted)
+            .map(|((((target, _), ms), categories), unsorted)| TargetTime {
                 target,
                 secs: secs(ms),
                 categories: categories.iter().map(|c| all[*c].0.clone()).collect(),
+                unsorted,
             })
             .filter(|t| t.secs > 0)
             .collect();
@@ -210,6 +233,7 @@ impl Engine {
             apps,
             domains,
             categories,
+            unsorted_secs: secs(unsorted_ms),
             names,
         })
     }

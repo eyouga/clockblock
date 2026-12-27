@@ -861,7 +861,7 @@ impl Engine {
         Ok(names)
     }
 
-    fn is_browser(&self, t: &Target) -> bool {
+    pub(super) fn is_browser(&self, t: &Target) -> bool {
         match t {
             Target::App { platform_id } => self
                 .settings

@@ -646,6 +646,30 @@ final class ControlCenter: ObservableObject {
         }
     }
 
+    /// The draft's category that lists this app or site itself, if any.
+    func category(listing target: JSON) -> String? {
+        categoryIds.first { category($0)["matchers"].array.contains { names($0, target) } }
+    }
+
+    /// Makes `id` the one category that lists an app or site, or none.
+    func sort(_ target: JSON, into id: String?) {
+        for other in categoryIds where other != id {
+            let binding = categoryBinding(other)
+            var c = binding.wrappedValue
+            let rest = c["matchers"].array.filter { !names($0, target) }
+            if rest.count < c["matchers"].array.count {
+                c["matchers"] = .array(rest)
+                binding.wrappedValue = c
+            }
+        }
+        if let id { add(target, toCategory: id) }
+    }
+
+    private func names(_ matcher: JSON, _ target: JSON) -> Bool {
+        let id = matcher["kind"].string == "app_id" ? target["app"].string : target["domain"].string
+        return id != nil && matcher["pattern"].string?.lowercased() == id?.lowercased()
+    }
+
     /// Rules whose targets name this category.
     func rulesUsing(category id: String) -> [String] {
         draft["rules"].array.filter { r in

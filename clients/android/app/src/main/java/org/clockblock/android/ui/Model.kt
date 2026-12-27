@@ -678,6 +678,26 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         if (matcher !in list) b.set(b.value.with("matchers", JsonArray(list + matcher)))
     }
 
+    /** The draft's category that lists this app or site itself, if any. */
+    fun categoryListing(target: JsonElement): String? =
+        categoryIds.firstOrNull { id -> category(id)["matchers"].arr.any { names(it, target) } }
+
+    /** Makes `into` the one category that lists an app or site, or none. */
+    fun sort(target: JsonElement, into: String?) {
+        categoryIds.filter { it != into }.forEach { other ->
+            val b = categoryBinding(other)
+            val list = b.value["matchers"].arr
+            val rest = list.filterNot { names(it, target) }
+            if (rest.size < list.size) b.set(b.value.with("matchers", JsonArray(rest)))
+        }
+        into?.let { add(target, it) }
+    }
+
+    private fun names(matcher: JsonElement, target: JsonElement): Boolean {
+        val id = (if (matcher["kind"].str == "app_id") target["app"] else target["domain"]).str
+        return id != null && matcher["pattern"].str.equals(id, ignoreCase = true)
+    }
+
     /** Rules whose targets name this category. */
     fun rulesUsing(category: String): List<String> = draft["rules"].arr.filter { r ->
         (r["spec"]["targets"].arr + r["spec"]["allow_only"].arr).any { it["category"].str == category }
