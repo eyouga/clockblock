@@ -67,7 +67,9 @@ two layers, with hourly totals stored next to the detail.
   their title says so. Then the counters and their `screen_time` table go.
 
 ### Away time is a log of its own
-Decided by the owner on 2026-12-26, not built (step 5). Until then a device
+Decided by the owner on 2026-12-26, refined on 2026-12-27 after
+[comparing with ActivityWatch](../activitywatch-comparison.md); not built
+(step 5). Until then a device
 records nothing while its user is away: that time is lost, a gap doesn't say
 why it is there, and the minutes before being marked away count as use. The
 timeline had taken the signal made for budgets, without weighing it.
@@ -75,18 +77,32 @@ timeline had taken the signal made for budgets, without weighing it.
 As in ActivityWatch, what was in front and whether someone was there are
 recorded apart, and put together when reading:
 
-- **Stretches go on while away**, as long as the device says what is in front.
+- **Stretches go on during no input**, as long as the device says what is in
+  front. **Locked or screen off ends them**: nobody sees what is behind.
 - **Away stretches** have a start, an end and a reason: no input, locked, or
-  screen off. No input begins at the **last input**, not when the threshold
-  (3 min) has passed.
+  screen off. No input begins at the **last input**, not when a threshold has
+  passed.
+- **Recorded from 1 minute** without input, **away from 3 minutes** when
+  reading: the second can be changed for the past too.
 - **Reading subtracts them**: Screen Time counts what was in front less away
-  time. The timeline shows the gaps with their reason; with neither log, the
+  time. The timeline shows "Away" with the reason; with neither log, the
   device was off, asleep or not running clockblock.
-- **Sound counts while away**, as for budgets: a stretch says whether it was
-  playing, and away time is not taken from one that was.
-- **Budgets keep counting live** and are unchanged: blocking can't wait to
-  learn that someone had left. So a budget can show up to 3 minutes more than
-  Screen Time for each time away. Giving them back is not decided.
+- **Sound without input** shows that someone is there only if it comes from
+  the active tab of the browser in front; then the whole device is not away.
+  Sound from other tabs, or from a browser that isn't in front, is ignored,
+  **for budgets too** (today any audible tab counts there). Locked or screen
+  off is away, whatever plays.
+- **Picture-in-picture is the exception**: a floating video with sound counts
+  as someone being there, and its site's time and budget run while another app
+  is in use. Proposed for finding it, tried in Zen on macOS: the helper sees
+  the browser's floating window, the extension says which tabs play sound, the
+  core combines them. If several play, the device is not away but no site gets
+  the time.
+- **Budgets keep counting live**: blocking can't wait to learn that someone
+  had left. The last minutes without input are held as **not yet sure**: they
+  count for blocking at once, go into the counter at the next input, and are
+  dropped if the person was away. A step of its own (5b); until it is built a
+  budget can show up to 3 minutes more than Screen Time for each time away.
 - What was recorded before stays valid: it has no away time in it. Its gaps
   stay without a reason.
 - Away stretches are shared, limited and deleted by period like the others.
@@ -95,6 +111,10 @@ recorded apart, and put together when reading:
   a device understands; one that doesn't know away time gets stretches with
   it already cut out.
 - Space: the owner's ActivityWatch had 102 AFK records a day.
+- To settle while building, with a proposal for each in the comparison
+  ([points 2, 5, 6 and 7](../activitywatch-comparison.md#check-of-adr-0043-step-5)):
+  when away ends, which source writes the log, and what happens when the
+  device sleeps.
 
 ### Who decides what is kept
 Every limit is a setting: `off`, a length (`90d`, `2y`) or `forever`.
@@ -196,6 +216,9 @@ question. They are the most private data there is, so:
   ([ADR 0031](0031-android-mechanism.md)), and that stays.
 - Titles that differ only in a counter or a spinner in front ("(3) Inbox")
   are one stretch.
+- Decided on 2026-12-27, not built: **how often a changing title begins a new
+  stretch** is a setting (proposed: at most once a minute), and so is a **list
+  of apps and sites recorded without title and address** (empty by default).
 - Sources send them only while the core wants them: its answer to each
   report says so. The core cleans them again, whatever the source did.
 - Turning titles off stops recording them; the ones already there can be
@@ -228,7 +251,9 @@ Each is usable on its own:
    next.
 5. The log of away time. Before the web page, which reads the same way.
    Compare the hourly counters of step 4 first: from here on they differ on
-   purpose, by the minutes before being marked away.
+   purpose, by the minutes before being marked away. With it the sound rule,
+   for budgets too.
+   5b. Budgets hold the last minutes without input as not yet sure.
 6. Import from ActivityWatch, for the time before clockblock. Done once by
    hand for the owner on 2026-12-26; there is no importer in the repo. Time
    away was cut out, so those gaps have no reason. Its AFK events can still

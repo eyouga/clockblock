@@ -20,6 +20,7 @@ Read in this order:
 | [packaging.md](packaging.md) | Docker, Helm, NixOS, releases |
 | [roadmap.md](roadmap.md) | Milestones and order of work |
 | [open-questions.md](open-questions.md) | What is not decided yet |
+| [activitywatch-comparison.md](activitywatch-comparison.md) | How ActivityWatch does what we share, and what was decided from it (2026-12-27) |
 | [glossary.md](glossary.md) | Terms used across the docs |
 | [adr/](adr/) | Architecture Decision Records |
 
