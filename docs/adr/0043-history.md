@@ -88,16 +88,20 @@ recorded apart, and put together when reading:
   time. The timeline shows "Away" with the reason; with neither log, the
   device was off, asleep or not running clockblock.
 - **Sound without input** shows that someone is there only if it comes from
-  the active tab of the browser in front; then the whole device is not away.
-  Sound from other tabs, or from a browser that isn't in front, is ignored,
+  something that can be seen: the active tab of a visible browser window, or
+  a picture-in-picture video. Then the whole device is not away. Sound from
+  other tabs, or from a window that is covered or minimised, is ignored,
   **for budgets too** (today any audible tab counts there). Locked or screen
   off is away, whatever plays.
-- **Picture-in-picture is the exception**: a floating video with sound counts
-  as someone being there, and its site's time and budget run while another app
-  is in use. Proposed for finding it, tried in Zen on macOS: the helper sees
-  the browser's floating window, the extension says which tabs play sound, the
-  core combines them. If several play, the device is not away but no site gets
-  the time.
+- **The same sound counts while another app is in use**: its site's time and
+  budget run. Otherwise a video beside the work, on a second screen or
+  floating, would get around its budget.
+- Proposed for finding it, on macOS: the helper says which browser windows can
+  be seen and whether one floats, the extension which tabs play sound, the
+  core combines them. If one floats and several tabs play, the device is not
+  away but no site gets the time. What was tried is in the comparison
+  ([floating](../activitywatch-comparison.md#picture-in-picture),
+  [visible](../activitywatch-comparison.md#a-video-in-a-visible-window)).
 - **Budgets keep counting live**: blocking can't wait to learn that someone
   had left. The last minutes without input are held as **not yet sure**: they
   count for blocking at once, go into the counter at the next input, and are
@@ -257,7 +261,9 @@ Each is usable on its own:
 6. Import from ActivityWatch, for the time before clockblock. Done once by
    hand for the owner on 2026-12-26; there is no importer in the repo. Time
    away was cut out, so those gaps have no reason. Its AFK events can still
-   become away stretches after step 5.
+   become away stretches after step 5. Time away with a tab playing sound was
+   kept, as devices did then: at most about 23 of the 1 800 hours would not
+   count by the new rule for sound.
 
 ## Alternatives considered
 - Hourly totals as a second record, uploaded too (the first decision): they

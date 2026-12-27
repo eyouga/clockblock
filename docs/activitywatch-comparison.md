@@ -29,7 +29,7 @@ do about it. Research only: decisions belong in the ADRs.
 | Leaving things out | By app, by title, by rule | All titles or none | **Add a list** |
 | Away | A log of its own, subtracted when reading | Not recorded (ADR 0043 step 5 adds it) | **Build step 5**, with the changes below |
 | Minutes before being marked away | Not use | Use | **Follow AW** |
-| Sound while away | The active tab of the browser in front | Any tab, even with the screen locked | **Follow AW** (decided) |
+| Sound while away | The active tab of the browser in front | Any tab, even with the screen locked | **Follow AW**, and count videos that can be seen (decided) |
 | Categories | One per event, by regex on app and title | Several per app or site, by app, domain and path | Keep ours; **show what has no category** |
 | Sync | A folder that another program syncs | Our server | Keep ours |
 | Time on two devices at once | Given to the first device only | Total counts it once, each app keeps its own | Keep ours |
@@ -286,7 +286,8 @@ matters on a Mac with several users; a small follow-up.
 
 ## For the import from ActivityWatch (step 6)
 
-ADR 0043 says its events "map onto these logs". Mostly; these don't directly:
+Done once by hand on 2026-12-26, with no importer in the repo. For whoever
+writes one: most events map onto our logs, these don't directly:
 
 | In ActivityWatch | Needed |
 |---|---|
@@ -477,7 +478,8 @@ and two windows side by side, where input shows which one is used.
 
    This replaces what `activeTargets()` in
    [background.js:157](../clients/browser/background.js) does today.
-   Picture-in-picture is an exception, see below.
+   Two exceptions, see below: picture-in-picture, and a video in a visible
+   window.
 2. **Locked and screen off: decided 2026-12-27.** The stretch ends, and the
    timeline says "Away" with the reason: locked, screen off or no input.
 3. **Threshold: decided 2026-12-27.** Record from 1 minute without input, and
@@ -540,6 +542,31 @@ in use, not only without input.
 **Limits:** a paused floating video plus music in one other tab would count the
 music. Not tested: pausing or muting, streaming sites, a full-screen app in
 front, other browsers, Linux and Android.
+
+### A video in a visible window
+
+**Decided 2026-12-27:** a video with sound counts like a floating one when its
+window can be seen, beside another app or on a second screen. The rule above
+would stop counting it at the first click in the other app, and a second
+screen would get around a budget.
+
+**Tested on macOS**, with four windows of a test program: the part of each
+that others don't cover, worked out from the positions and order that
+`CGWindowListCopyWindowInfo` gives. Half covered, hidden and free windows came
+out as 50, 0 and 100 %, and a closed one isn't listed. No permission needed,
+0.4 ms a look.
+
+**Proposed rule** (the details are not decided):
+
+- The active tab of a browser window counts if it plays sound and at least
+  half of the window can be seen.
+- With several browser windows, the helper's and the extension's are matched
+  by position and size, which both know.
+- Locked or screen off: away, as always.
+
+**Limits:** music in a visible tab counts too, as nothing tells it from a
+video. Not tested: a real browser and video, two screens, matching several
+windows, Linux.
 
 ## Sources
 
