@@ -134,7 +134,11 @@ class ActivityService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg in ignored) return
+        // Part of a window came or went. YouTube says so after it was left,
+        // which doesn't bring it back in front.
+        val pane = event.contentChangeTypes != 0
         worker.post {
+            if (pane && pkg != foreground) return@post
             if (pkg != foreground) {
                 foreground = pkg
                 report()
