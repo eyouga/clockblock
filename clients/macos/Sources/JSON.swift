@@ -106,6 +106,12 @@ extension JSON: ExpressibleByStringLiteral, ExpressibleByBooleanLiteral,
     }
 }
 
+/// 10 for "10 videos", a limit that counts them (ADR 0047); nil for a time.
+func videosOf(_ limit: String?) -> Int? {
+    guard let words = limit?.split(separator: " "), words.count == 2, ["video", "videos"].contains(words[1]) else { return nil }
+    return Int(words[0])
+}
+
 // MARK: durations ("1h30m", as model/src/duration_text.rs)
 
 func parseDuration(_ text: String) -> Int? {

@@ -7,7 +7,7 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
 
 | Matcher kind | Example | Platforms |
 |---|---|---|
-| `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically` | Android, iOS (tokens, see platforms.md), macOS bundle id |
+| `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically`, optionally with a part: `com.google.android.youtube/shorts` | Android (parts), iOS (tokens, see platforms.md), macOS bundle id |
 | `exe` / `desktop_file` | `steam`, `org.kde.dolphin.desktop` | Linux, macOS, Windows |
 | `domain` | `youtube.com` (always includes subdomains; `exact` later), optionally with a path: `instagram.com/direct` | Browser (paths), Android, DNS |
 | `title_regex` | `(?i)youtube` | Desktop (if titles collected) |
@@ -20,8 +20,14 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
   a domain with a path covers that path and below (`instagram.com/direct`
   covers `/direct/t/1`, not `/directory`), ignoring case, query and
   fragment. The browser extension enforces with the full URL but reports
-  only the host plus the longest section the rules name, never the page.
-  Android apps count as a whole for now.
+  only the host plus the longest section the rules name; the page itself
+  goes to the timeline, not to rules
+  ([ADR 0043](adr/0043-history.md)).
+- **Parts of Android apps** ([ADR 0045](adr/0045-parts-of-android-apps.md)):
+  an app id with a section (`com.google.android.youtube/shorts`) covers that
+  part and what is below it; an app without one covers all its parts. The most
+  specific entry wins, as for sites. Like a site's, only parts that a rule or
+  category names are looked for and recorded.
 - **Includes and excludes**: a category can include other categories
   (`includes: [instagram, x]`) and leave matchers out
   (`excludes: [{kind: domain, pattern: instagram.com/direct}]`). It matches
@@ -47,14 +53,18 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
 ## 2. Rule types
 
 All rules have: `id`, `owner` (§3), `subject` (§3), `type`, `spec`,
-`schema_version`, `enabled`, `author`, `effective_at`.
+`schema_version`, `enabled`, `author`, `effective_at`. The apps give a new
+rule an id with a random part (`budget-k7mq2x`), so rules made on two
+devices never share one ([ADR 0039](adr/0039-personal-sync.md)); files may
+use any valid id.
 
 | Type | Spec (indicative) |
 |---|---|
-| `budget` | `targets: [category|app|domain]`, `limit: duration`, `window: day|week|month|custom(cron/rrule, length)`, `combined: bool` (default true), `levels: escalation profile`, `overuse: report|debt`, `rollover: none|capped(d)` |
+| `budget` | `targets: [category|app|domain]`, `limit: duration, or "10 videos"` ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)), `window: hour|day|week|visit|month|custom(cron/rrule, length)`, `combined: bool` (default true), `levels: escalation profile`, `overuse: report|debt`, `rollover: none|capped(d)` |
 | `schedule` | `targets`, `when: rrule/time ranges`, `level: block|friction|warn` |
 | `focus` | `allow_only: targets`, `when`, `level` (allowlist mode) |
 | `exception` | `targets`, `when?`, `priority: int`, `overrides: [rule types or rule ids]`, `level: allow|warn` |
+| `earning` | `budget: rule id`, `targets` with `every: duration`, or `results: {source, unit}` with `every: number`, `gives: duration`, `at_most: duration`, `keep?: duration` ([ADR 0046](adr/0046-earned-time-progress-api.md), [0053](adr/0053-kept-time.md)) |
 | `limit_count` (later) | number of opens per window |
 
 v0 spec details (`model/src/rules.rs`):
@@ -62,11 +72,26 @@ v0 spec details (`model/src/rules.rs`):
   end: "HH:MM"}`: `days` are the days a range starts on (empty = every day),
   `end ≤ start` runs past midnight, `start == end` is the whole day. RRULEs
   later.
+- Budget `limit`: a time, or a number of videos (`10 videos`, `1 video`). The
+  last one may be watched to its end: the block starts with the next.
+- Budget `window` `visit`, for videos only: starts over each time the targets
+  are opened; after going over, only once they were left for 5 minutes.
+- Budget `window` `hour` ([ADR 0051](adr/0051-budgets-per-hour.md)): on the
+  clock's hour; a limit of time is under an hour.
 - Budget `window`: `day` or `week` (Monday), both starting at `day_start`;
   `month`, `custom` and `rollover` later. `limit` reads `30m`, `1h30m`, `45s`.
 - Exception `overrides`: rule types (`budget`) or rules (`{rule: id}`);
   empty = every rule in reach. `level`: `allow` (default) or `warn`.
 - Schedules and focus default to `level: block`.
+- `earning` doesn't restrict anything: every `every` spent on its targets,
+  or of the results another app reports (`{source: anki, unit: cards}`),
+  raises the limit of one budget by `gives`, up to `at_most` per window of
+  that budget. Each is at least a minute, `at_most` a week or less. With
+  `keep: 1h`, what is left over stays for the next windows, up to that much,
+  for two weeks of days or from one week to the next. The levels
+  follow the raised limit, so a budget that was used up opens again. Several
+  earning rules on one budget add up. If the budget is missing or off, nothing
+  is counted.
 
 ### Escalation profile
 Default for budgets:
@@ -79,6 +104,22 @@ Customisable per rule; presets: `gentle` (warn only), `default`, `strict`
 (block at 100%, no grace). A custom profile is a list of steps
 `{percent, plus?, level}`: from `percent` of the limit plus `plus`, `level`
 applies; the strictest step reached wins.
+
+### Pauses
+`friction` is a pause: the app or site opens once the user did what it asks
+for ([ADR 0048](adr/0048-harder-pauses.md)).
+
+```yaml
+level: { friction: { kind: delay, ms: 60000 } }              # wait
+level: { friction: { kind: type_phrase, text: "Not now" } }  # type it; without text, a default sentence
+level: { friction: { kind: scan, code: "…", label: "The shampoo" } }  # scan that code; made by the app
+level: { friction: { kind: confirm } }                       # only press Continue
+```
+
+The core checks the answer. Once passed, the same pause asks again after
+`settings.pause.lasts` (15 min by default; longer is a `loosen`), or as soon
+as a stricter level applies. Where no code can be scanned, 3 minutes of
+waiting take its place.
 
 ## 3. Ownership, subjects and scopes
 
@@ -215,6 +256,11 @@ On application, permissions are checked again; if the requester (for a
 change) or the approver (for a request) no longer holds them, the CR
 `expires`.
 
+A standalone device judges its own changes. Once enrolled, the **server**
+judges them for the scope it holds, with the same code
+(`model::scope`); the device applies its edits optimistically and then
+adopts the server's result ([ADR 0039](adr/0039-personal-sync.md)).
+
 An approved **request** creates its effect on behalf of the owner. For
 "more time", that is a time-limited exception whose `may_override` is the
 owner's rules over the subject (it carries the request's authority, not the
@@ -227,8 +273,8 @@ Computed **structurally** per action, not by simulating all decisions:
 | Action | Direction |
 |---|---|
 | Create rule, raise level, lower limit, add targets, widen schedule, enable | `tighten` |
-| Retract, disable, lower level, raise limit, remove targets, narrow schedule, any exception | `loosen` |
-| Category: add matchers or includes, remove excludes (it matches more) | `tighten` if the category (or one that includes it) restricts; `loosen` if it relaxes (exception, focus allowlist) |
+| Retract, disable, lower level, raise limit, remove targets, narrow schedule, any exception or earning rule | `loosen` |
+| Category: add matchers or includes, remove excludes (it matches more) | `tighten` if the category (or one that includes it) restricts; `loosen` if it relaxes (exception, focus allowlist, earning) |
 | Category: remove matchers or includes, add excludes (it matches less) | the reverse |
 | Rename, description, reorder with no effect | `neutral` |
 | Mixed or unknown | `loosen` (safe default) |

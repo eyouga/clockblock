@@ -67,9 +67,11 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var state = DesiredState()
     var status: [String: Any] = [:]
     var locked = false
+    /// Whether the daemon keeps titles (ADR 0043): its answers say so.
+    var wantsTitles = false
+    var lastTitle: String?
 
     // Per-app enforcement memory, reset when the state changes.
-    var passedFriction: Set<String> = []
     var warned: Set<String> = []
     var blockPanel: NoticePanel?
     var frictionPanel: NoticePanel?
@@ -121,6 +123,7 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.enforceFrontmost()
+            self?.reportNewTitle()
         }
     }
 
@@ -160,7 +163,6 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func apply(_ s: DesiredState) {
         guard s.isNewer(than: state) else { return }
         state = s
-        passedFriction.removeAll()
         warned.removeAll()
         enforceFrontmost()
         refreshStatus()
@@ -172,17 +174,34 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "budget":
             let name = n["name"] as? String ?? "Budget"
             let left = n["left_secs"] as? Int
+            let resets = n["window"] as? String == "visit"
+                ? "Closed for a few minutes." : "Resets in \(dur(n["resets_in_secs"] as? Int ?? 0))."
+            if n["videos"] is Int {
+                switch Level(json: n["level"]) {
+                case .warn: Toast.show(name, "Close to the last video")
+                case .allow: break
+                default: Toast.show(name, "That was the last video. \(resets)")
+                }
+                break
+            }
             switch Level(json: n["level"]) {
             case .warn:
                 Toast.show(name, left.map { "\(dur($0)) left" } ?? "Getting close to the limit")
             case .friction:
                 Toast.show(name, "Limit reached. A short pause, then one more minute.")
             case .block:
-                let resets = n["resets_in_secs"] as? Int ?? 0
-                Toast.show(name, "Time is up. Resets in \(dur(resets)).")
+                Toast.show(name, "Time is up. \(resets)")
             case .allow:
                 break
             }
+        case "earned":
+            let left = (n["left_secs"] as? Int).map { " \(dur($0)) left." } ?? ""
+            Toast.show("+\(dur(n["earned_secs"] as? Int ?? 0)) on \(n["budget"] as? String ?? "a budget")",
+                       "Earned with \(n["name"] as? String ?? "useful time").\(left)"
+                           + (n["full"] as? Bool == true ? " That is all there is to earn for now." : ""))
+        case "progress_asked":
+            Toast.show("\(n["name"] as? String ?? "An app") wants to report \(n["unit"] as? String ?? "results")",
+                       "So they can earn time. Allow or refuse it in clockblock's settings.")
         case "change_applied":
             Toast.show("Rule change applied", n["summary"] as? String ?? "")
         case "bypass_started":
@@ -242,14 +261,32 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func report() {
         guard client.connected else { return }
-        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let front = NSWorkspace.shared.frontmostApplication
         let afk = locked || idleSeconds() >= afkAfter
         var targets: [[String: Any]] = []
-        if let id = front { targets.append(["kind": "app", "platform_id": id]) }
+        lastTitle = nil
+        if let app = front, let id = app.bundleIdentifier {
+            var shown: [String: Any] = ["kind": "app", "platform_id": id, "name": AppCatalog.shared.name(id)]
+            if wantsTitles, !afk {
+                lastTitle = WindowTitle.of(app)
+                shown["title"] = lastTitle
+            }
+            targets.append(shown)
+        }
         client.call("activity.report", [
             "source": "macos", "kind": "app",
             "state": afk ? "afk" : "active", "targets": targets,
-        ])
+        ]) { [weak self] r in
+            guard case .success(let v) = r, let o = v as? [String: Any] else { return }
+            self?.wantsTitles = o["titles"] as? Bool ?? false
+        }
+    }
+
+    /// Another window or document in the same app: nothing else says so.
+    func reportNewTitle() {
+        guard client.connected, wantsTitles, !locked, idleSeconds() < afkAfter,
+              let app = NSWorkspace.shared.frontmostApplication else { return }
+        if WindowTitle.of(app) != lastTitle { report() }
     }
 
     // MARK: enforcer
@@ -273,8 +310,8 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 warned.insert(id)
                 Toast.show(appName(app), "Close to its limit, or outside its time. Use it with intent.")
             }
-        case .friction(let secs, _):
-            if !passedFriction.contains(id) { friction(app, id: id, seconds: secs) }
+        case .friction:
+            friction(app, id: id)
         case .block:
             block(app, id: id)
         }
@@ -309,36 +346,81 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         explain(app: id) { text in panel.setBody(text) }
     }
 
-    func friction(_ app: NSRunningApplication, id: String, seconds: Int) {
+    /// A pause: what it asks for comes from the core, and whether that was
+    /// done right is decided there (ADR 0048).
+    func friction(_ app: NSRunningApplication, id: String) {
         if let p = frictionPanel, p.isVisible { return }
         app.hide()
-        var left = max(seconds, 1)
         let name = appName(app)
+        let target: [String: Any] = ["kind": "app", "platform_id": id]
+        var asks = "Take a moment to decide if you really want this."
         let panel = NoticePanel(
             title: "Pause before \(name)",
-            body: "Take \(left) seconds to decide if you really want this.",
+            body: asks,
             buttons: [
-                ("Not now", { [weak self] in self?.frictionPanel?.close() }),
-                ("Continue (\(left))", { [weak self] in
-                    guard let self = self else { return }
-                    self.passedFriction.insert(id)
-                    self.frictionPanel?.close()
-                    app.unhide()
-                    app.activate()
+                ("Not now", { [weak self] in
+                    self?.client.call("pause.leave", ["target": target]) { _ in }
+                    self?.frictionPanel?.close()
+                }),
+                ("Continue", { [weak self] in
+                    guard let self = self, let panel = self.frictionPanel else { return }
+                    var params: [String: Any] = ["target": target]
+                    if !panel.typed.isEmpty { params["answer"] = panel.typed }
+                    self.client.call("pause.pass", params) { r in
+                        switch r {
+                        case .success(let v):
+                            if let s = (v as? [String: Any])?["state"] as? [String: Any] { self.apply(DesiredState(json: s)) }
+                            panel.close()
+                            app.unhide()
+                            app.activate()
+                        case .failure(let e):
+                            panel.setBody("\(asks)\n\n\(e.description)")
+                        }
+                    }
                 }),
             ])
         panel.setEnabled(false, button: 1)
         frictionPanel = panel
         panel.show()
+        client.call("explain", ["target": target]) { [weak self] r in
+            var task: [String: Any] = [:]
+            if case .success(let v) = r {
+                let e = v as? [String: Any]
+                task = e?["pause"] as? [String: Any] ?? [:]
+                if let n = e?["turned_back"] as? Int, n > 0 {
+                    asks += "\n\nYou turned back \(n == 1 ? "once" : "\(n) times") today."
+                    panel.setBody(asks)
+                }
+            }
+            let secs = task["secs"] as? Int ?? 0
+            switch task["kind"] as? String {
+            case "phrase":
+                asks += "\n\nTo go on, type:\n“\(task["text"] as? String ?? "")”"
+                panel.setBody(asks)
+                panel.addInput { panel.setEnabled(!$0.isEmpty, button: 1) }
+            case "scan":
+                let label = task["label"] as? String ?? ""
+                asks += "\n\nThis pause asks for a code\(label.isEmpty ? "" : " (\(label))"). It can only be scanned with the phone: here you wait instead."
+                panel.setBody(asks)
+                self?.countDown(panel, secs)
+            default:
+                self?.countDown(panel, secs)
+            }
+        }
+    }
+
+    private func countDown(_ panel: NoticePanel, _ seconds: Int) {
+        var left = seconds
+        let step = {
+            panel.setTitle(left > 0 ? "Continue (\(left))" : "Continue", button: 1)
+            panel.setEnabled(left <= 0, button: 1)
+        }
+        step()
+        guard left > 0 else { return }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
             left -= 1
-            if left <= 0 {
-                t.invalidate()
-                panel.setTitle("Continue", button: 1)
-                panel.setEnabled(true, button: 1)
-            } else {
-                panel.setTitle("Continue (\(left))", button: 1)
-            }
+            step()
+            if left <= 0 || !panel.isVisible { t.invalidate() }
         }
     }
 
@@ -355,7 +437,13 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 switch d["kind"] as? String {
                 case "budget":
                     let resets = d["resets_in_secs"] as? Int ?? 0
-                    return "\(name): \(d["used"] as? String ?? "") of \(d["limit"] as? String ?? "") used. Resets in \(dur(resets))."
+                    let limit = d["limit"] as? String ?? ""
+                    if d["window"] as? String == "visit" {
+                        return "\(name): \(limit) each time you open it. Open it again in a few minutes."
+                    }
+                    // "4 videos of 5 videos" says it twice.
+                    let used = (d["used"] as? String ?? "").split(separator: " ").first ?? ""
+                    return "\(name): \(used) of \(limit) used. Resets in \(dur(resets))."
                 case "focus":
                     return "\(name): only the apps and sites you chose work now."
                 default:
@@ -491,7 +579,11 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let used = b["used_secs"] as? Int ?? 0, limit = b["limit_secs"] as? Int ?? 0
             let name = b["name"] as? String ?? ""
             let dot = b["counting"] as? Bool == true ? "● " : ""
-            info("\(dot)\(name): \(dur(used)) of \(dur(limit))")
+            if let v = b["videos"] as? [String: Any] {
+                info("\(dot)\(name): \(v["used"] as? Int ?? 0) of \(v["limit"] as? Int ?? 0) videos")
+            } else {
+                info("\(dot)\(name): \(dur(used)) of \(dur(limit))")
+            }
         }
         for a in status["active"] as? [[String: Any]] ?? [] {
             info("\(a["name"] as? String ?? ""): \(Level(json: a["level"]).label)")

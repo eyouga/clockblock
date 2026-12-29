@@ -61,6 +61,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -244,7 +245,7 @@ fun AppLabel(id: String, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         AppIcon(id, 24)
         Spacer(Modifier.width(10.dp))
-        Text(remember(id) { AppCatalog.name(id) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(remember(id, AppCatalog.told) { AppCatalog.name(id) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -516,7 +517,14 @@ fun WebsiteDialog(onDismiss: () -> Unit, add: (String) -> Unit) {
 /** A duration in seconds: a text field ("1h30m") and −/+ 5 minutes. */
 @Composable
 fun DurationField(label: String, seconds: Long, onChange: (Long) -> Unit, step: Long = 300) {
-    var text by remember(seconds) { mutableStateOf(durationText(seconds)) }
+    // Typing changes `seconds` too; rewriting the text then would turn "1"
+    // into "1s" before "10m" is finished. Only follow changes from elsewhere.
+    var text by remember { mutableStateOf(durationText(seconds)) }
+    var typed by remember { mutableLongStateOf(seconds) }
+    if (seconds != typed) {
+        typed = seconds
+        text = durationText(seconds)
+    }
     val parsed = parseDuration(text)
     LabeledRow(label) {
         IconButton({ onChange(maxOf(0, seconds - step)) }) { Icon(Icons.Outlined.Remove, "Less") }
@@ -524,7 +532,10 @@ fun DurationField(label: String, seconds: Long, onChange: (Long) -> Unit, step: 
             text,
             {
                 text = it
-                parseDuration(it)?.let(onChange)
+                parseDuration(it)?.let { secs ->
+                    typed = secs
+                    onChange(secs)
+                }
             },
             Modifier.width(110.dp),
             singleLine = true,
@@ -659,8 +670,11 @@ fun LevelPicker(title: String, level: JB) {
         Level.Warn -> "warn"
         else -> "block"
     }
-    Choice(title, v, listOf("warn" to "Warn me", "pause" to "Pause for a minute", "block" to "Block")) {
-        level.set(if (it == "pause") jobj("friction" to jobj("kind" to "delay", "ms" to 60000)) else JsonPrimitive(it))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Choice(title, v, listOf("warn" to "Warn me", "pause" to "Pause first", "block" to "Block")) {
+            if (it != v) level.set(if (it == "pause") jobj("friction" to aMinute) else JsonPrimitive(it))
+        }
+        if (v == "pause") PausePicker(level.value["friction"]) { level.set(jobj("friction" to it)) }
     }
 }
 

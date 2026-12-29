@@ -7,11 +7,12 @@ import AppKit
 import SwiftUI
 
 enum Pane: String, CaseIterable, Identifiable, Hashable {
-    case today, screenTime, rules, categories, changes, settings
+    case today, timeline, screenTime, rules, categories, changes, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .today: return "Today"
+        case .timeline: return "Timeline"
         case .screenTime: return "Screen Time"
         case .rules: return "Rules"
         case .categories: return "Categories"
@@ -22,6 +23,7 @@ enum Pane: String, CaseIterable, Identifiable, Hashable {
     var icon: String {
         switch self {
         case .today: return "sun.max"
+        case .timeline: return "calendar.day.timeline.left"
         case .screenTime: return "chart.bar.xaxis"
         case .rules: return "list.bullet.rectangle"
         case .categories: return "square.grid.2x2"
@@ -73,6 +75,23 @@ final class ControlCenter: ObservableObject {
     @Published var span: Span = .day { didSet { refreshScreen() } }
     /// Last day of the shown range; nil = today.
     @Published var endDay: Int? { didSet { refreshScreen() } }
+    /// `timeline.get` (ADR 0043).
+    @Published var timeline: JSON = .null
+    @Published var timelineSettings: JSON = .null
+    /// The day shown; nil = today.
+    @Published var timelineDay: Int? { didSet { refreshTimeline() } }
+    /// Also visits under a minute.
+    @Published var timelineShort = false { didSet { refreshTimeline() } }
+    /// Whose timeline and Screen Time: `all`, `this` or another device's id.
+    @Published var timelineDevice = "all" {
+        didSet {
+            refreshTimeline()
+            refreshScreen()
+        }
+    }
+    /// `history.status`: whether the devices share their timelines.
+    @Published var sharing: JSON = .null
+    @Published var sharingBusy = false
     @Published var selectedRule: String?
     @Published var selectedCategory: String?
     @Published var review: ReviewReport?
@@ -83,6 +102,9 @@ final class ControlCenter: ObservableObject {
     @Published var showRaw = false
     /// `dev.get`: whether this build has dev mode (ADR 0036).
     @Published var devAvailable = false
+
+    /// Apps that report results, or ask to (ADR 0046).
+    @Published var progressApps: [JSON] = []
 
     init(client: DaemonClient) {
         self.client = client
@@ -101,6 +123,9 @@ final class ControlCenter: ObservableObject {
         refreshBundle()
         refreshHistory()
         refreshScreen()
+        refreshTimelineSettings()
+        refreshSharing()
+        refreshProgress()
         client.call("dev.get") { [weak self] r in
             if case .success(let v) = r { self?.devAvailable = JSON(v)["available"].bool == true }
         }
@@ -115,15 +140,38 @@ final class ControlCenter: ObservableObject {
     func refreshLive() {
         connected = client.connected
         refreshStatus()
-        client.call("screentime.get", ["days": 1]) { [weak self] r in
-            if case .success(let v) = r { self?.todayScreen = JSON(v) }
+        client.call("screentime.get", ["days": 1, "device": "all"]) { [weak self] r in
+            guard case .success(let v) = r else { return }
+            let j = JSON(v)
+            self?.learnNames(j)
+            self?.todayScreen = j
         }
         if endDay == nil { refreshScreen() }
+        refreshSharing()
+        if pane == .timeline && timelineDay == nil { refreshTimeline() }
     }
 
     func refreshStatus() {
         client.call("status") { [weak self] r in
             if case .success(let v) = r { self?.status = JSON(v) }
+        }
+    }
+
+    func refreshProgress() {
+        client.call("progress.list") { [weak self] r in
+            if case .success(let v) = r { self?.progressApps = JSON(v).array }
+        }
+    }
+
+    func progressName(_ source: String) -> String {
+        progressApps.first { $0["source"].string == source }?["name"].string ?? source
+    }
+
+    /// `progress.approve` or `progress.remove`.
+    func progress(_ method: String, _ source: String) {
+        client.call(method, ["source": source]) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshProgress()
         }
     }
 
@@ -145,13 +193,102 @@ final class ControlCenter: ObservableObject {
     }
 
     func refreshScreen() {
-        var params: [String: Any] = ["days": span.days]
+        var params: [String: Any] = ["days": span.days, "device": timelineDevice]
         if let end = endDay { params["to"] = end }
         client.call("screentime.get", params) { [weak self] r in
-            guard let self = self, case .success(let v) = r else { return }
-            let j = JSON(v)
-            self.screen = j
-            if self.endDay == nil && self.span == .day { self.todayScreen = j }
+            guard let self = self else { return }
+            switch r {
+            case .success(let v):
+                let j = JSON(v)
+                self.learnNames(j)
+                self.screen = j
+            case .failure: self.deviceGone()
+            }
+        }
+    }
+
+    private func learnNames(_ j: JSON) {
+        for id in j["names"].keys { AppCatalog.shared.told[id] = j["names"][id].string }
+    }
+
+    /// The device chosen left the server, or its history was deleted.
+    private func deviceGone() {
+        if timelineDevice != "all" { timelineDevice = "all" }
+    }
+
+    func refreshTimeline() {
+        var params: [String: Any] = ["min_secs": timelineShort ? 0 : 60, "device": timelineDevice]
+        if let day = timelineDay { params["day"] = day }
+        client.call("timeline.get", params) { [weak self] r in
+            guard let self = self else { return }
+            switch r {
+            case .success(let v):
+                let t = JSON(v)
+                self.learnNames(t)
+                self.timeline = t
+            case .failure: self.deviceGone()
+            }
+        }
+    }
+
+    /// The timeline or Screen Time, opened: with what the other devices did
+    /// up to now.
+    func openTimeline() {
+        refreshTimeline()
+        refreshScreen()
+        guard sharing["sharing"].bool == true else { return }
+        client.call("history.sync") { [weak self] _ in
+            self?.refreshTimeline()
+            self?.refreshScreen()
+            self?.refreshSharing()
+        }
+    }
+
+    func refreshSharing() {
+        client.call("history.status") { [weak self] r in
+            if case .success(let v) = r { self?.sharing = JSON(v) }
+        }
+    }
+
+    /// For the whole account: what the server keeps (ADR 0043).
+    func configureSharing(_ params: [String: Any]) {
+        sharingBusy = true
+        client.call("history.configure", params) { [weak self] r in
+            self?.sharingBusy = false
+            switch r {
+            case .success(let v):
+                self?.sharing = JSON(v)
+                self?.openTimeline()
+            case .failure(let e): self?.errorMessage = e.description
+            }
+        }
+    }
+
+    /// Deleting reaches further than this Mac.
+    var historyElsewhere: Bool { sharing["sharing"].bool == true || !sharing["devices"].array.isEmpty }
+
+    func refreshTimelineSettings() {
+        client.call("timeline.settings") { [weak self] r in
+            if case .success(let v) = r { self?.timelineSettings = JSON(v) }
+        }
+    }
+
+    /// At once: what this Mac keeps is no rule.
+    func configureTimeline(_ params: [String: Any]) {
+        client.call("timeline.configure", params) { [weak self] r in
+            switch r {
+            case .success(let v): self?.timelineSettings = JSON(v)
+            case .failure(let e): self?.errorMessage = e.description
+            }
+            self?.refreshTimeline()
+        }
+    }
+
+    func deleteTimeline(_ params: [String: Any]) {
+        client.call("timeline.delete", params) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshTimeline()
+            self?.refreshTimelineSettings()
         }
     }
 
@@ -161,6 +298,7 @@ final class ControlCenter: ObservableObject {
             refreshStatus()
             refreshBundle()
             refreshHistory()
+            refreshProgress()
         default:
             break
         }
@@ -336,8 +474,17 @@ final class ControlCenter: ObservableObject {
         return n.isEmpty ? id : n
     }
 
+    /// The budgets of time: what can be earned on (ADR 0046).
+    var budgetIds: [String] {
+        ruleIds.filter { rule($0)["type"].string == "budget" && videosOf(rule($0)["spec"]["limit"].string) == nil }
+    }
+
+    func budgetName(_ id: String?) -> String {
+        id.flatMap { budgetIds.contains($0) ? ruleName($0) : nil } ?? "no budget"
+    }
+
     func addRule(_ type: String, target: JSON? = nil) {
-        let id = uniqueId(type, taken: Set(ruleIds))
+        let id = newRuleId(type)
         let targets: JSON = target.map { .array([$0]) } ?? .array([])
         let workdays: JSON = ["mon", "tue", "wed", "thu", "fri"]
         var spec: JSON
@@ -354,11 +501,15 @@ final class ControlCenter: ObservableObject {
         case "exception":
             name = "New exception"
             spec = ["targets": targets, "level": "allow"]
+        case "earning":
+            name = "New earning"
+            spec = ["targets": targets, "budget": .string(budgetIds.first ?? ""),
+                    "every": "10m", "gives": "5m", "at_most": "30m"]
         default:
             name = "New budget"
             spec = ["targets": targets, "limit": "1h", "window": "day", "levels": "default"]
         }
-        if let t = target { name = "\(type.capitalized): \(targetLabel(t))" }
+        if let t = target { name = "\(ruleTitle(type)): \(targetLabel(t))" }
         let rule: JSON = ["id": .string(id), "name": .string(name), "enabled": true,
                           "type": .string(type), "schema_version": 1, "spec": spec]
         draft["rules"] = .array(draft["rules"].array + [rule])
@@ -531,6 +682,30 @@ final class ControlCenter: ObservableObject {
         }
     }
 
+    /// The draft's category that lists this app or site itself, if any.
+    func category(listing target: JSON) -> String? {
+        categoryIds.first { category($0)["matchers"].array.contains { names($0, target) } }
+    }
+
+    /// Makes `id` the one category that lists an app or site, or none.
+    func sort(_ target: JSON, into id: String?) {
+        for other in categoryIds where other != id {
+            let binding = categoryBinding(other)
+            var c = binding.wrappedValue
+            let rest = c["matchers"].array.filter { !names($0, target) }
+            if rest.count < c["matchers"].array.count {
+                c["matchers"] = .array(rest)
+                binding.wrappedValue = c
+            }
+        }
+        if let id { add(target, toCategory: id) }
+    }
+
+    private func names(_ matcher: JSON, _ target: JSON) -> Bool {
+        let id = matcher["kind"].string == "app_id" ? target["app"].string : target["domain"].string
+        return id != nil && matcher["pattern"].string?.lowercased() == id?.lowercased()
+    }
+
     /// Rules whose targets name this category.
     func rulesUsing(category id: String) -> [String] {
         draft["rules"].array.filter { r in
@@ -578,6 +753,15 @@ final class ControlCenter: ObservableObject {
         if let a = t["app"].string { return AppCatalog.shared.name(a) }
         if let d = t["domain"].string { return d }
         return "?"
+    }
+
+    /// `budget-k7mq2x`: the random part keeps rules made apart, on two
+    /// devices of one account, from sharing an id; a merge would otherwise
+    /// take one for a change of the other (ADR 0039).
+    private func newRuleId(_ type: String) -> String {
+        let alphabet = Array("abcdefghijkmnpqrstuvwxyz23456789")
+        let suffix = String((0..<6).map { _ in alphabet.randomElement()! })
+        return uniqueId("\(type)-\(suffix)", taken: Set(ruleIds))
     }
 
     private func uniqueId(_ base: String, taken: Set<String>) -> String {

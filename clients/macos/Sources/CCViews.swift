@@ -46,6 +46,7 @@ struct RootView: View {
     @ViewBuilder private var pane: some View {
         switch m.pane ?? .today {
         case .today: TodayView()
+        case .timeline: TimelineView()
         case .screenTime: ScreenTimeView()
         case .rules: RulesView()
         case .categories: CategoriesView()
@@ -136,7 +137,8 @@ struct TodayView: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(humanDuration(m.todayScreen["total_secs"].int ?? 0)).font(.title.bold())
-                        Text("screen time").foregroundStyle(.secondary)
+                        let several = m.todayScreen["devices"].array.filter { ($0["secs"].int ?? 0) > 0 }.count > 1
+                        Text(several ? "screen time, all devices" : "screen time").foregroundStyle(.secondary)
                     }
                 }
 
@@ -145,6 +147,11 @@ struct TodayView: View {
                 }
                 if m.devOn {
                     callout("hammer", .orange, "Dev mode is on: every change applies at once. Turn it off in Settings → Developer.")
+                }
+                if m.sharing["asks"].bool == true {
+                    callout("rectangle.connected.to.line.below", .blue,
+                            "Your devices can show each other's timeline.",
+                            action: "Choose…") { m.pane = .timeline }
                 }
                 bypassCard
 
@@ -157,7 +164,8 @@ struct TodayView: View {
                 }
 
                 card("In effect now", icon: "bolt.shield") {
-                    let active = m.status["active"].array
+                    // `active` is schedules and focus; a budget running out limits too.
+                    let active = m.status["budgets"].array.filter { $0["level"].string != "allow" } + m.status["active"].array
                     if active.isEmpty { Text("Nothing is limited right now.").foregroundStyle(.secondary) }
                     ForEach(Array(active.enumerated()), id: \.offset) { _, a in
                         HStack {
@@ -267,12 +275,49 @@ func targetRef(_ t: JSON) -> JSON {
     return .null
 }
 
+/// The part of a combined budget other devices used, from a minute up.
+func usedElsewhere(_ budget: JSON) -> String? {
+    if let n = budget["videos"]["elsewhere"].int { return n > 0 ? String(n) : nil }
+    guard let secs = budget["elsewhere_secs"].int, secs >= 60 else { return nil }
+    return humanDuration(secs)
+}
+
+/// What a budget used and allows: seconds, or videos (ADR 0047).
+func budgetUse(_ b: JSON) -> (used: Int, limit: Int) {
+    let v = b["videos"]
+    return v.isNull
+        ? (b["used_secs"].int ?? 0, max(1, b["limit_secs"].int ?? 1))
+        : (v["used"].int ?? 0, max(1, v["limit"].int ?? 1))
+}
+
+func budgetText(_ b: JSON) -> String {
+    let (used, limit) = budgetUse(b)
+    if b["videos"].isNull { return "\(humanDuration(used)) of \(humanDuration(limit))" }
+    return "\(used) of \(limit) video\(limit == 1 ? "" : "s")"
+}
+
+/// "+10 min · 12 min from before · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…",
+/// for one of a budget's `earning`.
+func earningText(_ e: JSON) -> String {
+    let n = { (k: String) in e[k].int ?? 0 }
+    let earned = n("earned_secs"), every = max(1, n("every")), done = n("done") % every
+    let have = earned > 0 ? "+\(humanDuration(earned))" : nil
+    let kept = n("kept_secs") > 0 ? "\(humanDuration(n("kept_secs"))) from before" : nil
+    // Said before someone saves up for nothing (ADR 0053).
+    let full = e["keep_secs"].int.flatMap { n("later_secs") >= $0 ? "more doesn’t stay: \(humanDuration($0)) is the most" : nil }
+    if earned >= n("at_most_secs") { return [have, kept, "all there is to earn"].compactMap { $0 }.joined(separator: " · ") }
+    let more = min(n("gives_secs"), n("at_most_secs") - earned)
+    let toward = e["unit"].string.map { "\(done) of \(every) \($0)" } ?? "\(humanDuration(done)) of \(humanDuration(every))"
+    let next = "\(toward) toward \(humanDuration(more)) more"
+    return [have, kept, next, full].compactMap { $0 }.joined(separator: " · ")
+}
+
 struct BudgetRow: View {
     @EnvironmentObject var m: ControlCenter
     let budget: JSON
 
     var body: some View {
-        let used = budget["used_secs"].int ?? 0, limit = max(1, budget["limit_secs"].int ?? 1)
+        let (used, limit) = budgetUse(budget)
         let level = budget["level"]
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -285,7 +330,7 @@ struct BudgetRow: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                Text("\(humanDuration(used)) of \(humanDuration(limit))").monospacedDigit()
+                Text(budgetText(budget)).monospacedDigit()
                 if m.devOn, used > 0 {
                     Button { m.resetUsage(rule: budget["rule"].string) } label: {
                         Image(systemName: "arrow.counterclockwise")
@@ -300,8 +345,21 @@ struct BudgetRow: View {
             }
             ShareBar(fraction: Double(used) / Double(limit),
                      color: used >= limit ? .red : (Double(used) >= 0.8 * Double(limit) ? .orange : .accentColor))
-            Text("Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
-                .font(.caption).foregroundStyle(.secondary)
+            ForEach(budget["earning"].array, id: \.self) { e in
+                HStack(spacing: 4) {
+                    Image(systemName: ruleIcon("earning"))
+                    Text("\(e["name"].string ?? ""): \(earningText(e))")
+                }
+                .font(.caption).foregroundStyle(e["counting"].bool == true ? Color.accentColor : .secondary)
+            }
+            HStack {
+                Text(budget["window"].string == "visit"
+                     ? "Each time you open it"
+                     : "Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
+                Spacer()
+                if let elsewhere = usedElsewhere(budget) { Text("\(elsewhere) on other devices") }
+            }
+            .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
     }
@@ -477,14 +535,22 @@ struct TestSheet: View {
 
 struct ScreenTimeView: View {
     @EnvironmentObject var m: ControlCenter
+    @State private var sorting = false
 
     var body: some View {
         let s = m.screen
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header(s)
+                if s["recording"].bool == false {
+                    callout("pause.circle", .orange, "The timeline is off, and Screen Time is worked out from it: nothing is recorded.",
+                            action: "Settings") { m.pane = .settings }
+                }
                 chart(s)
                     .frame(height: 200)
+                if m.timelineDevice == "all" {
+                    PerDevice(devices: s["devices"].array, together: s["total_secs"].int ?? 0)
+                }
                 categories(s)
                 HStack(alignment: .top, spacing: 16) {
                     card("Apps", icon: "app.badge") { targets(s["apps"].array) }
@@ -498,6 +564,7 @@ struct ScreenTimeView: View {
             }
             .padding(24)
         }
+        .onAppear { m.openTimeline() }
     }
 
     private func header(_ s: JSON) -> some View {
@@ -512,12 +579,14 @@ struct ScreenTimeView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            DevicePicker(devices: s["devices"].array)
             Picker("", selection: $m.span) {
                 ForEach(Span.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .frame(width: 220)
             Button { shift(-1) } label: { Image(systemName: "chevron.left") }
+                .disabled((s["from_day"].int ?? 0) <= (s["first_day"].int ?? .max))
             Button { shift(1) } label: { Image(systemName: "chevron.right") }.disabled(atToday)
             Button("Today") { m.endDay = nil }.disabled(atToday)
         }
@@ -588,10 +657,11 @@ struct ScreenTimeView: View {
 
     private func categories(_ s: JSON) -> some View {
         let cats = s["categories"].array
+        let unsorted = s["unsorted_secs"].int ?? 0
         return Group {
-            if !cats.isEmpty {
+            if !cats.isEmpty || unsorted > 0 {
                 card("Categories", icon: "square.grid.2x2") {
-                    let top = cats.first?["secs"].int ?? 1
+                    let top = max(cats.first?["secs"].int ?? 1, unsorted)
                     ForEach(Array(cats.enumerated()), id: \.offset) { _, c in
                         let id = c["id"].string ?? ""
                         HStack {
@@ -601,6 +671,29 @@ struct ScreenTimeView: View {
                             Text(humanDuration(c["secs"].int ?? 0)).monospacedDigit().frame(width: 90, alignment: .trailing)
                         }
                         .contextMenu { limitMenu(["category": .string(id)]) }
+                    }
+                    if unsorted > 0 {
+                        Button { sorting.toggle() } label: {
+                            HStack {
+                                HStack(spacing: 5) {
+                                    Text("No category")
+                                    Image(systemName: sorting ? "chevron.down" : "chevron.right").font(.caption)
+                                }
+                                .foregroundStyle(.secondary)
+                                .frame(width: 160, alignment: .leading)
+                                ShareBar(fraction: Double(unsorted) / Double(max(1, top)), color: .secondary.opacity(0.6))
+                                Text(humanDuration(unsorted)).monospacedDigit().frame(width: 90, alignment: .trailing)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Apps and websites that are in no category")
+                        if sorting {
+                            Divider()
+                            UnsortedList(items: (s["apps"].array + s["domains"].array)
+                                .filter { $0["unsorted"].bool == true }
+                                .sorted { ($0["secs"].int ?? 0) > ($1["secs"].int ?? 0) })
+                        }
                     }
                 }
             }
@@ -649,5 +742,56 @@ struct ScreenTimeView: View {
                 }
             }
         }
+    }
+}
+
+/// What has no category, most used first, each with a menu to give it one.
+/// The choices gather in the draft, so one review saves them all.
+struct UnsortedList: View {
+    @EnvironmentObject var m: ControlCenter
+    let items: [JSON]
+    @State private var limit = 15
+    @State private var naming: JSON?
+    @State private var name = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(items.prefix(limit), id: \.["target"]) { t in
+                let ref = targetRef(t["target"])
+                HStack {
+                    TargetView(target: ref).lineLimit(1)
+                    Spacer()
+                    Text(humanDuration(t["secs"].int ?? 0)).monospacedDigit().foregroundStyle(.secondary)
+                    menu(ref, picked: m.category(listing: ref))
+                        .frame(width: 170, alignment: .trailing)
+                }
+            }
+            if items.count > limit {
+                Button("Show \(min(25, items.count - limit)) more") { limit += 25 }.buttonStyle(.link)
+            }
+        }
+        .alert("New category", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
+               presenting: naming) { target in
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                let name = name.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { m.sort(target, into: m.addCategory(name: name, template: nil, open: false)) }
+            }
+        }
+    }
+
+    private func menu(_ target: JSON, picked: String?) -> some View {
+        Menu(picked.map(m.categoryName) ?? "Add to…") {
+            ForEach(m.categoryIds, id: \.self) { id in
+                Toggle(m.categoryName(id), isOn: Binding(get: { picked == id }, set: { m.sort(target, into: $0 ? id : nil) }))
+            }
+            Divider()
+            Button("New category…") {
+                name = ""
+                naming = target
+            }
+        }
+        .fixedSize()
     }
 }

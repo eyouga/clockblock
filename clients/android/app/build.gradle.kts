@@ -14,6 +14,12 @@ val rustProfile = if (findProperty("clockblock.rustDebug") == "true") "dev" else
 // Dev mode in a release build, for alpha testing (ADR 0036). Debug Rust
 // builds (clockblock.rustDebug) always have it.
 val rustDevMode = findProperty("clockblock.dev") == "true"
+// One version for the daemon, the server and the apps: the workspace's.
+val appVersion = Regex("(?m)^version = \"(\\d+)\\.(\\d+)\\.(\\d+)\"").find(repoRoot.resolve("Cargo.toml").readText())!!
+    .groupValues.drop(1).map { it.toInt() }
+// The key the published APK is signed with (ADR 0044). Without it, this
+// computer's debug key: such builds can't replace a published one.
+val publishKey: String? = System.getenv("CLOCKBLOCK_ANDROID_KEYSTORE")
 val jniOut = layout.projectDirectory.dir("src/main/jniLibs")
 val bindingsOut = layout.buildDirectory.dir("generated/uniffi/kotlin")
 
@@ -26,19 +32,28 @@ android {
         applicationId = "org.clockblock.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.0.1"
+        versionCode = appVersion.let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
+        versionName = appVersion.joinToString(".")
         ndk { abiFilters += rustAbis }
     }
 
+    signingConfigs {
+        publishKey?.let { path ->
+            create("publish") {
+                storeFile = file(path)
+                storePassword = System.getenv("CLOCKBLOCK_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = "clockblock"
+                keyPassword = storePassword
+            }
+        }
+    }
     buildTypes {
         release {
             // Shrinks the icon library; keeps JNA and the bindings (reflection).
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Debug-signed until releases are published (ADR 0033).
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (publishKey == null) "debug" else "publish")
         }
     }
     compileOptions {
@@ -61,6 +76,7 @@ val cargoBuild by tasks.registering(Exec::class) {
     val ndk = androidComponents.sdkComponents.ndkDirectory
     inputs.dir(repoRoot.resolve("mobile/src"))
     inputs.dir(repoRoot.resolve("core/src"))
+    inputs.dir(repoRoot.resolve("core/presets"))
     inputs.dir(repoRoot.resolve("model/src"))
     outputs.dir(jniOut)
     doFirst {
@@ -108,4 +124,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("net.java.dev.jna:jna:5.17.0@aar")
+    // Pauses: a live picture and codes (ADR 0048). No Google Play services.
+    val camerax = "1.6.2"
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
+    implementation("com.google.zxing:core:3.6.0")
+    testImplementation("junit:junit:4.13.2")
 }

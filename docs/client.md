@@ -40,14 +40,19 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 
 ## 3. Local retention
 
-- Default: 30 days of raw events.
-- User/admin configurable.
+- Default: a year of **detail**: which app or site was in front, from when
+  to when, with window titles and page addresses. The user can change it per
+  device (`off` to `forever`) and leave titles out. A shorter limit deletes a
+  day later ([ADR 0043](adr/0043-history.md)). If the user shares it, this
+  includes the detail of their other devices, so any day is there offline.
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.
 - Local rollups kept as long as the longest window plus one.
 - v0 standalone ([ADR 0032](adr/0032-control-center-and-local-history.md)):
-  no raw events yet. Hourly screen time per app, per site and in total, kept
-  400 days; budget counters per window; the history of every applied rule,
+  hourly screen time per app, per site and in total, kept
+  400 days (nothing shows it any more, Screen Time is worked out from the
+  timeline: [ADR 0043](adr/0043-history.md) step 4); budget counters per window; the
+  history of every applied rule,
   category and settings change (before and after), kept without limit.
 
 ## 4. Adapter interfaces
@@ -70,7 +75,7 @@ pub enum Target {
 
 pub enum Level { Allow, Warn, Friction(FrictionKind), Block }
 
-pub enum FrictionKind { Delay(Duration), TypePhrase, Confirm }
+pub enum FrictionKind { Delay(Duration), TypePhrase(Option<String>), Scan { code, label }, Confirm } // ADR 0048
 
 pub enum Health { Ok, Degraded(String), Broken(String) }
 
@@ -113,6 +118,8 @@ pub struct DesiredState {
                                           // below; the most specific entry wins (host, then path)
     pub sections: Vec<String>,            // sites with a path the rules name: sources report the host plus
                                           // the longest one covering the page, never the page (ADR 0035)
+    pub app_sections: Vec<String>,        // the same for apps (com.google.android.youtube/shorts, ADR 0045)
+    pub video_apps: Vec<String>,          // apps in which a budget counts videos (ADR 0047)
     pub bypass: Option<ActiveBypass>,     // active emergency bypass overrides blocks
 }
 
@@ -203,16 +210,30 @@ Each interface ships a fake implementation in `core/testing` for tests.
   than 5 s between ticks are not charged.
 - In standalone mode the core trusts the wall clock for windows (see
   [open-questions.md](open-questions.md)).
-- The helper's control center window shows screen time and edits rules,
+- The helper reads the focused window's title through the Accessibility API,
+  if the user allows it and wants titles; never a browser's (ADR 0043).
+- The helper's control center window shows the timeline of a day and screen
+  time, and edits rules,
   categories and settings in place. It saves like `clockblockctl apply`,
   after showing what applies now and what waits
   ([ADR 0032](adr/0032-control-center-and-local-history.md)).
+- Screen time ends its categories with "No category": opened, it lists the
+  apps and sites in none, each with a menu to give it one. The choices gather
+  in the draft and are saved by one review. Android does the same.
 - Per-session helper (user agent) for things that need the user session
   (Wayland/KWin scripting, notifications). Helper talks to the daemon over the
   local socket; if the helper dies, the daemon notices (health) and restarts it.
-- CLI `clockblockctl status | explain <target> | apply <file> | export |
-  pending | cancel <id> | bypass | test | log | install | uninstall`
-  (`enroll` with the server).
+- CLI `clockblockctl status | timeline [days ago] [--device <name>] |
+  history [share | off] | explain <target> |
+  apply <file> | export | pending | cancel <id> | bypass | test | log | install | uninstall |
+  enroll <url> <code> | sync [status | leave]`.
+- Enrolled ([ADR 0039](adr/0039-personal-sync.md)): a `sync` thread asks
+  the core every 2 s whether a sync is due (every 30 s, at once after an
+  edit, backing off while the server is unreachable) and runs it, then the
+  same for the timeline (every 5 min, ten requests in a row at most); the
+  engine stays unlocked during the network calls. A client's request that
+  waits for the server is answered when it is done; the others on its
+  connection don't wait for it.
 
 ## 6. Mobile
 
@@ -220,16 +241,24 @@ Each interface ships a fake implementation in `core/testing` for tests.
   with the same JSON methods as the desktop socket (`core::api`).
 - Android: the accessibility service hosts the loop (tick, foreground app,
   enforcement), so no foreground service is needed while it is enabled
-  ([ADR 0033](adr/0033-android-app.md)). With the sync server, it will
-  also request the battery optimisation exemption to keep the connection
-  alive.
+  ([ADR 0033](adr/0033-android-app.md)). Syncing runs on its own handler
+  thread in the app process (More → Server to join, see and leave). Once
+  the server can push, the app will also request the battery optimisation
+  exemption to keep the connection alive.
+- A second accessibility service, off by default, tells which part of an app
+  is in front, such as Shorts ([ADR 0045](adr/0045-parts-of-android-apps.md)).
+  It looks for what `app_sections` names, decides nothing, and tells the first
+  one, which reports and enforces `app/section`. Today says so when a rule
+  names a part and it is off.
 - The Android app is a control center like the macOS window: Today, Screen
-  Time, Rules, and More (Categories, Changes, Settings), with the same
+  Time (with the timeline of a day), Rules, and More (Categories, Changes, Settings), with the same
   review before saving ([ADR 0032](adr/0032-control-center-and-local-history.md)).
 
 ## 7. Browser extension
 
-- Activity source: active tab domain (and URL/title if policy allows).
+- Activity source: the active tab's host or section, and for the timeline
+  its title and address if the core wants them; never from a private window
+  ([ADR 0043](adr/0043-history.md)).
 - Enforcer: redirect blocked domains to an extension block page with
   explanation + bypass entry point. Friction is the same page with a
   countdown; passing it holds until the state changes.
@@ -248,4 +277,5 @@ Each interface ships a fake implementation in `core/testing` for tests.
 3. Client sends code + platform + capabilities → receives device id + device
    token.
 4. Token stored in OS secure storage (Keychain, Android Keystore, Secret
-   Service / file readable only by daemon user).
+   Service / file readable only by daemon user). v0 keeps it in the core's
+   database, which is owner-only on desktop and app-private on Android.

@@ -7,7 +7,12 @@ let ruleTypes: [(type: String, title: String, icon: String, help: String)] = [
     ("schedule", "Schedule", "calendar", "Limit at set times"),
     ("focus", "Focus", "scope", "Only what you allow, at set times"),
     ("exception", "Exception", "checkmark.shield", "Lift other rules for some things"),
+    ("earning", "Earned time", "leaf", "Useful time gives time on a budget"),
 ]
+
+func ruleTitle(_ type: String) -> String {
+    ruleTypes.first { $0.type == type }?.title ?? type.capitalized
+}
 
 func ruleIcon(_ type: String) -> String {
     ruleTypes.first { $0.type == type }?.icon ?? "questionmark"
@@ -73,12 +78,12 @@ struct RuleRow: View {
                 Text(m.ruleName(id)).lineLimit(1)
                 Text(summary(r)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if let b = m.budget(id) {
-                    ShareBar(fraction: Double(b["used_secs"].int ?? 0) / Double(max(1, b["limit_secs"].int ?? 1)))
+                    ShareBar(fraction: Double(budgetUse(b).used) / Double(budgetUse(b).limit))
                         .frame(width: 120)
                 }
             }
             Spacer()
-            if (spec["targets"].array + spec["allow_only"].array).isEmpty && r["type"].string != "focus" {
+            if (spec["targets"].array + spec["allow_only"].array).isEmpty && r["type"].string != "focus" && spec["results"].isNull {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("No target yet")
             }
             if m.pending(kind: "rule", id: id) != nil {
@@ -97,11 +102,20 @@ struct RuleRow: View {
         let what = targets.isEmpty ? "nothing yet" : targets.joined(separator: ", ")
         switch r["type"].string ?? "" {
         case "budget":
-            let limit = parseDuration(spec["limit"].string ?? "") ?? 0
-            return "\(humanDuration(limit)) a \(spec["window"].string == "week" ? "week" : "day") · \(what)"
+            let limit = spec["limit"].string ?? ""
+            let amount = videosOf(limit) != nil ? limit : humanDuration(parseDuration(limit) ?? 0)
+            let per = ["hour": "an hour", "week": "a week", "visit": "each time you open it"][spec["window"].string ?? "day"] ?? "a day"
+            return "\(amount) \(per) · \(what)"
         case "schedule": return "\(levelText(spec["level"].isNull ? "block" : spec["level"])) at set times · \(what)"
         case "focus": return "only \(what)"
         case "exception": return "lifts rules for \(what)"
+        case "earning":
+            let d = { (k: String) in humanDuration(parseDuration(spec[k].string ?? "") ?? 0) }
+            let gives = "give \(d("gives")) on \(m.budgetName(spec["budget"].string))"
+            if let source = spec["results"]["source"].string {
+                return "\(spec["every"].int ?? 0) \(spec["results"]["unit"].string ?? "results") \(gives) · \(m.progressName(source))"
+            }
+            return "\(d("every")) \(gives) · \(what)"
         default: return what
         }
     }
@@ -134,7 +148,7 @@ struct RuleEditor: View {
                 TextField("Name", text: $rule.text("name"))
                 Toggle("Enabled", isOn: $rule.flag("enabled", default: true))
                 LabeledContent("Kind") {
-                    Label(type.capitalized, systemImage: ruleIcon(type))
+                    Label(ruleTitle(type), systemImage: ruleIcon(type))
                 }
                 LabeledContent("Id") { Text(id).foregroundStyle(.secondary).textSelection(.enabled) }
             }
@@ -143,6 +157,7 @@ struct RuleEditor: View {
             case "schedule": ScheduleFields(spec: $rule.field("spec"))
             case "focus": FocusFields(spec: $rule.field("spec"))
             case "exception": ExceptionFields(id: id, spec: $rule.field("spec"))
+            case "earning": EarningFields(id: id, spec: $rule.field("spec"))
             default: Section { Text("This kind of rule can only be edited in the rules file.") }
             }
             Section {
@@ -150,7 +165,9 @@ struct RuleEditor: View {
                     .confirmationDialog("Delete “\(m.ruleName(id))”?", isPresented: $confirmDelete) {
                         Button("Delete", role: .destructive) { m.deleteRule(id) }
                     } message: {
-                        Text("Removing a limit is a looser change: it waits before applying.")
+                        Text(["exception", "earning"].contains(type)
+                             ? "Allowing less is a stricter change: it applies at once, unless you made those wait too."
+                             : "Removing a limit is a looser change: it waits before applying.")
                     }
             }
         }
@@ -159,7 +176,7 @@ struct RuleEditor: View {
         // placeholder name ("New schedule" → "Schedule: Chrome").
         .onChange(of: (rule["spec"]["targets"].array + rule["spec"]["allow_only"].array).first) { old, new in
             if old == nil, let t = new, ruleTypes.contains(where: { "New \($0.type)" == rule["name"].string }) {
-                rule["name"] = .string("\(type.capitalized): \(m.targetLabel(t))")
+                rule["name"] = .string("\(ruleTitle(type)): \(m.targetLabel(t))")
             }
         }
     }
@@ -170,33 +187,102 @@ struct BudgetFields: View {
     let id: String
     @Binding var spec: JSON
 
+    private var videos: Int? { videosOf(spec["limit"].string) }
+
+    /// The stepper of the kind left behind may still commit: only its own kind.
+    private var seconds: Binding<Int> {
+        let b = $spec.seconds("limit", default: 3600)
+        return Binding(get: { b.wrappedValue }, set: { if videos == nil { b.wrappedValue = $0 } })
+    }
+
+    private var count: Binding<Int> {
+        Binding(get: { videos ?? 10 },
+                set: { if videos != nil { spec["limit"] = .string($0 == 1 ? "1 video" : "\($0) videos") } })
+    }
+
+    private var window: Binding<String> {
+        Binding(get: { spec["window"].string ?? "day" }, set: {
+            spec["window"] = .string($0)
+            // An hour an hour limits nothing.
+            if $0 == "hour", videos == nil, seconds.wrappedValue >= 3600 { spec["limit"] = .string("10m") }
+        })
+    }
+
+    private var countsVideos: Binding<Bool> {
+        Binding(get: { videos != nil }, set: { on in
+            guard on != (videos != nil) else { return }
+            spec["limit"] = .string(on ? "10 videos" : "1h")
+            // Its steps may count minutes.
+            if on, spec["levels"].string == nil { spec["levels"] = .string("default") }
+            if !on { spec["window"] = .string("day") }
+        })
+    }
+
     var body: some View {
-        TargetsEditor(title: "Counts time on", footer: "Time on any of these, on any device, adds up.",
+        TargetsEditor(title: videos == nil ? "Counts time on" : "Counts videos on",
+                      footer: videos == nil ? "Time on any of these, on any device, adds up." : """
+                      In a browser with the extension: YouTube, Reels, TikTok and Facebook videos. On Android: Shorts in the \
+                      YouTube app, with “parts of apps” on. Others aren’t noticed. The last video allowed can be watched to its end.
+                      """,
                       targets: $spec.field("targets"))
         Section("Limit") {
-            DurationStepper(title: "Allowed", seconds: $spec.seconds("limit", default: 3600))
-            Picker("Per", selection: $spec.text("window", default: "day")) {
-                Text("Day").tag("day")
-                Text("Week").tag("week")
+            Picker("Counts", selection: countsVideos) {
+                Text("Time").tag(false)
+                Text("Number of videos").tag(true)
             }
             .pickerStyle(.segmented)
+            if videos == nil {
+                DurationStepper(title: "Allowed", seconds: seconds)
+            } else {
+                CountStepper(title: "Allowed", unit: videos == 1 ? "video" : "videos", step: 1, count: count)
+            }
+            Picker("Per", selection: window) {
+                Text("Hour").tag("hour")
+                Text("Day").tag("day")
+                Text("Week").tag("week")
+                if videos != nil { Text("Visit").tag("visit") }
+            }
+            .pickerStyle(.segmented)
+            if spec["window"].string == "visit" {
+                Text("Starts over each time you open it. Going on to a video too many closes it for five minutes.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             levels
             if let b = m.budget(id) {
                 LabeledContent("Used now") {
-                    Text("\(humanDuration(b["used_secs"].int ?? 0)) of \(humanDuration(b["limit_secs"].int ?? 0))")
+                    Text(budgetText(b))
+                }
+                if let elsewhere = usedElsewhere(b) {
+                    LabeledContent("On other devices") { Text(elsewhere) }
+                }
+                ForEach(b["earning"].array, id: \.self) { e in
+                    LabeledContent(e["name"].string ?? "") { Text(earningText(e)) }
                 }
             }
         }
     }
 
     @ViewBuilder private var levels: some View {
-        if spec["levels"].string != nil || spec["levels"].isNull {
-            Picker("When time runs out", selection: $spec.text("levels", default: "default")) {
+        let pause = pauseOf(spec["levels"])
+        if spec["levels"].string != nil || pause != nil {
+            Picker(videos == nil ? "When time runs out" : "After the last video", selection: Binding<String>(
+                get: { pause != nil ? "default" : spec["levels"].string ?? "default" },
+                set: { if $0 != "default" || pause == nil { spec["levels"] = .string($0) } })) {
                 Text("Gentle: warnings only").tag("gentle")
-                Text("Default: warn, pause, then block").tag("default")
-                Text("Strict: block at the limit").tag("strict")
+                if videos == nil {
+                    Text("Default: warn, pause, then block").tag("default")
+                    Text("Strict: block at the limit").tag("strict")
+                } else {
+                    // A pause makes no sense between two videos: both block.
+                    Text("Block the next one").tag(spec["levels"].string == "strict" ? "strict" : "default")
+                }
             }
-            Text(levelHelp(spec["levels"].string ?? "default")).font(.caption).foregroundStyle(.secondary)
+            if videos == nil {
+                Text(levelHelp(pause != nil ? "default" : spec["levels"].string ?? "")).font(.caption).foregroundStyle(.secondary)
+                if let pause = pause {
+                    PausePicker(friction: Binding(get: { pause }, set: { spec["levels"] = levelsWith($0) }))
+                }
+            }
         } else {
             LabeledContent("When time runs out") { Text("Custom steps (edit in the rules file)") }
         }
@@ -206,7 +292,7 @@ struct BudgetFields: View {
         switch p {
         case "gentle": return "A warning at 80 % and at 100 %, nothing is blocked."
         case "strict": return "A warning at 80 %, blocked at 100 %."
-        default: return "A warning at 80 %, a one-minute pause at 100 %, blocked one minute after the limit."
+        default: return "A warning at 80 %, a pause at 100 %, blocked after one more minute."
         }
     }
 }
@@ -262,6 +348,124 @@ struct FocusFields: View {
         Section {
             LevelPicker(title: "Everything else", level: $spec.field("level"))
         }
+    }
+}
+
+/// "20 cards": typed, or in steps of 5.
+struct CountStepper: View {
+    let title: String
+    let unit: String
+    var step = 5
+    @Binding var count: Int
+    @State private var text = ""
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                TextField("Number", text: $text)
+                    .labelsHidden()
+                    .frame(width: 80)
+                    .multilineTextAlignment(.trailing)
+                    .onSubmit { commit() }
+                    .onAppear { text = String(count) }
+                    .onChange(of: count) { _, v in text = String(v) }
+                Stepper("", onIncrement: { count = (count / step + 1) * step },
+                        onDecrement: { count = max(1, (count - 1) / step * step) })
+                    .labelsHidden()
+                Text(unit).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+            }
+        }
+        .onDisappear { commit() }
+    }
+
+    private func commit() {
+        if let n = Int(text), n > 0 { count = n } else { text = String(count) }
+    }
+}
+
+/// Something useful that gives time on a budget (ADR 0046).
+struct EarningFields: View {
+    @EnvironmentObject var m: ControlCenter
+    let id: String
+    @Binding var spec: JSON
+
+    var body: some View {
+        if spec["results"].isNull {
+            TargetsEditor(title: "Time spent on", footer: "Time on any of these, on any device, adds up.",
+                          targets: $spec.field("targets"))
+        }
+        Section("Gives time") {
+            if choices.count > 1 {
+                Picker("Earned with", selection: Binding<JSON>(get: { spec["results"] }, set: { setResults($0) })) {
+                    ForEach(choices, id: \.self) { Text(title($0)).tag($0) }
+                }
+            }
+            if m.budgetIds.isEmpty {
+                Text("Add a budget first: earned time raises its limit.").foregroundStyle(.secondary)
+            } else {
+                Picker("On the budget", selection: $spec.text("budget")) {
+                    if !m.budgetIds.contains(spec["budget"].string ?? "") {
+                        Text("Choose one").tag(spec["budget"].string ?? "")
+                    }
+                    ForEach(m.budgetIds, id: \.self) { Text(m.ruleName($0)).tag($0) }
+                }
+            }
+            if let unit = spec["results"]["unit"].string {
+                CountStepper(title: "Every", unit: unit, count: Binding(
+                    get: { spec["every"].int ?? 20 },
+                    set: { if !spec["results"].isNull { spec["every"] = .int($0) } }))
+            } else {
+                // Both write once more when they disappear: not over the other's.
+                DurationStepper(title: "Every", seconds: Binding(
+                    get: { $spec.seconds("every", default: 600).wrappedValue },
+                    set: { if spec["results"].isNull { spec["every"] = .string(durationText($0)) } }))
+            }
+            DurationStepper(title: "Gives", seconds: $spec.seconds("gives", default: 300))
+            DurationStepper(title: "At most", seconds: $spec.seconds("at_most", default: 1800))
+            // Hours keep nothing (ADR 0053).
+            if keeps.wrappedValue || m.rule(spec["budget"].string ?? "")["spec"]["window"].string != "hour" {
+                Toggle("Keep what is left over", isOn: keeps)
+            }
+            if keeps.wrappedValue {
+                DurationStepper(title: "Keep at most", seconds: Binding(
+                    get: { $spec.seconds("keep", default: 3600).wrappedValue },
+                    set: { if keeps.wrappedValue { spec["keep"] = .string(durationText($0)) } }))
+            }
+            Text("""
+                 It only raises that budget: schedules, focus and other budgets still hold. What is left over ends with the \
+                 budget’s day or week, unless you keep it: then it stays for up to two weeks.
+                 """)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var keeps: Binding<Bool> {
+        Binding(get: { !spec["keep"].isNull }, set: { spec["keep"] = $0 ? .string("1h") : .null })
+    }
+
+    /// Time (null), the approved apps, and what the rule has now: its app may
+    /// be connected to another device only.
+    private var choices: [JSON] {
+        var c: [JSON] = [.null]
+        for a in m.progressApps where a["approved"].bool == true { c.append(["source": a["source"], "unit": a["unit"]]) }
+        if !c.contains(spec["results"]) { c.append(spec["results"]) }
+        return c
+    }
+
+    private func title(_ r: JSON) -> String {
+        guard let source = r["source"].string else { return "Time in apps and on websites" }
+        return "\(m.progressName(source)): \(r["unit"].string ?? "results")"
+    }
+
+    private func setResults(_ r: JSON) {
+        guard r != spec["results"] else { return }
+        if r.isNull {
+            spec["every"] = "10m"
+        } else if spec["results"].isNull {
+            spec["targets"] = []
+            spec["every"] = 20
+        }
+        spec["results"] = r
     }
 }
 

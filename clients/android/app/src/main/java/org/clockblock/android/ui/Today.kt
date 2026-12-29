@@ -58,6 +58,8 @@ import androidx.core.content.ContextCompat
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import org.clockblock.android.AppCatalog
+import org.clockblock.android.Level
+import org.clockblock.android.Parts
 import org.clockblock.android.arr
 import org.clockblock.android.bool
 import org.clockblock.android.get
@@ -65,6 +67,7 @@ import org.clockblock.android.humanDuration
 import org.clockblock.android.isNull
 import org.clockblock.android.jobj
 import org.clockblock.android.leftText
+import org.clockblock.android.levelOf
 import org.clockblock.android.levelText
 import org.clockblock.android.long
 import org.clockblock.android.str
@@ -93,7 +96,10 @@ fun TodayScreen(m: ControlCenter) {
                     humanDuration(m.todayScreen["total_secs"].long ?: 0),
                     style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                 )
-                Secondary("screen time")
+                val several = m.todayScreen["devices"].arr.count { (it["secs"].long ?: 0) > 0 } > 1
+                Secondary(if (several) "screen time, all devices" else "screen time")
+                val back = m.status["turned_back"].long ?: 0
+                if (back > 0) Secondary(if (back == 1L) "turned back once" else "turned back $back times")
             }
         }
         if (!m.tracking) {
@@ -113,6 +119,16 @@ fun TodayScreen(m: ControlCenter) {
                 )
             }
         }
+        val parts = m.partsNamed.filter { Parts.app(it) in Parts.apps }
+        if (m.tracking && !m.partsOn && parts.isNotEmpty()) {
+            Callout(
+                Icons.Outlined.AccessibilityNew, Orange,
+                "Your rules need to know what is open in ${parts.map { AppCatalog.name(Parts.app(it)) }.distinct().joinToString()}: " +
+                    "its parts, such as Shorts, or which video. Clockblock can't tell yet. " +
+                    "Turn on “Clockblock: parts of apps” in Accessibility settings.",
+                "Turn on",
+            ) { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
         if (notifOff) {
             Callout(Icons.Outlined.NotificationsOff, Orange, "Allow notifications to hear when a budget runs low.", "Allow") {
                 askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -127,6 +143,9 @@ fun TodayScreen(m: ControlCenter) {
                 Icons.Outlined.Build, Orange,
                 "Dev mode is on: every change applies at once. Turn it off in More → Settings → Developer.",
             )
+        }
+        if (m.sharing["asks"].bool == true) {
+            Callout(Icons.Outlined.Devices, Blue, "Your devices can show each other's timeline.", "Choose") { m.open(Page.Timeline) }
         }
         val test = m.status["test"]
         if (!test.isNull) {
@@ -158,7 +177,8 @@ fun TodayScreen(m: ControlCenter) {
             budgets.forEach { BudgetRow(m, it) }
         }
         SectionCard("In effect now", Icons.Outlined.Bolt) {
-            val active = m.status["active"].arr
+            // `active` is schedules and focus; a budget running out limits too.
+            val active = m.status["budgets"].arr.filter { levelOf(it["level"]) != Level.Allow } + m.status["active"].arr
             if (active.isEmpty()) Secondary("Nothing is limited right now.")
             active.forEach { a ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -241,10 +261,47 @@ fun targetRef(t: JsonElement): JsonElement =
         ?: t["host"].str?.let { jobj("domain" to it) }
         ?: jobj()
 
+/** The part of a combined budget other devices used, from a minute up. */
+fun usedElsewhere(b: JsonElement): String? =
+    b["videos"]["elsewhere"].long?.takeIf { it > 0 }?.toString()
+        ?: b["elsewhere_secs"].long?.takeIf { it >= 60 }?.let { humanDuration(it) }
+
+/** What a budget used and allows: seconds, or videos (ADR 0047). */
+fun budgetUse(b: JsonElement): Pair<Long, Long> {
+    val v = b["videos"]
+    val (used, limit) = if (v.isNull) b["used_secs"] to b["limit_secs"] else v["used"] to v["limit"]
+    return (used.long ?: 0) to maxOf(1, limit.long ?: 1)
+}
+
+fun budgetText(b: JsonElement): String {
+    val (used, limit) = budgetUse(b)
+    if (b["videos"].isNull) return "${humanDuration(used)} of ${humanDuration(limit)}"
+    return "$used of $limit video${if (limit == 1L) "" else "s"}"
+}
+
+/**
+ * "+10 min · 12 min from before · 4 min of 10 min toward 5 min more", or "14 of
+ * 20 cards toward…", for one of a budget's `earning`.
+ */
+fun earningText(e: JsonElement): String {
+    fun n(k: String) = e[k].long ?: 0
+    val earned = n("earned_secs")
+    val every = maxOf(1, n("every"))
+    val done = n("done") % every
+    val have = if (earned > 0) "+${humanDuration(earned)}" else null
+    val kept = n("kept_secs").takeIf { it > 0 }?.let { "${humanDuration(it)} from before" }
+    // Said before someone saves up for nothing (ADR 0053).
+    val full = e["keep_secs"].long?.takeIf { n("later_secs") >= it }?.let { "more doesn't stay: ${humanDuration(it)} is the most" }
+    if (earned >= n("at_most_secs")) return listOfNotNull(have, kept, "all there is to earn").joinToString(" · ")
+    val more = minOf(n("gives_secs"), n("at_most_secs") - earned)
+    val toward = e["unit"].str?.let { "$done of $every $it" } ?: "${humanDuration(done)} of ${humanDuration(every)}"
+    val next = "$toward toward ${humanDuration(more)} more"
+    return listOfNotNull(have, kept, next, full).joinToString(" · ")
+}
+
 @Composable
 fun BudgetRow(m: ControlCenter, b: JsonElement) {
-    val used = b["used_secs"].long ?: 0
-    val limit = maxOf(1, b["limit_secs"].long ?: 1)
+    val (used, limit) = budgetUse(b)
     val level = b["level"]
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { b["rule"].str?.let { m.open(Page.Rule(it)) } },
@@ -256,7 +313,7 @@ fun BudgetRow(m: ControlCenter, b: JsonElement) {
                 Spacer(Modifier.width(6.dp))
             }
             Text(b["name"].str ?: "", Modifier.weight(1f), fontWeight = FontWeight.Medium)
-            Text("${humanDuration(used)} of ${humanDuration(limit)}")
+            Text(budgetText(b))
             if (m.devOn && used > 0) {
                 androidx.compose.material3.IconButton({ m.resetUsage(b["rule"].str) }, Modifier.size(32.dp)) {
                     Icon(Icons.Outlined.Replay, "Dev mode: put this budget back to zero", Modifier.size(18.dp))
@@ -269,8 +326,13 @@ fun BudgetRow(m: ControlCenter, b: JsonElement) {
             else -> MaterialTheme.colorScheme.primary
         }
         ShareBar(used.toDouble() / limit, color)
+        usedElsewhere(b)?.let { Secondary("$it on other devices") }
+        b["earning"].arr.forEach { Secondary("${it["name"].str}: ${earningText(it)}") }
         Row {
-            Secondary("Resets in ${humanDuration(b["resets_in_secs"].long ?: 0)}", Modifier.weight(1f))
+            Secondary(
+                if (b["window"].str == "visit") "Each time you open it" else "Resets in ${humanDuration(b["resets_in_secs"].long ?: 0)}",
+                Modifier.weight(1f),
+            )
             if (level != JsonPrimitive("allow")) {
                 Text(
                     org.clockblock.android.levelText(level),

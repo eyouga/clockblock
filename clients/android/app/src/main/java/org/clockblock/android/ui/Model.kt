@@ -20,11 +20,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.clockblock.android.AppCatalog
 import org.clockblock.android.ClockblockApp
 import org.clockblock.android.CoreFailure
 import org.clockblock.android.Enforcement
+import org.clockblock.android.PartsService
 import org.clockblock.android.JB
 import org.clockblock.android.arr
 import org.clockblock.android.get
@@ -35,6 +37,7 @@ import org.clockblock.android.bool
 import org.clockblock.android.long
 import org.clockblock.android.slug
 import org.clockblock.android.str
+import org.clockblock.android.videosOf
 import org.clockblock.android.with
 
 enum class Tab(val title: String) { Today("Today"), ScreenTime("Screen time"), Rules("Rules"), More("More") }
@@ -48,6 +51,8 @@ sealed interface Page {
     data object Categories : Page
     data object Changes : Page
     data object Settings : Page
+    data object Server : Page
+    data object Timeline : Page
 }
 
 /** What saving would do, from a dry run. */
@@ -81,6 +86,32 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     /** Last day of the shown range; null = today. */
     var endDay by mutableStateOf<Int?>(null)
         private set
+    /** `timeline.get` and `timeline.settings` (ADR 0043). */
+    var timeline by mutableStateOf<JsonElement>(JsonNull)
+        private set
+    var timelineSettings by mutableStateOf<JsonElement>(JsonNull)
+        private set
+
+    /** The day shown; null = today. */
+    var timelineDay by mutableStateOf<Int?>(null)
+        private set
+
+    /** Also visits under a minute. */
+    var timelineShort by mutableStateOf(false)
+        private set
+
+    /** Whose timeline and screen time: `all`, `this` or another device's id. */
+    var timelineDevice by mutableStateOf("all")
+        private set
+
+    /** `history.status`: whether the devices share their timelines. */
+    var sharing by mutableStateOf<JsonElement>(JsonNull)
+        private set
+    var sharingBusy by mutableStateOf(false)
+        private set
+
+    /** Deleting reaches further than this phone. */
+    val historyElsewhere: Boolean get() = sharing["sharing"].bool == true || sharing["devices"].arr.isNotEmpty()
     var review by mutableStateOf<ReviewReport?>(null)
     var error by mutableStateOf<String?>(null)
     var saving by mutableStateOf(false)
@@ -92,6 +123,18 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     var devAvailable by mutableStateOf(false)
     val devOn: Boolean get() = status["dev_mode"].bool == true
     var tracking by mutableStateOf(false)
+
+    /** Parts of apps (ADR 0045): whether the service is on, and what the rules name. */
+    var partsOn by mutableStateOf(false)
+    var partsNamed by mutableStateOf<List<String>>(emptyList())
+
+    /** `sync.status` (ADR 0039). */
+    var sync by mutableStateOf<JsonElement>(JsonNull)
+    val enrolled: Boolean get() = sync["enrolled"].bool == true
+    /** Enrolling or syncing on request. */
+    var syncing by mutableStateOf(false)
+    /** What the last requested sync did. */
+    var syncReport by mutableStateOf<String?>(null)
 
     private var live: Job? = null
 
@@ -141,13 +184,20 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             }
         }
 
+    private suspend fun refreshParts() {
+        partsOn = Enforcement.enabled(getApplication(), PartsService::class.java)
+        call("state.get")?.let { partsNamed = (it["app_sections"].arr + it["video_apps"].arr).mapNotNull { s -> s.str } }
+    }
+
     fun refreshAll() {
         tracking = Enforcement.enabled(getApplication())
         viewModelScope.launch {
             refreshStatus()
+            refreshParts()
             refreshBundle()
             refreshHistory()
             refreshScreen()
+            refreshTimelineSettings()
             if (presets.isEmpty()) call("presets.list")?.let { presets = it.arr }
             call("dev.get")?.let { devAvailable = it["available"].bool == true }
         }
@@ -160,8 +210,13 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 tracking = Enforcement.enabled(getApplication())
                 refreshStatus()
-                call("screentime.get", jobj("days" to 1))?.let { todayScreen = it }
+                refreshParts()
+                call("screentime.get", jobj("days" to 1, "device" to "all"))?.let {
+                    learnNames(it)
+                    todayScreen = it
+                }
                 if (endDay == null) refreshScreen()
+                if (pages.lastOrNull() == Page.Timeline && timelineDay == null) refreshTimeline()
                 delay(5000)
             }
         }
@@ -174,6 +229,8 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshStatus() {
         call("status")?.let { status = it }
+        call("sync.status")?.let { sync = it }
+        call("history.status")?.let { sharing = it }
     }
 
     private suspend fun refreshBundle(force: Boolean = false) {
@@ -189,16 +246,99 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun refreshScreen() {
-        val params = jobj("days" to span.days, "to" to endDay)
+        checkDevice()
+        val params = jobj("days" to span.days, "to" to endDay, "device" to timelineDevice)
         val j = call("screentime.get", params) ?: return
+        learnNames(j)
         screen = j
-        if (endDay == null && span == Span.Day) todayScreen = j
+    }
+
+    private fun learnNames(j: JsonElement) {
+        AppCatalog.told += (j["names"] as? JsonObject).orEmpty().mapValues { (id, name) -> name.str ?: id }
+    }
+
+    /** The device chosen can be gone: left the server, or deleted. */
+    private fun checkDevice() {
+        val others = sharing["devices"].arr.map { it["id"].str }
+        if (timelineDevice !in listOf("all", "this") && timelineDevice !in others) timelineDevice = "all"
     }
 
     fun setRange(span: Span = this.span, endDay: Int? = this.endDay) {
         this.span = span
         this.endDay = endDay
         viewModelScope.launch { refreshScreen() }
+    }
+
+    // MARK: timeline (ADR 0043)
+
+    private suspend fun refreshTimeline() {
+        checkDevice()
+        val params = jobj("day" to timelineDay, "min_secs" to if (timelineShort) 0 else 60, "device" to timelineDevice)
+        val t = call("timeline.get", params) ?: return
+        learnNames(t)
+        timeline = t
+    }
+
+    /** The timeline or screen time, opened: with what the other devices did up to now. */
+    fun openTimeline() {
+        viewModelScope.launch {
+            refreshTimeline()
+            refreshScreen()
+            if (sharing["sharing"].bool != true) return@launch
+            call("history.sync")
+            call("history.status")?.let { sharing = it }
+            refreshTimeline()
+            refreshScreen()
+        }
+    }
+
+    /** For the whole account: what the server keeps (ADR 0043). */
+    fun configureSharing(params: JsonElement) {
+        viewModelScope.launch {
+            sharingBusy = true
+            val s = call("history.configure", params)
+            sharingBusy = false
+            if (s != null) {
+                sharing = s
+                openTimeline()
+            }
+        }
+    }
+
+    fun showDevice(id: String) {
+        timelineDevice = id
+        viewModelScope.launch {
+            refreshTimeline()
+            refreshScreen()
+        }
+    }
+
+    fun showDay(day: Int?) {
+        timelineDay = day
+        viewModelScope.launch { refreshTimeline() }
+    }
+
+    fun showShort(on: Boolean) {
+        timelineShort = on
+        viewModelScope.launch { refreshTimeline() }
+    }
+
+    private suspend fun refreshTimelineSettings() {
+        timelineSettings = call("timeline.settings") ?: return
+    }
+
+    fun configureTimeline(params: JsonElement) {
+        viewModelScope.launch {
+            timelineSettings = call("timeline.configure", params) ?: return@launch
+        }
+    }
+
+    fun deleteTimeline(params: JsonElement) {
+        viewModelScope.launch {
+            call("timeline.delete", params)
+            refreshTimeline()
+            refreshTimelineSettings()
+        }
     }
 
     // MARK: saving
@@ -287,6 +427,59 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // MARK: server (ADR 0039)
+
+    fun enroll(url: String, code: String, name: String) {
+        viewModelScope.launch {
+            syncing = true
+            syncReport = null
+            val r = call("sync.enroll", jobj("url" to url, "code" to code, "name" to name))
+            if (r != null) {
+                // The first sync sends this phone's rules.
+                syncReport = describeSync(call("sync.now"))
+            }
+            syncing = false
+            refreshAll()
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            syncing = true
+            syncReport = call("sync.now")?.let { describeSync(it) }
+            syncing = false
+            refreshAll()
+        }
+    }
+
+    fun leaveServer() {
+        viewModelScope.launch {
+            call("sync.leave")
+            syncReport = null
+            refreshAll()
+        }
+    }
+
+    private fun describeSync(r: JsonElement?): String? {
+        if (r == null) return null
+        val message = r["message"].str ?: ""
+        return when (r["outcome"].str) {
+            null -> "A sync is already under way."
+            "synced" -> {
+                val joined = when (r["joined"].str) {
+                    "import" -> "Joined: this phone's rules are now the server's. "
+                    "merge" -> "Joined: merged with the rules already there (everything either had, the stricter version of each). "
+                    else -> ""
+                }
+                val n = r["changed"].arr.size
+                joined + if (n == 0) "Synced: nothing new." else "Synced: $n change${if (n == 1) "" else "s"} here (see Changes)."
+            }
+            "offline" -> "Cannot reach the server ($message). Changes stay queued until it answers."
+            "join_required" -> "The server asked for this phone's rules: syncing again."
+            else -> message.ifEmpty { "Sync failed." }
+        }
+    }
+
     /** The desired state and status as pretty JSON, to debug enforcement. */
     suspend fun rawState(): String {
         val pretty = kotlinx.serialization.json.Json { prettyPrint = true }
@@ -329,8 +522,14 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
 
     fun ruleName(id: String): String = rule(id)["name"].str?.takeIf { it.isNotEmpty() } ?: id
 
+    /** The budgets of time: what can be earned on (ADR 0046). */
+    val budgetIds: List<String>
+        get() = ruleIds.filter { rule(it)["type"].str == "budget" && videosOf(rule(it)["spec"]["limit"].str ?: "") == null }
+
+    fun budgetName(id: String?): String = id?.takeIf { it in budgetIds }?.let(::ruleName) ?: "no budget"
+
     fun addRule(type: String, target: JsonElement? = null) {
-        val id = uniqueId(type, ruleIds.toSet())
+        val id = newRuleId(type)
         val targets = listOfNotNull(target)
         val workdays = listOf("mon", "tue", "wed", "thu", "fri")
         var name: String
@@ -354,12 +553,19 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
                 name = "New exception"
                 spec = jobj("targets" to targets, "level" to "allow")
             }
+            "earning" -> {
+                name = "New earning"
+                spec = jobj(
+                    "targets" to targets, "budget" to (budgetIds.firstOrNull() ?: ""),
+                    "every" to "10m", "gives" to "5m", "at_most" to "30m",
+                )
+            }
             else -> {
                 name = "New budget"
                 spec = jobj("targets" to targets, "limit" to "1h", "window" to "day", "levels" to "default")
             }
         }
-        if (target != null) name = "${type.replaceFirstChar { it.uppercase() }}: ${targetLabel(target)}"
+        if (target != null) name = "${ruleTitle(type)}: ${targetLabel(target)}"
         val rule = jobj(
             "id" to id, "name" to name, "enabled" to true, "type" to type,
             "schema_version" to 1, "spec" to spec,
@@ -498,6 +704,26 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
         if (matcher !in list) b.set(b.value.with("matchers", JsonArray(list + matcher)))
     }
 
+    /** The draft's category that lists this app or site itself, if any. */
+    fun categoryListing(target: JsonElement): String? =
+        categoryIds.firstOrNull { id -> category(id)["matchers"].arr.any { names(it, target) } }
+
+    /** Makes `into` the one category that lists an app or site, or none. */
+    fun sort(target: JsonElement, into: String?) {
+        categoryIds.filter { it != into }.forEach { other ->
+            val b = categoryBinding(other)
+            val list = b.value["matchers"].arr
+            val rest = list.filterNot { names(it, target) }
+            if (rest.size < list.size) b.set(b.value.with("matchers", JsonArray(rest)))
+        }
+        into?.let { add(target, it) }
+    }
+
+    private fun names(matcher: JsonElement, target: JsonElement): Boolean {
+        val id = (if (matcher["kind"].str == "app_id") target["app"] else target["domain"]).str
+        return id != null && matcher["pattern"].str.equals(id, ignoreCase = true)
+    }
+
     /** Rules whose targets name this category. */
     fun rulesUsing(category: String): List<String> = draft["rules"].arr.filter { r ->
         (r["spec"]["targets"].arr + r["spec"]["allow_only"].arr).any { it["category"].str == category }
@@ -549,6 +775,17 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             ?: t["app"].str?.let { AppCatalog.name(it) }
             ?: t["domain"].str
             ?: "?"
+
+    /**
+     * `budget-k7mq2x`: the random part keeps rules made apart, on two devices
+     * of one account, from sharing an id; a merge would otherwise take one for
+     * a change of the other (ADR 0039). Unambiguous letters and digits only.
+     */
+    private fun newRuleId(type: String): String {
+        val alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
+        val suffix = (1..6).map { alphabet.random() }.joinToString("")
+        return uniqueId("$type-$suffix", ruleIds.toSet())
+    }
 
     private fun uniqueId(base: String, taken: Set<String>): String {
         var n = 1

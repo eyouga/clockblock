@@ -11,22 +11,46 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings, settings_change};
+use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
 use clockblock_model::category::{self, Categories, Category, CategoryId};
-use clockblock_model::change::{CategoryUse, Direction, category_change, rule_change};
+use clockblock_model::change::Direction;
 use clockblock_model::duration_text;
+use clockblock_model::history::Keep;
 use clockblock_model::ids::LineageId;
 use clockblock_model::level::Level;
-use clockblock_model::localtime::{LocalDateTime, Window, iso_date};
+use clockblock_model::localtime::{LocalDateTime, VISIT, Window, iso_date, next_change};
 use clockblock_model::rules::{
-    EvalContext, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, Ruleset,
+    EvalContext, Measure, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, RuleSpec, Ruleset,
 };
-use clockblock_model::target::{normalize_site, site_specificity, split_site};
+use clockblock_model::scope::{self, Desired, Plan, Scope};
+use clockblock_model::target::{normalize_app, normalize_site, split_site};
 use clockblock_model::time::{Clock, MonotonicNanos, Timestamp, UnixMillis};
+use clockblock_model::usage::Counter;
 
 use crate::ports::{ActiveBypass, ActivityState, DesiredState, Entry, Target, most_specific};
 use crate::presets;
-use crate::store::{BypassRow, HistoryRow, ItemKind, PendingRow, Store};
+use crate::store::{
+    BypassRow, HistoryRow, ItemKind, OutboxRow, PendingRow, SharedUsage, Store, UsageRow,
+};
+
+mod history;
+mod pauses;
+mod progress;
+mod screentime;
+mod sync;
+mod timeline;
+mod videos;
+pub use history::{Device, HISTORY_EVERY, HistoryOutgoing, HistoryReport, HistoryStatus};
+pub use pauses::{PassInfo, PauseTask, code_of};
+pub use progress::{ProgressApp, ProgressReport, Toward};
+pub use sync::{
+    Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
+    clean_server_url,
+};
+pub use timeline::{
+    Block, Deletes, Deletion, Line, Shown, Timeline, TimelineChange, TimelineDevice,
+    TimelineSettings, Whose,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -38,6 +62,12 @@ pub enum EngineError {
     Bypass(String),
     #[error("{0}")]
     Test(String),
+    #[error("{0}")]
+    Timeline(String),
+    #[error("{0}")]
+    Progress(String),
+    #[error("{0}")]
+    Pause(String),
     #[error("{0}")]
     NotFound(String),
     /// A developer tool used outside dev mode, or in a build without it.
@@ -91,14 +121,17 @@ pub struct ActivityReport {
     pub kind: SourceKind,
     pub state: ActivityState,
     #[serde(default)]
-    pub targets: Vec<Target>,
+    pub targets: Vec<Shown>,
 }
 
 #[derive(Debug, Clone)]
 struct SourceState {
     kind: SourceKind,
     state: ActivityState,
+    /// What rules and budgets see.
     targets: Vec<Target>,
+    /// The same, as the timeline keeps it.
+    shown: Vec<Shown>,
     seen: MonotonicNanos,
 }
 
@@ -111,8 +144,31 @@ pub enum Notice {
         rule: String,
         name: String,
         level: Level,
+        /// `None` also if it counts videos.
         left_secs: Option<u64>,
+        /// The limit of a budget that counts videos (ADR 0047).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        videos: Option<u32>,
+        window: Window,
         resets_in_secs: u64,
+    },
+    /// Useful time here raised a budget's limit (ADR 0046).
+    Earned {
+        rule: String,
+        /// The earning rule's name, and its budget's.
+        name: String,
+        budget: String,
+        earned_secs: u64,
+        /// Time left on the budget now.
+        left_secs: Option<u64>,
+        /// Nothing more to earn until the budget's next window.
+        full: bool,
+    },
+    /// An app asks to report results: approve or remove it (ADR 0046).
+    ProgressAsked {
+        source: String,
+        name: String,
+        unit: String,
     },
     /// A pending change took effect.
     ChangeApplied {
@@ -124,6 +180,10 @@ pub enum Notice {
     BypassEnded,
     /// A test block ran out ([`Engine::start_test`]).
     TestEnded,
+    /// The server refused edits made here; they were undone (ADR 0039).
+    SyncRefused {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -188,6 +248,12 @@ pub struct ScreenTime {
     /// Hour at which logical days start (`day_start`).
     pub day_start_hour: u32,
     pub total_secs: u64,
+    /// The first day there is something of.
+    pub first_day: Option<i32>,
+    /// Off: no timeline is kept, so there is no screen time.
+    pub recording: bool,
+    /// Every device there is history of, this one first.
+    pub devices: Vec<TimelineDevice>,
     /// Every day of the range, zeros included.
     pub days: Vec<DayTime>,
     /// Time per local clock hour (0–23), summed over the range.
@@ -195,6 +261,10 @@ pub struct ScreenTime {
     pub apps: Vec<TargetTime>,
     pub domains: Vec<TargetTime>,
     pub categories: Vec<CategoryTime>,
+    /// Time on apps and sites that have no category.
+    pub unsorted_secs: u64,
+    /// What the devices call the apps in `apps`.
+    pub names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -210,6 +280,8 @@ pub struct TargetTime {
     pub secs: u64,
     /// Categories the target belongs to.
     pub categories: Vec<String>,
+    /// It could be put in a category and is in none.
+    pub unsorted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -279,15 +351,7 @@ impl TestBlock {
     /// Matches like desired-state entries: apps by id (any case), domains
     /// with their subdomains.
     fn covers(&self, observed: &Target) -> bool {
-        self.targets.iter().any(|t| match (t, observed) {
-            (Target::App { platform_id: a }, Target::App { platform_id: b }) => {
-                a.eq_ignore_ascii_case(b)
-            }
-            (Target::Domain { host: p }, Target::Domain { host }) => {
-                clockblock_model::category::domain_matches(p, host)
-            }
-            _ => false,
-        })
+        self.targets.iter().any(|t| t.covers(observed))
     }
 }
 
@@ -296,10 +360,60 @@ pub struct BudgetStatus {
     pub rule: String,
     pub name: String,
     pub level: Level,
+    /// On every device of the account, for a combined budget (ADR 0042).
     pub used_secs: u64,
+    /// The part of `used_secs` other devices added.
+    pub elsewhere_secs: u64,
+    /// With what was earned.
     pub limit_secs: u64,
+    /// Instead of the four times here, for a budget that counts videos
+    /// (ADR 0047).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub videos: Option<VideoStatus>,
+    pub window: Window,
+    /// The part of `limit_secs` that `earning` added, with what was kept.
+    pub earned_secs: u64,
+    /// What earns time on it (ADR 0046).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earning: Vec<EarningStatus>,
     pub left_secs: Option<u64>,
     pub resets_in_secs: u64,
+    /// Counting right now.
+    pub counting: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct VideoStatus {
+    pub used: u32,
+    /// The part of `used` other devices added.
+    pub elsewhere: u32,
+    pub limit: u32,
+}
+
+/// An earning rule in its budget's current window: every `every` give
+/// `gives_secs`, up to `at_most_secs`. `done` and `every` are seconds, or
+/// results if there is a `unit`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EarningStatus {
+    pub rule: String,
+    pub name: String,
+    /// So far, on every device of the account.
+    pub done: u64,
+    pub every: u64,
+    /// `cards`, for results another app reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub gives_secs: u64,
+    /// In this window.
+    pub earned_secs: u64,
+    pub at_most_secs: u64,
+    /// The most that stays when the window ends (ADR 0053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_secs: Option<u64>,
+    /// What stayed from earlier windows, on top of `earned_secs`.
+    pub kept_secs: u64,
+    /// What stays for the next one if nothing more happens in this one.
+    pub later_secs: u64,
     /// Counting right now.
     pub counting: bool,
 }
@@ -329,10 +443,15 @@ pub struct Status {
     pub budgets: Vec<BudgetStatus>,
     /// Schedules and focus rules in effect now.
     pub active: Vec<ActiveRule>,
+    /// When a focus rule next begins, or the last one that is on ends: for
+    /// what a device does during focus while nobody uses it.
+    pub focus_changes_in_secs: Option<u64>,
     pub pending: Vec<PendingInfo>,
     pub bypass: Option<BypassInfo>,
     pub test: Option<TestInfo>,
     pub sources: Vec<SourceInfo>,
+    /// How often someone turned back at a pause today, on this device.
+    pub turned_back: u32,
     /// Dev mode is on: changes apply at once ([ADR 0036](../../docs/adr/0036-dev-mode.md)).
     pub dev_mode: bool,
 }
@@ -349,7 +468,57 @@ pub struct Explanation {
     pub rules: Vec<RuleOutcome>,
     /// A test block on the target, applied on top of `level`.
     pub test: Option<TestInfo>,
+    /// What to do to get past `level`, if it is a pause.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause: Option<pauses::PauseTask>,
+    /// How often someone turned back at a pause today, on this device.
+    pub turned_back: u32,
 }
+
+/// Time counted toward one budget window ([ADR 0042](../../docs/adr/0042-combined-budgets.md)),
+/// by the budget or by a rule that earns time on it.
+#[derive(Debug, Clone, Default)]
+struct WindowUsage {
+    /// Counted on this device.
+    own: Counter,
+    /// The window's generation on the server: a reset starts a new one.
+    generation: i64,
+    /// What the server last said, if the budget is shared.
+    shared: Option<SharedUsage>,
+    /// The server holds `own` as of `shared.own`, spans included. Not kept
+    /// on disk: a restart sends the spans once more.
+    confirmed: bool,
+}
+
+impl WindowUsage {
+    /// The time that counts: every device's as last heard, and this one's
+    /// since.
+    fn used(&self) -> Duration {
+        match &self.shared {
+            Some(s) => s.combined + self.own.used.saturating_sub(s.own),
+            None => self.own.used,
+        }
+    }
+
+    fn elsewhere(&self) -> Duration {
+        self.used().saturating_sub(self.own.used)
+    }
+}
+
+fn counts_videos(r: &Rule) -> bool {
+    matches!(&r.def.spec, RuleSpec::Budget(b) if b.limit.videos().is_some())
+}
+
+/// A budget or earning rule (by [`Rule::counter`]) and the local day the budget's window
+/// started on.
+type WindowKey = (LineageId, i32);
+
+/// Days back a window can still be open or worth telling the server about.
+const USAGE_DAYS: i32 = 8;
+
+/// Days back a window can still matter for time that was kept
+/// ([`Window::earlier`]). The server has them for 16.
+const KEPT_DAYS: i32 = 14;
 
 type OffsetFn = Box<dyn Fn(UnixMillis) -> i32 + Send + Sync>;
 
@@ -363,8 +532,9 @@ pub struct Engine {
     categories_raw: BTreeMap<CategoryId, Category>,
     /// Categories expanded, and the rules.
     ruleset: Ruleset,
-    usage: HashMap<(LineageId, i32), Duration>,
-    dirty: BTreeSet<(LineageId, i32)>,
+    usage: HashMap<WindowKey, WindowUsage>,
+    /// Usage not yet written.
+    dirty: BTreeSet<WindowKey>,
     /// Screen time not yet written: (logical day, local hour, item) → time.
     screen: HashMap<(i32, u8, ScreenItem), Duration>,
     pruned_before: i32,
@@ -374,10 +544,21 @@ pub struct Engine {
     bypass: Option<BypassRow>,
     /// Kept in memory only: a restart ends it.
     test: Option<TestBlock>,
+    /// Pauses got past, until when (ADR 0048). Not kept over a restart.
+    passes: Vec<pauses::Pass>,
     /// Dev mode (device-local, in `meta`; never a rule or a change request).
     dev: bool,
     state: DesiredState,
     budget_levels: HashMap<LineageId, Level>,
+    /// What each earning rule had given at the last tick.
+    earned: HashMap<WindowKey, Duration>,
+    /// Earning rules an app reported results for since the last tick.
+    earning_here: BTreeSet<LineageId>,
+    /// The videos already counted, by counter (ADR 0047).
+    videos: HashMap<WindowKey, videos::Seen>,
+    sync_clock: sync::SyncClock,
+    history_clock: history::HistoryClock,
+    recorder: timeline::Recorder,
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -418,6 +599,7 @@ impl Engine {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         let now = clock.now();
+        let recorder = timeline::Recorder::load(&store)?;
         let mut e = Engine {
             store,
             clock,
@@ -435,19 +617,24 @@ impl Engine {
             last_tick: None,
             bypass: None,
             test: None,
+            passes: Vec::new(),
             dev: false,
             state: DesiredState {
                 version,
                 ..DesiredState::empty(epoch)
             },
             budget_levels: HashMap::new(),
+            earned: HashMap::new(),
+            earning_here: BTreeSet::new(),
+            videos: HashMap::new(),
+            sync_clock: sync::SyncClock::default(),
+            history_clock: history::HistoryClock::default(),
+            recorder,
         };
+        e.sync_clock = sync::SyncClock::resume(&e.store)?;
         e.convert_presets(now.wall.0)?;
         e.reload()?;
-        let today = e.local(now).day;
-        for (l, d, u) in e.store.usage(today - 8)? {
-            e.usage.insert((l, d), u);
-        }
+        e.load_usage(now)?;
         e.bypass = e.store.open_bypass(now.wall.0)?;
         e.dev = DEV_MODE_AVAILABLE && e.store.meta("dev_mode")?.as_deref() == Some("1");
         e.store
@@ -504,7 +691,71 @@ impl Engine {
             categories: expanded,
             rules,
         };
+        self.forget_unshared();
         Ok(())
+    }
+
+    /// Reads usage from the store, replacing what is in memory.
+    fn load_usage(&mut self, now: Timestamp) -> Result<()> {
+        let today = self.local(now).day;
+        self.store.forget_spans(today - USAGE_DAYS)?;
+        self.usage = self
+            .store
+            .usage(today - KEPT_DAYS)?
+            .into_iter()
+            .map(|r| {
+                let u = WindowUsage {
+                    own: r.own,
+                    generation: r.generation,
+                    shared: r.shared,
+                    confirmed: false,
+                };
+                ((r.lineage, r.day), u)
+            })
+            .collect();
+        self.forget_unshared();
+        Ok(())
+    }
+
+    /// A budget that is no longer combined counts this device only.
+    fn forget_unshared(&mut self) {
+        let alone: BTreeSet<LineageId> = self
+            .ruleset
+            .rules
+            .iter()
+            .filter(|r| matches!(&r.def.spec, RuleSpec::Budget(b) if !b.combined))
+            .map(Rule::counter)
+            .collect();
+        for (_, u) in self.usage.iter_mut().filter(|(k, _)| alone.contains(&k.0)) {
+            u.shared = None;
+        }
+    }
+
+    /// What sources that are active now show.
+    fn active_targets(&self, now: Timestamp) -> Vec<Target> {
+        self.sources
+            .values()
+            .filter(|s| self.alive(s, now.mono))
+            .filter(|s| s.state.counts())
+            .flat_map(|s| s.targets.iter().cloned())
+            .collect()
+    }
+
+    /// Budgets and earning rules counting time now.
+    fn counting(&self, now: Timestamp) -> BTreeSet<LineageId> {
+        self.ruleset
+            .counting_rules(&self.active_targets(now))
+            .map(|r| r.lineage)
+            .collect()
+    }
+
+    /// Time other devices added to a rule's current window.
+    fn elsewhere(&self, rule: &Rule, ctx: &EvalContext) -> Duration {
+        self.ruleset
+            .count_window(rule, ctx)
+            .and_then(|w| self.usage.get(&(rule.counter(), w)))
+            .map(WindowUsage::elsewhere)
+            .unwrap_or_default()
     }
 
     /// Stored categories that still name a preset become the copies they
@@ -550,6 +801,23 @@ impl Engine {
             .map_or_else(|| host.to_owned(), |p| format!("{host}{p}"))
     }
 
+    /// The same for an app: the longest section a rule or category names, or
+    /// the app alone (ADR 0045).
+    fn app_section_of(&self, id: &str) -> String {
+        let id = normalize_app(id);
+        let (app, section) = split_site(&id);
+        if section.is_none() {
+            return id;
+        }
+        self.state
+            .app_sections
+            .iter()
+            .filter(|s| category::app_matches(s, &id))
+            .filter_map(|s| split_site(s).1)
+            .max_by_key(|p| p.len())
+            .map_or_else(|| app.to_owned(), |p| format!("{app}{p}"))
+    }
+
     fn alive(&self, s: &SourceState, now: MonotonicNanos) -> bool {
         now.saturating_since(s.seen) <= self.config.source_timeout
     }
@@ -580,9 +848,17 @@ impl Engine {
 
     fn with_ctx<R>(&self, now: Timestamp, f: impl FnOnce(&Ruleset, &EvalContext) -> R) -> R {
         let exempt = self.focus_exempt_apps(now.mono);
-        let usage = |l: LineageId, d: i32| self.usage.get(&(l, d)).copied().unwrap_or_default();
+        let usage = |l: LineageId, d: i32| {
+            self.usage
+                .get(&(l, d))
+                .map(WindowUsage::used)
+                .unwrap_or_default()
+        };
         let focus_exempt = |t: &Target| match t {
-            Target::App { platform_id } => exempt.contains(&platform_id.to_ascii_lowercase()),
+            // An app is left alone with its sections.
+            Target::App { platform_id } => {
+                exempt.contains(&split_site(platform_id).0.to_ascii_lowercase())
+            }
             Target::Domain { .. } => false,
         };
         let ctx = EvalContext {
@@ -596,7 +872,7 @@ impl Engine {
 
     // ---- activity and time --------------------------------------------------
 
-    /// Charges the time since the last call to the budgets counting now.
+    /// Charges the time since the last call to the rules counting now.
     fn account(&mut self, now: Timestamp) {
         let Some(last) = self.last_tick.replace(now.mono) else {
             return;
@@ -605,23 +881,33 @@ impl Engine {
         if elapsed.is_zero() {
             return;
         }
-        let active: Vec<Target> = self
-            .sources
-            .values()
-            .filter(|s| self.alive(s, now.mono))
-            .filter(|s| {
-                matches!(
-                    s.state,
-                    ActivityState::Active | ActivityState::BackgroundMedia
-                )
-            })
-            .flat_map(|s| s.targets.iter().cloned())
-            .collect();
+        self.record(now, elapsed);
+        let active = self.active_targets(now);
         if active.is_empty() {
             return;
         }
+        if self.recorder.keep() != Keep::Off {
+            self.count_hourly(now, &active, elapsed);
+        }
+        let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
+            rs.counting_rules(&active)
+                .filter(|r| !counts_videos(r))
+                .filter_map(|r| rs.count_window(r, ctx).map(|w| (r.counter(), w)))
+                .collect()
+        });
+        let at = self.sync_clock.server_ms(now);
+        for k in keys {
+            self.usage.entry(k).or_default().own.count(at, elapsed);
+            self.dirty.insert(k);
+        }
+    }
+
+    /// The hourly totals, as before stretches (ADR 0032). Nothing shows them
+    /// any more: they are here to compare on real days, then they go
+    /// (ADR 0043, step 4).
+    fn count_hourly(&mut self, now: Timestamp, active: &[Target], elapsed: Duration) {
         let local = self.local(now);
-        let day = Window::Day.start_day(&local, self.settings.day_start);
+        let day = Window::Day.start(&local, self.settings.day_start);
         let hour = (local.secs / 3600) as u8;
         let items: BTreeSet<ScreenItem> = active
             .iter()
@@ -634,15 +920,6 @@ impl Engine {
         for item in items {
             *self.screen.entry((day, hour, item)).or_default() += elapsed;
         }
-        let keys: Vec<(LineageId, i32)> = self.with_ctx(now, |rs, ctx| {
-            rs.counting_budgets(&active)
-                .filter_map(|r| rs.budget_window(r, ctx).map(|w| (r.lineage, w)))
-                .collect()
-        });
-        for k in keys {
-            *self.usage.entry(k).or_default() += elapsed;
-            self.dirty.insert(k);
-        }
     }
 
     /// Records a source's current activity. Returns whether the desired
@@ -650,20 +927,33 @@ impl Engine {
     pub fn report_activity(&mut self, r: ActivityReport) -> Result<bool> {
         let now = self.clock.now();
         self.account(now);
-        let targets = r
+        // What was in front until now decides whether this is a new visit.
+        self.end_visits(now);
+        let mut videos = Vec::new();
+        let shown: Vec<Shown> = r
             .targets
             .into_iter()
-            .map(|t| match t {
-                Target::Domain { host } => Target::domain(&self.section_of(&host)),
-                app => app,
+            .map(|mut s| {
+                s.target = match &s.target {
+                    Target::Domain { host } => Target::domain(&self.section_of(host)),
+                    Target::App { platform_id } => Target::app(self.app_section_of(platform_id)),
+                };
+                if let Some(v) = s.video.take() {
+                    videos.push((s.target.clone(), v));
+                }
+                self.recorder.cleaned(s, &self.settings.browsers)
             })
             .collect();
+        if r.state.counts() {
+            self.count_videos(now, videos);
+        }
         self.sources.insert(
             r.source,
             SourceState {
                 kind: r.kind,
                 state: r.state,
-                targets,
+                targets: shown.iter().map(|s| s.target.clone()).collect(),
+                shown,
                 seen: now.mono,
             },
         );
@@ -697,6 +987,8 @@ impl Engine {
             )?;
             notices.push(Notice::TestEnded);
         }
+        self.end_visits(now);
+        notices.extend(self.earned_notices(now));
         notices.extend(self.budget_notices(now));
         if now.mono.saturating_since(self.last_flush) >= self.config.flush_every {
             self.flush()?;
@@ -708,8 +1000,8 @@ impl Engine {
         })
     }
 
-    /// Writes usage and screen time counters to disk, and drops screen
-    /// time older than [`EngineConfig::screen_time_days`].
+    /// Writes usage, hourly totals and detail to disk, and drops totals older
+    /// than [`EngineConfig::screen_time_days`] and detail over its limit.
     pub fn flush(&mut self) -> Result<()> {
         let dirty = std::mem::take(&mut self.dirty);
         let screen = std::mem::take(&mut self.screen);
@@ -717,7 +1009,14 @@ impl Engine {
             let usage = &self.usage;
             self.store.transaction(|s| {
                 for k in &dirty {
-                    s.put_usage(k.0, k.1, usage.get(k).copied().unwrap_or_default())?;
+                    let u = usage.get(k).cloned().unwrap_or_default();
+                    s.put_usage(&UsageRow {
+                        lineage: k.0,
+                        day: k.1,
+                        own: u.own,
+                        generation: u.generation,
+                        shared: u.shared,
+                    })?;
                 }
                 for ((day, hour, item), d) in &screen {
                     let (kind, id) = item.key();
@@ -729,118 +1028,23 @@ impl Engine {
         let keep_from = self.today() - self.config.screen_time_days as i32 + 1;
         if keep_from > self.pruned_before {
             self.store.prune_screen_time(keep_from)?;
+            self.forget_progress()?;
             self.pruned_before = keep_from;
         }
+        self.flush_detail()?;
         self.last_flush = self.clock.now().mono;
         Ok(())
     }
 
     /// Today's logical day number (days start at `day_start`).
     pub fn today(&self) -> i32 {
-        let local = self.local(self.clock.now());
-        Window::Day.start_day(&local, self.settings.day_start)
+        self.day_at(self.clock.now().wall.0)
     }
 
-    /// Screen time of days `from..=to` (logical days), with apps, sites and
-    /// categories sorted by time. Categories are computed from the targets'
-    /// time, so a new category shows past time too.
-    pub fn screen_time(&mut self, from: i32, to: i32) -> Result<ScreenTime> {
-        self.flush()?;
-        let rows = self.store.screen_time(from, to)?;
-        let mut days: BTreeMap<i32, u64> = (from..=to).map(|d| (d, 0)).collect();
-        let mut hours = [0u64; 24];
-        let mut hour_totals: HashMap<(i32, u8), u64> = HashMap::new();
-        let mut targets: HashMap<Target, u64> = HashMap::new();
-        let mut by_hour: HashMap<(i32, u8), Vec<(Target, u64)>> = HashMap::new();
-        for r in rows {
-            let ms = r.ms.max(0) as u64;
-            match r.kind.as_str() {
-                "total" => {
-                    *days.entry(r.day).or_default() += ms;
-                    hours[usize::from(r.hour.min(23))] += ms;
-                    *hour_totals.entry((r.day, r.hour)).or_default() += ms;
-                }
-                "app" | "domain" => {
-                    let t = if r.kind == "app" {
-                        Target::app(&r.id)
-                    } else {
-                        Target::domain(&r.id)
-                    };
-                    *targets.entry(t.clone()).or_default() += ms;
-                    by_hour.entry((r.day, r.hour)).or_default().push((t, ms));
-                }
-                _ => {}
-            }
-        }
-        // A category's time in an hour is the sum of its targets' time,
-        // capped at that hour's total (a browser tab and an app of the same
-        // category can count at the same time).
-        let mut categories: BTreeMap<&CategoryId, u64> = BTreeMap::new();
-        for (key, list) in &by_hour {
-            let cap = hour_totals.get(key).copied().unwrap_or(3_600_000);
-            for (id, c) in &self.ruleset.categories {
-                let sum: u64 = list
-                    .iter()
-                    .filter(|(t, _)| category::matches(&self.ruleset.categories, &c.id, t))
-                    .map(|(_, ms)| ms)
-                    .sum();
-                if sum > 0 {
-                    *categories.entry(id).or_default() += sum.min(cap);
-                }
-            }
-        }
-        let secs = |ms: u64| ms / 1000;
-        let cats_of = |t: &Target| -> Vec<String> {
-            self.ruleset
-                .categories
-                .iter()
-                .filter(|(id, _)| category::matches(&self.ruleset.categories, id, t))
-                .map(|(id, _)| id.0.clone())
-                .collect()
-        };
-        let mut items: Vec<TargetTime> = targets
-            .into_iter()
-            .map(|(t, ms)| TargetTime {
-                categories: cats_of(&t),
-                target: t,
-                secs: secs(ms),
-            })
-            .filter(|t| t.secs > 0)
-            .collect();
-        items.sort_by(|a, b| b.secs.cmp(&a.secs).then(a.target.cmp(&b.target)));
-        let (apps, domains) = items
-            .into_iter()
-            .partition(|t| matches!(t.target, Target::App { .. }));
-        let mut categories: Vec<CategoryTime> = categories
-            .into_iter()
-            .map(|(id, ms)| CategoryTime {
-                id: id.0.clone(),
-                name: self.ruleset.categories[id].name.clone(),
-                secs: secs(ms),
-            })
-            .filter(|c| c.secs > 0)
-            .collect();
-        categories.sort_by(|a, b| b.secs.cmp(&a.secs).then(a.id.cmp(&b.id)));
-        let total: u64 = days.values().sum();
-        Ok(ScreenTime {
-            today: self.today(),
-            from_day: from,
-            to_day: to,
-            day_start_hour: self.settings.day_start.secs() / 3600,
-            total_secs: secs(total),
-            days: days
-                .into_iter()
-                .map(|(day, ms)| DayTime {
-                    day,
-                    date: iso_date(day),
-                    secs: secs(ms),
-                })
-                .collect(),
-            hours: hours.map(secs).to_vec(),
-            apps,
-            domains,
-            categories,
-        })
+    /// The logical day it was at `ms`.
+    fn day_at(&self, ms: i64) -> i32 {
+        let local = LocalDateTime::from_unix_millis(ms, (self.offset)(UnixMillis(ms)));
+        Window::Day.start(&local, self.settings.day_start)
     }
 
     fn seed_budget_levels(&mut self, now: Timestamp) {
@@ -851,16 +1055,84 @@ impl Engine {
                 .collect()
         });
         self.budget_levels = levels.into_iter().collect();
+        self.earned = self.earnings(now);
+    }
+
+    /// What each earning rule gave in its budget's current window.
+    fn earnings(&self, now: Timestamp) -> HashMap<WindowKey, Duration> {
+        self.with_ctx(now, |rs, ctx| {
+            rs.rules
+                .iter()
+                .filter_map(|r| {
+                    let RuleSpec::Earning(e) = &r.def.spec else {
+                        return None;
+                    };
+                    let w = rs.count_window(r, ctx)?;
+                    let k = (r.counter(), w);
+                    Some((k, e.earned((ctx.usage)(k.0, k.1))))
+                })
+                .collect()
+        })
+    }
+
+    /// Said on the device where it is earned.
+    fn earned_notices(&mut self, now: Timestamp) -> Vec<Notice> {
+        let here = std::mem::take(&mut self.earning_here);
+        let earned = self.earnings(now);
+        let before = std::mem::replace(&mut self.earned, earned);
+        let more: Vec<(LineageId, Duration)> = self
+            .earned
+            .iter()
+            .filter_map(|(k, e)| Some((k.0, e.checked_sub(*before.get(k)?)?)))
+            .filter(|(_, d)| !d.is_zero())
+            .collect();
+        if more.is_empty() {
+            return Vec::new();
+        }
+        let counting = self.counting(now);
+        self.with_ctx(now, |rs, ctx| {
+            rs.rules
+                .iter()
+                .filter(|b| b.def.enabled)
+                .filter_map(|b| Some((b, rs.budget_status(b, ctx)?.1)))
+                .flat_map(|(b, detail)| {
+                    let left = match detail {
+                        OutcomeDetail::Budget { left, .. } => left,
+                        _ => None,
+                    };
+                    let w = rs.count_window(b, ctx).unwrap_or_default();
+                    rs.earning_for(&b.def.id).map(move |(r, e)| {
+                        let full = e.earned((ctx.usage)(r.counter(), w)) >= e.at_most;
+                        (r, b, left, full)
+                    })
+                })
+                .filter(|(r, ..)| counting.contains(&r.lineage) || here.contains(&r.counter()))
+                .filter_map(|(r, b, left, full)| {
+                    let (_, d) = more.iter().find(|(c, _)| *c == r.counter())?;
+                    Some(Notice::Earned {
+                        rule: r.def.id.clone(),
+                        name: r.def.label().to_owned(),
+                        budget: b.def.label().to_owned(),
+                        earned_secs: d.as_secs(),
+                        left_secs: left.and_then(Measure::time).map(|l| l.as_secs()),
+                        full,
+                    })
+                })
+                .collect()
+        })
     }
 
     fn budget_notices(&mut self, now: Timestamp) -> Vec<Notice> {
-        let current: Vec<(LineageId, Level, Notice)> = self.with_ctx(now, |rs, ctx| {
+        let counting = self.counting(now);
+        let current: Vec<(LineageId, Level, bool, Notice)> = self.with_ctx(now, |rs, ctx| {
             rs.rules
                 .iter()
                 .filter(|r| r.def.enabled)
                 .filter_map(|r| {
                     let (level, detail) = rs.budget_status(r, ctx)?;
                     let OutcomeDetail::Budget {
+                        limit,
+                        window,
                         left,
                         resets_in_secs,
                         ..
@@ -872,17 +1144,29 @@ impl Engine {
                         rule: r.def.id.clone(),
                         name: r.def.label().to_owned(),
                         level: level.clone(),
-                        left_secs: left.map(|d| d.as_secs()),
+                        left_secs: left.and_then(Measure::time).map(|d| d.as_secs()),
+                        videos: limit.videos(),
+                        window,
                         resets_in_secs,
                     };
-                    Some((r.lineage, level, n))
+                    // Used on another device, not here: said once it is used
+                    // here (ADR 0042).
+                    let later = !counting.contains(&r.lineage) && !self.elsewhere(r, ctx).is_zero();
+                    Some((r.lineage, level, later, n))
                 })
                 .collect()
         });
         let mut out = Vec::new();
-        for (lineage, level, notice) in current {
-            let previous = self.budget_levels.insert(lineage, level.clone());
-            if previous.is_some_and(|p| level.is_stricter_than(&p)) {
+        for (lineage, level, later, notice) in current {
+            let stricter = self
+                .budget_levels
+                .get(&lineage)
+                .is_some_and(|p| level.is_stricter_than(p));
+            if stricter && later {
+                continue;
+            }
+            self.budget_levels.insert(lineage, level);
+            if stricter {
                 out.push(notice);
             }
         }
@@ -918,36 +1202,50 @@ impl Engine {
             .as_ref()
             .filter(|t| t.until.mono > now.mono)
             .map(|t| (t.targets.clone(), t.level.clone()));
-        let (default, entries, sections) = self.with_ctx(now, |rs, ctx| {
+        self.passes.retain(|p| p.until.mono > now.mono);
+        let passes = self.passes.clone();
+        let video_apps: Vec<String> = self.ruleset.video_apps().into_iter().collect();
+        let (default, entries, [sections, app_sections]) = self.with_ctx(now, |rs, ctx| {
             let default = rs.default_level(ctx);
             let mut candidates = rs.named_targets();
             candidates.extend(exempt.iter().map(|a| Target::app(a.as_str())));
+            candidates.extend(passes.iter().map(|p| p.target.clone()));
             if let Some((targets, _)) = &test {
                 candidates.extend(targets.iter().cloned());
             }
-            // Every site with a path that a category or rule names.
-            let sections: Vec<String> = rs
+            // Every site and app with a section that a category or rule names.
+            let mut sections = [BTreeSet::new(), BTreeSet::new()];
+            for t in rs
                 .categories
                 .values()
                 .flat_map(|c| c.matchers.iter().chain(&c.excludes))
                 .map(|m| m.to_target())
                 .chain(candidates.iter().cloned())
-                .filter_map(|t| match t {
-                    Target::Domain { host } if host.contains('/') => Some(host),
-                    _ => None,
-                })
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            {
+                match t {
+                    Target::Domain { host } if host.contains('/') => sections[0].insert(host),
+                    Target::App { platform_id } if platform_id.contains('/') => {
+                        sections[1].insert(platform_id)
+                    }
+                    _ => false,
+                };
+            }
+            let sections = sections.map(|s| s.into_iter().collect::<Vec<String>>());
             let mut evaluated: Vec<Entry> = candidates
                 .into_iter()
                 .map(|t| {
-                    let mut level = rs.evaluate(&t, ctx).decision.level;
+                    let evaluated = rs.evaluate(&t, ctx);
+                    let mut level = evaluated.decision.level.clone();
                     // A test only ever adds strictness.
                     if let Some((targets, test_level)) = &test {
-                        if targets.contains(&t) && test_level.is_stricter_than(&level) {
+                        if targets.iter().any(|x| x.covers(&t))
+                            && test_level.is_stricter_than(&level)
+                        {
                             level = test_level.clone();
                         }
+                    }
+                    if passes.iter().any(|p| p.covers(&t, &level, &evaluated)) {
+                        level = Level::Allow;
                     }
                     Entry { target: t, level }
                 })
@@ -956,17 +1254,11 @@ impl Engine {
             // without it: from the most specific less specific entry, or the
             // default (`music.youtube.com` allowed under a blocked
             // `youtube.com` needs its entry even though it is the default).
-            evaluated.sort_by_key(|e| match &e.target {
-                Target::Domain { host } => site_specificity(host),
-                Target::App { .. } => (0, 0),
-            });
+            evaluated.sort_by_key(|e| e.target.specificity());
             let mut entries: Vec<Entry> = Vec::new();
             for e in evaluated {
-                let implied = match &e.target {
-                    Target::Domain { host } => most_specific(&entries, host)
-                        .map_or_else(|| default.clone(), |o| o.level.clone()),
-                    Target::App { .. } => default.clone(),
-                };
+                let implied = most_specific(&entries, &e.target)
+                    .map_or_else(|| default.clone(), |o| o.level.clone());
                 if e.level != implied {
                     entries.push(e);
                 }
@@ -978,6 +1270,8 @@ impl Engine {
         let same = self.state.default == default
             && self.state.entries == entries
             && self.state.sections == sections
+            && self.state.app_sections == app_sections
+            && self.state.video_apps == video_apps
             && self
                 .state
                 .bypass
@@ -993,6 +1287,8 @@ impl Engine {
             default,
             entries,
             sections,
+            app_sections,
+            video_apps,
             bypass,
         };
         self.store
@@ -1018,35 +1314,26 @@ impl Engine {
             Some(t) if t.level.is_stricter_than(&ev.decision.level) => t.level.clone(),
             _ => ev.decision.level.clone(),
         };
+        let pause = match &level {
+            Level::Friction(f) => Some(pauses::PauseTask::of(f, self.settings.pause.lasts)),
+            _ => None,
+        };
         Explanation {
+            pause,
             level,
             bypassed: self.state.bypassed(&target),
             because: ev.because().into_iter().cloned().collect(),
             rules: ev.outcomes,
             test,
             target,
+            turned_back: self.turned_back(),
         }
     }
 
     pub fn status(&self) -> Status {
         let now = self.clock.now();
-        let active_targets: Vec<Target> = self
-            .sources
-            .values()
-            .filter(|s| self.alive(s, now.mono))
-            .filter(|s| {
-                matches!(
-                    s.state,
-                    ActivityState::Active | ActivityState::BackgroundMedia
-                )
-            })
-            .flat_map(|s| s.targets.iter().cloned())
-            .collect();
-        let (budgets, active) = self.with_ctx(now, |rs, ctx| {
-            let counting: BTreeSet<LineageId> = rs
-                .counting_budgets(&active_targets)
-                .map(|r| r.lineage)
-                .collect();
+        let counting = self.counting(now);
+        let (budgets, active, focus_changes_in_secs) = self.with_ctx(now, |rs, ctx| {
             let budgets = rs
                 .rules
                 .iter()
@@ -1056,6 +1343,8 @@ impl Engine {
                     let OutcomeDetail::Budget {
                         used,
                         limit,
+                        window: per,
+                        earned,
                         left,
                         resets_in_secs,
                         ..
@@ -1063,13 +1352,54 @@ impl Engine {
                     else {
                         return None;
                     };
+                    let earning = rs
+                        .earnings(r, ctx)
+                        .into_iter()
+                        .map(|e| {
+                            let (spec, done) = (e.spec, e.counted);
+                            let unit = spec.results.as_ref().map(|r| r.unit.clone());
+                            let shown = |ms: u64| if unit.is_some() { ms } else { ms / 1000 };
+                            EarningStatus {
+                                rule: e.rule.def.id.clone(),
+                                name: e.rule.def.label().to_owned(),
+                                done: shown(done.as_millis() as u64),
+                                every: shown(spec.every.counted()),
+                                gives_secs: spec.gives.as_secs(),
+                                earned_secs: e.earned.as_secs(),
+                                at_most_secs: spec.at_most.as_secs(),
+                                keep_secs: spec
+                                    .keep
+                                    .filter(|_| per.earlier(0).next().is_some())
+                                    .map(|k| k.as_secs()),
+                                kept_secs: e.kept.as_secs(),
+                                later_secs: e.later.as_secs(),
+                                counting: counting.contains(&e.rule.lineage),
+                                unit,
+                            }
+                        })
+                        .collect();
+                    let secs = |m: Measure| m.time().unwrap_or_default().as_secs();
+                    let elsewhere = self.elsewhere(r, ctx);
                     Some(BudgetStatus {
                         rule: r.def.id.clone(),
                         name: r.def.label().to_owned(),
                         level,
-                        used_secs: used.as_secs(),
-                        limit_secs: limit.as_secs(),
-                        left_secs: left.map(|l| l.as_secs()),
+                        used_secs: secs(used),
+                        elsewhere_secs: if limit.videos().is_none() {
+                            elsewhere.as_secs()
+                        } else {
+                            0
+                        },
+                        limit_secs: secs(limit),
+                        videos: limit.videos().map(|n| VideoStatus {
+                            used: used.videos().unwrap_or(0),
+                            elsewhere: elsewhere.as_millis() as u32,
+                            limit: n,
+                        }),
+                        window: per,
+                        earned_secs: earned.as_secs(),
+                        earning,
+                        left_secs: left.and_then(Measure::time).map(|l| l.as_secs()),
                         resets_in_secs,
                         counting: counting.contains(&r.lineage),
                     })
@@ -1081,7 +1411,6 @@ impl Engine {
                 .filter(|r| r.def.enabled)
                 .filter_map(|r| {
                     use clockblock_model::localtime::any_contains;
-                    use clockblock_model::rules::RuleSpec;
                     let level = match &r.def.spec {
                         RuleSpec::Schedule(s) if any_contains(&s.when, &ctx.now) => s.level.clone(),
                         RuleSpec::Focus(f) if any_contains(&f.when, &ctx.now) => f.level.clone(),
@@ -1095,16 +1424,28 @@ impl Engine {
                     })
                 })
                 .collect();
-            (budgets, active)
+            let focus: Vec<_> = rs
+                .rules
+                .iter()
+                .filter(|r| r.def.enabled)
+                .filter_map(|r| match &r.def.spec {
+                    RuleSpec::Focus(f) => Some(f.when.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            (budgets, active, next_change(&focus, &ctx.now))
         });
         Status {
             state_version: self.state.version,
             default_level: self.state.default.clone(),
             budgets,
             active,
+            focus_changes_in_secs,
             pending: self.pending().unwrap_or_default(),
             bypass: self.bypass_info(now),
             test: self.test_info(now),
+            turned_back: self.turned_back(),
             dev_mode: self.dev,
             sources: self
                 .sources
@@ -1163,96 +1504,22 @@ impl Engine {
                 presets::to_copy(c).map_err(EngineError::Bundle)?,
             );
         }
-        let cur_rules: BTreeMap<String, RuleDef> = self
-            .ruleset
-            .rules
-            .iter()
-            .map(|r| (r.def.id.clone(), r.def.clone()))
-            .collect();
-        let new_rules: BTreeMap<String, RuleDef> = bundle
-            .rules
-            .iter()
-            .map(|r| (r.id.clone(), r.clone()))
-            .collect();
-        let all_defs: Vec<&RuleDef> = cur_rules.values().chain(new_rules.values()).collect();
-
-        struct Proposed {
-            kind: ItemKind,
-            id: String,
-            new_def: Option<String>,
-            direction: Direction,
-            summary: String,
-        }
-        let mut proposed = Vec::new();
-        let mut unchanged = Vec::new();
-
-        if let Some(s) = &bundle.settings {
-            if *s == self.settings {
-                unchanged.push((ItemKind::Settings, "settings".to_owned()));
-            } else {
-                proposed.push(Proposed {
-                    kind: ItemKind::Settings,
-                    id: "settings".into(),
-                    new_def: Some(json(s)),
-                    direction: settings_change(&self.settings, s),
-                    summary: "change settings".into(),
-                });
-            }
-        }
-
-        let old_cats = &self.ruleset.categories;
-        let cat_ids: BTreeSet<&CategoryId> =
-            self.categories_raw.keys().chain(new_cats.keys()).collect();
-        for id in cat_ids {
-            let (old, new) = (self.categories_raw.get(id), new_cats.get(id));
-            if old == new {
-                unchanged.push((ItemKind::Category, id.0.clone()));
-                continue;
-            }
-            // A change reaches every category that includes this one.
-            let used = std::iter::once(id.clone())
-                .chain(category::ancestors(old_cats, id))
-                .chain(category::ancestors(&new_cats, id))
-                .fold(CategoryUse::default(), |u, c| {
-                    u.or(CategoryUse::of(&c, all_defs.iter().copied()))
-                });
-            let direction = category_change(old_cats.get(id), new, used);
-            let summary = match (old, new) {
-                (None, _) => format!("add category {}", id.0),
-                (_, None) => format!("remove category {}", id.0),
-                _ => format!("change category {}", id.0),
-            };
-            proposed.push(Proposed {
-                kind: ItemKind::Category,
-                id: id.0.clone(),
-                new_def: new.map(json),
-                direction,
-                summary,
-            });
-        }
-
-        let rule_ids: BTreeSet<&String> = cur_rules.keys().chain(new_rules.keys()).collect();
-        for id in rule_ids {
-            let (old, new) = (cur_rules.get(id), new_rules.get(id));
-            if old == new {
-                unchanged.push((ItemKind::Rule, id.clone()));
-                continue;
-            }
-            let summary = match (old, new) {
-                (None, Some(n)) => format!("add {} rule {id}", kind_name(n.spec.kind())),
-                (Some(_), None) => format!("remove rule {id}"),
-                (Some(o), Some(n)) if o.enabled && !n.enabled => format!("disable rule {id}"),
-                (Some(o), Some(n)) if !o.enabled && n.enabled => format!("enable rule {id}"),
-                _ => format!("change rule {id}"),
-            };
-            proposed.push(Proposed {
-                kind: ItemKind::Rule,
-                id: id.clone(),
-                new_def: new.map(json),
-                direction: rule_change(old, new),
-                summary,
-            });
-        }
+        let current = Scope {
+            settings: self.settings.clone(),
+            categories: self.ruleset.categories.clone(),
+            rules: self.ruleset.rules.iter().map(|r| r.def.clone()).collect(),
+        };
+        let Plan {
+            proposed,
+            unchanged,
+        } = scope::plan(
+            &current,
+            Desired {
+                settings: bundle.settings.as_ref(),
+                categories: &new_cats,
+                rules: &bundle.rules,
+            },
+        );
 
         let positions: HashMap<&str, i64> = bundle
             .rules
@@ -1262,6 +1529,8 @@ impl Engine {
             .collect();
         let policy = self.settings.policy.clone();
         let dev = self.dev;
+        // Enrolled: every edit also goes to the server (ADR 0039).
+        let enrolled = self.enrolled()?;
         let mut report = ApplyReport {
             applied: Vec::new(),
             pending: Vec::new(),
@@ -1273,6 +1542,9 @@ impl Engine {
             for (kind, id) in &unchanged {
                 if let Some(p) = s.pending_for(*kind, id)? {
                     s.delete_pending(p.id)?;
+                    if let (true, Some(c)) = (enrolled, &p.change_id) {
+                        s.sync_op_push("cancel", c)?;
+                    }
                     s.audit(
                         now.wall.0,
                         "pending_withdrawn",
@@ -1287,15 +1559,26 @@ impl Engine {
                 }
             }
             for p in &proposed {
-                let delay = match p.direction {
-                    // Dev mode: every change applies at once (ADR 0036).
-                    _ if dev => Duration::ZERO,
-                    Direction::Neutral => Duration::ZERO,
-                    Direction::Tighten => policy.tighten.delay(),
-                    Direction::Loosen => policy.loosen.delay(),
+                // Dev mode: every change applies at once (ADR 0036).
+                let delay = scope::delay(p.direction, &policy, dev);
+                let summary = p.described();
+                let position = positions.get(p.id.as_str()).copied();
+                let outbox = |s: &Store| -> rusqlite::Result<Option<String>> {
+                    if !enrolled {
+                        return Ok(None);
+                    }
+                    let id = uuid::Uuid::new_v4().to_string();
+                    s.outbox_push(&OutboxRow {
+                        id: id.clone(),
+                        kind: p.kind,
+                        item_id: p.id.clone(),
+                        new_def: p.new_def.clone(),
+                        position,
+                    })?;
+                    Ok(Some(id))
                 };
-                let summary = format!("{} ({})", p.summary, direction_name(p.direction));
                 if delay.is_zero() {
+                    outbox(s)?;
                     apply_change(
                         s,
                         now.wall.0,
@@ -1331,6 +1614,7 @@ impl Engine {
                     continue; // same request already waiting: keep its due time
                 }
                 let effective_ms = now.wall.0 + delay.as_millis() as i64;
+                let change_id = outbox(s)?;
                 s.put_pending(&PendingRow {
                     id: 0,
                     created_ms: now.wall.0,
@@ -1340,6 +1624,7 @@ impl Engine {
                     new_def: p.new_def.clone(),
                     summary: summary.clone(),
                     direction: direction_key(p.direction).into(),
+                    change_id,
                 })?;
                 s.audit(
                     now.wall.0,
@@ -1360,6 +1645,9 @@ impl Engine {
             return Ok(report);
         }
         report.pending = self.store.transaction(work)?;
+        if enrolled {
+            self.sync_soon();
+        }
         self.reload()?;
         self.recompute(now, false)?;
         Ok(report)
@@ -1456,14 +1744,21 @@ impl Engine {
         let Some(p) = found else {
             return Err(EngineError::NotFound(format!("no pending change {id}")));
         };
+        let enrolled = self.enrolled()?;
         self.store.transaction(|s| {
             s.delete_pending(id)?;
+            if let (true, Some(c)) = (enrolled, &p.change_id) {
+                s.sync_op_push("cancel", c)?;
+            }
             s.audit(
                 now,
                 "pending_cancelled",
                 &serde_json::json!({ "summary": p.summary }),
             )
         })?;
+        if enrolled {
+            self.sync_soon();
+        }
         Ok(())
     }
 
@@ -1733,6 +2028,7 @@ impl Engine {
     pub fn apply_pending_now(&mut self, id: i64) -> Result<String> {
         self.require_dev("applying a waiting change early")?;
         let now = self.clock.now();
+        let enrolled = self.enrolled()?;
         let found = self.store.pending()?.into_iter().find(|p| p.id == id);
         let Some(p) = found else {
             return Err(EngineError::NotFound(format!("no pending change {id}")));
@@ -1752,20 +2048,28 @@ impl Engine {
                 },
             )?;
             s.delete_pending(p.id)?;
+            if let (true, Some(c)) = (enrolled, &p.change_id) {
+                s.sync_op_push("apply_now", c)?;
+            }
             s.audit(
                 now.wall.0,
                 "change_applied",
                 &serde_json::json!({ "summary": p.summary, "dev_mode": true, "early": true }),
             )
         })?;
+        if enrolled {
+            self.sync_soon();
+        }
         self.reload()?;
         self.recompute(now, false)?;
         Ok(p.summary)
     }
 
-    /// Puts budgets' time back to zero for their current day or week: all
-    /// budgets, or the one `rule` names. Screen time is kept. Returns the
-    /// rules reset.
+    /// Puts the time budgets and earning rules counted back to zero for the
+    /// current day or week: all of them, or the one `rule` names. Screen time is kept. Returns the
+    /// rules reset. A combined budget is reset on every device once the
+    /// server hears of it, if it allows dev mode; else its time comes back
+    /// (ADR 0042).
     pub fn reset_usage(&mut self, rule: Option<&str>) -> Result<Vec<String>> {
         self.require_dev("resetting usage")?;
         let now = self.clock.now();
@@ -1774,8 +2078,8 @@ impl Engine {
                 .iter()
                 .filter(|r| rule.is_none_or(|id| r.def.id == id))
                 .filter_map(|r| {
-                    rs.budget_window(r, ctx)
-                        .map(|w| (r.def.id.clone(), r.lineage, w))
+                    rs.count_window(r, ctx)
+                        .map(|w| (r.def.id.clone(), r.counter(), w))
                 })
                 .collect()
         });
@@ -1784,9 +2088,24 @@ impl Engine {
                 return Err(EngineError::NotFound(format!("no budget {id}")));
             }
         }
+        let combined = self.combined_rules();
+        let enrolled = self.enrolled()?;
         for (_, l, w) in &keys {
-            self.usage.insert((*l, *w), Duration::ZERO);
+            self.videos.remove(&(*l, *w));
+            if *w == VISIT {
+                self.usage.remove(&(*l, *w));
+                continue;
+            }
+            let u = self.usage.entry((*l, *w)).or_default();
+            *u = WindowUsage {
+                generation: u.generation,
+                ..WindowUsage::default()
+            };
             self.dirty.insert((*l, *w));
+            if enrolled && combined.contains(l) {
+                self.store.usage_reset_push(*l, *w)?;
+                self.sync_soon();
+            }
         }
         let ids: Vec<String> = keys.into_iter().map(|k| k.0).collect();
         self.store.audit(
@@ -1872,23 +2191,6 @@ fn parse_direction(s: &str) -> Direction {
         "neutral" => Direction::Neutral,
         "tighten" => Direction::Tighten,
         _ => Direction::Loosen,
-    }
-}
-
-fn kind_name(k: RuleKind) -> &'static str {
-    match k {
-        RuleKind::Budget => "budget",
-        RuleKind::Schedule => "schedule",
-        RuleKind::Focus => "focus",
-        RuleKind::Exception => "exception",
-    }
-}
-
-fn direction_name(d: Direction) -> &'static str {
-    match d {
-        Direction::Neutral => "no effect",
-        Direction::Tighten => "tighten",
-        Direction::Loosen => "loosen",
     }
 }
 

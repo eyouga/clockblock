@@ -1,0 +1,870 @@
+openapi: 3.1.0
+info:
+  title: clockblock server
+  version: 0.0.5
+  description: |
+    REST API of the clockblock sync server
+    ([server.md §4](../docs/server.md#4-api-surface-outline)). Written
+    before the code: the server's tests call every path and method here and
+    check the answer is one of the statuses listed. Devices sync over
+    `POST /api/v1/sync` ([ADR 0039](../docs/adr/0039-personal-sync.md));
+    the `/sync/v1` WebSocket, with pushes from the server, comes later.
+
+    Errors are JSON: `{"error": <code>, "message": <for people>}`.
+servers:
+  - url: /
+tags:
+  - name: ops
+    description: Health and readiness, for systemd, Docker and Kubernetes probes.
+  - name: auth
+    description: |
+      Signing in on the web with an OpenID Connect provider (docs/auth.md §1,
+      ADR 0041). For browsers: answers are redirects and HTML. The page at `/`
+      and its forms are not an API and not listed here.
+  - name: devices
+    description: Enrollment and device tokens (docs/protocol.md §5, docs/auth.md §3).
+  - name: sync
+    description: Personal rules shared by a person's devices (docs/protocol.md §5, ADR 0039).
+  - name: history
+    description: What a person's devices did, for each other (docs/protocol.md §5, ADR 0043).
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      tags: [ops]
+      summary: Liveness
+      description: The process is up. Does not touch the database.
+      responses:
+        "200":
+          description: Alive.
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: ok
+  /readyz:
+    get:
+      operationId: readyz
+      tags: [ops]
+      summary: Readiness
+      description: |
+        The database answers within 2 s and its schema is the one this
+        server expects. The reason is generic on purpose; details are in
+        the server log.
+      responses:
+        "200":
+          description: Ready for traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: Not ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+  /api/v1/auth/login:
+    get:
+      operationId: login
+      tags: [auth]
+      summary: Go and sign in
+      description: |
+        Sends the browser to the identity provider, with a 10-minute cookie
+        that the callback needs.
+      responses:
+        "303":
+          description: To the provider.
+        "404":
+          description: No identity provider is configured.
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "502":
+          description: The provider can't be reached.
+  /api/v1/auth/callback:
+    get:
+      operationId: loginCallback
+      tags: [auth]
+      summary: Back from the provider
+      description: |
+        The redirect address to register at the provider. Checks the answer,
+        creates the account at the first sign-in, sets the session cookie.
+      parameters:
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: iss, in: query, schema: { type: string }, description: RFC 9207. }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "303":
+          description: Signed in; to the page.
+        "400":
+          description: Not started in this browser, or too long ago.
+        "403":
+          description: The provider refused, or the account is not active.
+        "404":
+          description: No identity provider is configured.
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "502":
+          description: The provider can't be reached, or its answer is not valid.
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      summary: Sign out of clockblock
+      description: The provider's own session goes on.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  description: From the page's form.
+      responses:
+        "303":
+          description: Signed out; to the page.
+        "401":
+          description: Not signed in.
+        "403":
+          description: The form's token is not this session's.
+        "429":
+          $ref: "#/components/responses/TooMany"
+  /api/v1/devices/enroll:
+    post:
+      operationId: enrollDevice
+      tags: [devices]
+      summary: Enroll a device with a code
+      description: |
+        Uses a single-use enrollment code (`ABCD-EFGH`; case, spaces and
+        dashes don't matter, O/I/L read as 0/1/1). Creates the device for
+        the code's user and returns its token, the only time it is shown.
+        An unknown, used or expired code, or one for an account that is not
+        active, gets the same answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollRequest"
+      responses:
+        "201":
+          description: Enrolled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrolled"
+        "400":
+          description: Malformed request, bad name or unknown platform.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`invalid_code`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: |
+            `too_many_requests`: more than 10 attempts a minute from one
+            client address.
+          headers:
+            Retry-After:
+              description: Seconds.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/device:
+    get:
+      operationId: thisDevice
+      tags: [devices]
+      summary: The calling device
+      description: Checks the token, and shows the device as the server knows it.
+      security:
+        - deviceToken: []
+      responses:
+        "200":
+          description: The device.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Device"
+        "401":
+          description: |
+            `unauthorized` (no or unknown token) or `revoked` (the device was
+            unenrolled: show it and follow `devices.on_revoke`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_inactive`: the account is suspended or disabled."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/sync:
+    post:
+      operationId: sync
+      tags: [sync]
+      summary: Sync the device's personal rules
+      description: |
+        Sends the device's edits, cancels and (dev mode) apply-nows, and
+        returns the account's scope unless the device already holds its
+        `version`. The server judges the edits in order, each against the
+        scope the previous ones left, with the account's policy (a tighten
+        applies at once, a loosen waits), then the cancels, then the
+        apply-nows; `results` follow that order.
+        Due waiting changes apply on the next sync of any of the account's
+        devices. The device's first sync must carry `join`: the account's
+        first device imports its scope, later ones merge theirs in.
+        Edits carry ids chosen by the device, so a retry is answered as the
+        first try was. Devices sync every 30 s while they reach the server,
+        and right after an edit.
+      security:
+        - deviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncRequest"
+      responses:
+        "200":
+          description: Synced.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResponse"
+        "400":
+          description: Malformed request or definition; nothing was kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized` or `revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_inactive`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`join_required`: the device's first sync must carry `join`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: |
+            `refused`: once every waiting change applied, the rules would
+            not be valid (a rule naming a removed category, an include
+            loop…). Nothing was kept: drop the edits, tell the person the
+            message, and sync again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/history:
+    post:
+      operationId: history
+      tags: [history]
+      summary: Exchange history between a person's devices
+      description: |
+        Takes in, in this order, the user's choice, deletions, and what this
+        device recorded; answers with the deletions and the stretches of the
+        other devices since `after`. Nothing is kept until the user made a
+        choice (`configure`), and no stretches while the limit is `off`.
+        Stretches are state: known by log, `id` and `start_ms`, only their
+        end moves. Stretches that can't be true, or that were deleted, are
+        left out without an error.
+        Devices call it at most every 5 minutes, when the `history` in the
+        answer to `/api/v1/sync` says there is something new or they have
+        something to send, and again at once while `more` is true.
+      security:
+        - deviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HistoryRequest"
+      responses:
+        "200":
+          description: Exchanged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoryResponse"
+        "400":
+          description: Malformed or too large; nothing was kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`unauthorized` or `revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_inactive`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  securitySchemes:
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: A device token (`cbd_` and 64 hex digits) from enrollment.
+  responses:
+    TooMany:
+      description: More than 30 tries a minute from one client address.
+      headers:
+        Retry-After:
+          description: Seconds.
+          schema: { type: integer }
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum:
+            - bad_request
+            - invalid_code
+            - unauthorized
+            - revoked
+            - user_inactive
+            - join_required
+            - refused
+            - too_many_requests
+            - internal
+        message:
+          type: string
+    EnrollRequest:
+      type: object
+      required: [code, name, platform]
+      properties:
+        code:
+          type: string
+          examples: [7KQ2-M9XD]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed; no control characters.
+        platform:
+          type: string
+          enum: [macos, linux, windows, android, ios]
+        client_version:
+          type: string
+          maxLength: 64
+        capabilities:
+          type: object
+          description: The handshake's `capabilities` (docs/protocol.md §2).
+    Enrolled:
+      type: object
+      required: [device_id, user_id, token, sync_url]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        token:
+          type: string
+          description: Keep it; the server only has its hash.
+        sync_url:
+          type: [string, "null"]
+          description: |
+            `wss://…/sync/v1` from the server's `public_url`; null without
+            one: derive it from the address used to enroll.
+    Device:
+      type: object
+      required: [device_id, user_id, user_name, name, platform]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        user_name:
+          type: string
+        name:
+          type: string
+        platform:
+          type: string
+    Readiness:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        reason:
+          type: string
+          enum:
+            - database unreachable
+            - database schema not current
+    ItemKind:
+      type: string
+      enum: [settings, category, rule]
+    SentItem:
+      type: object
+      description: |
+        An item set to `def`, or removed with `remove: true`. The settings
+        item is called `settings` and can't be removed. Categories are
+        copies: never a `preset` name.
+      required: [kind, item_id]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ItemKind"
+        item_id:
+          type: string
+        def:
+          type: object
+          description: The definition, as in a bundle (docs/rules.md §9).
+        remove:
+          type: boolean
+    SentChange:
+      allOf:
+        - $ref: "#/components/schemas/SentItem"
+        - type: object
+          required: [id]
+          properties:
+            id:
+              type: string
+              format: uuid
+              description: Chosen by the device, once per edit.
+            position:
+              type: integer
+              description: The rule's place in the device's order.
+    SyncRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          description: The scope version the device holds.
+        dev_mode:
+          type: boolean
+          description: Honoured only if the server's `dev_mode` allows it.
+        join:
+          type: object
+          description: Required on the device's first sync, ignored after.
+          required: [bundle]
+          properties:
+            bundle:
+              type: object
+              description: The device's `clockblock.bundle/v1`, categories as copies.
+            pending:
+              type: array
+              description: |
+                Its waiting changes. On import they keep their due time,
+                within the policy; on merge their wait restarts.
+              items:
+                allOf:
+                  - $ref: "#/components/schemas/SentItem"
+                  - type: object
+                    required: [effective_at_ms]
+                    properties:
+                      effective_at_ms:
+                        type: integer
+            lineages:
+              type: object
+              description: Budget lineage (uuid) by rule id; kept on import.
+              additionalProperties:
+                type: string
+                format: uuid
+        changes:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/SentChange"
+        cancel:
+          type: array
+          maxItems: 1000
+          items:
+            type: string
+            format: uuid
+        apply_now:
+          type: array
+          maxItems: 1000
+          items:
+            type: string
+            format: uuid
+        usage:
+          type: array
+          maxItems: 1000
+          description: |
+            The device's whole counter for each window of its combined budgets
+            ([ADR 0042](../docs/adr/0042-combined-budgets.md)).
+          items:
+            allOf:
+              - $ref: "#/components/schemas/BudgetWindow"
+              - type: object
+                required: [used_ms]
+                properties:
+                  generation:
+                    type: integer
+                    default: 0
+                    description: The last one the server gave; counts of an earlier one are ignored.
+                  used_ms:
+                    type: integer
+                    minimum: 0
+                  spans:
+                    type: array
+                    description: |
+                      When it was counted, as [start, end) in Unix
+                      milliseconds. Left out if unchanged since the last
+                      answer.
+                    items:
+                      type: array
+                      minItems: 2
+                      maxItems: 2
+                      items:
+                        type: integer
+        reset_usage:
+          type: array
+          maxItems: 1000
+          description: Windows to put back to zero on every device. Dev mode only.
+          items:
+            $ref: "#/components/schemas/BudgetWindow"
+    BudgetWindow:
+      type: object
+      required: [lineage, window_day]
+      properties:
+        lineage:
+          type: string
+          format: uuid
+          description: The budget's lineage (`scope.lineages`).
+        window_day:
+          type: integer
+          description: The local day the window starts on, as days since 1970-01-01.
+        window_hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+          description: |
+            For a budget per hour, the hour of that day
+            ([ADR 0051](../docs/adr/0051-budgets-per-hour.md)). Left out for
+            windows of a day or a week.
+    Outcome:
+      type: object
+      required: [id, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [applied, pending, unchanged, superseded, cancelled, not_found, refused]
+        effective_at_ms:
+          type: integer
+        reason:
+          type: string
+    Waiting:
+      type: object
+      required: [id, kind, item_id, def, direction, summary, requested_at_ms, effective_at_ms]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/ItemKind"
+        item_id:
+          type: string
+        def:
+          type: [object, "null"]
+          description: Null when the item is removed.
+        direction:
+          type: string
+          enum: [tighten, loosen, neutral]
+        summary:
+          type: string
+        requested_at_ms:
+          type: integer
+        effective_at_ms:
+          type: integer
+    SyncResponse:
+      type: object
+      required: [version, results, scope, usage, history, dev_mode, server_time_ms]
+      properties:
+        history:
+          $ref: "#/components/schemas/HistoryStatus"
+        version:
+          type: integer
+        joined:
+          type: string
+          enum: [import, merge]
+          description: Only on the sync that joined the device.
+        results:
+          type: array
+          description: What became of each change, cancel and apply-now sent.
+          items:
+            $ref: "#/components/schemas/Outcome"
+        scope:
+          description: Null when the device already holds `version`.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [bundle, lineages, pending]
+              properties:
+                bundle:
+                  type: object
+                  description: The scope as a `clockblock.bundle/v1`.
+                lineages:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    format: uuid
+                pending:
+                  type: array
+                  description: Waiting changes, the soonest first.
+                  items:
+                    $ref: "#/components/schemas/Waiting"
+        usage:
+          type: array
+          description: |
+            The windows sent, but for those of unknown budgets and counters
+            that can't be true.
+          items:
+            allOf:
+              - $ref: "#/components/schemas/BudgetWindow"
+              - type: object
+                required: [generation, used_ms, combined_ms]
+                properties:
+                  generation:
+                    type: integer
+                  used_ms:
+                    type: integer
+                    description: What the server holds for this device.
+                  combined_ms:
+                    type: integer
+                    description: All of the account's devices together; time at once counts once.
+        dev_mode:
+          type: boolean
+          description: Whether this sync honoured the device's dev mode.
+        server_time_ms:
+          type: integer
+    Keep:
+      description: How long something is kept. The shorter of two limits counts.
+      type: string
+      pattern: "^(off|forever|[1-9][0-9]*[dy])$"
+      examples: ["off", 90d, 2y, forever]
+    HistoryStatus:
+      description: What the account shares between its devices, and for how long.
+      type: object
+      required: [detail, titles, max_detail, titles_allowed, kept, version, epoch]
+      properties:
+        detail:
+          description: The user's choice; null until they made one.
+          oneOf:
+            - $ref: "#/components/schemas/Keep"
+            - type: "null"
+        titles:
+          description: The user's choice for window titles and page addresses.
+          type: boolean
+        max_detail:
+          description: The admin's limit.
+          $ref: "#/components/schemas/Keep"
+        titles_allowed:
+          description: Whether the admin allows titles and addresses.
+          type: boolean
+        kept:
+          description: |
+            What the server deletes by now; longer than the limits while a
+            shorter one can still be put back. Devices keep the other
+            devices' stretches no longer than this.
+          $ref: "#/components/schemas/Keep"
+        shortens_at_ms:
+          description: When `kept` becomes the shorter of `detail` and `max_detail`.
+          type: integer
+          format: int64
+        version:
+          description: Grows with every change of the history.
+          type: integer
+          format: int64
+        epoch:
+          description: |
+            When this is not what it was, the device sends again everything
+            it has: the server wants more than before, or lost some.
+          type: string
+          format: uuid
+    HistoryTarget:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          enum: [app, domain]
+        platform_id:
+          description: With `app`; an app, or `app/section` for a part of one.
+          type: string
+        host:
+          description: With `domain`; a site, `host` or `host/section`.
+          type: string
+    Stretch:
+      description: One app or site in front of one source, from start to end.
+      allOf:
+        - $ref: "#/components/schemas/HistoryTarget"
+        - type: object
+          required: [id, source, start_ms, end_ms, offset_secs]
+          properties:
+            id:
+              description: |
+                Chosen at random by the device. Deleting the middle of a
+                stretch leaves two with one id and other starts.
+              type: integer
+              format: int64
+            source:
+              type: string
+            start_ms:
+              description: On the server's clock, as every time here.
+              type: integer
+              format: int64
+            end_ms:
+              description: At most 12 hours after the start.
+              type: integer
+              format: int64
+            offset_secs:
+              description: The device's offset from UTC then.
+              type: integer
+            name:
+              description: What the device calls the app.
+              type: string
+            title:
+              type: string
+              maxLength: 300
+            url:
+              type: string
+              maxLength: 1000
+    Forget:
+      description: |
+        Something deleted: everything in a period, or less. The server also
+        applies it to stretches that devices send later, until every one has
+        heard of it.
+      type: object
+      required: [id, from_ms, to_ms]
+      properties:
+        id:
+          type: string
+          format: uuid
+        log:
+          description: Of one device only.
+          type: string
+          format: uuid
+        from_ms:
+          type: integer
+          format: int64
+        to_ms:
+          description: Not later than now; the server sees to it.
+          type: integer
+          format: int64
+        target:
+          $ref: "#/components/schemas/HistoryTarget"
+        titles_only:
+          type: boolean
+          default: false
+    HistoryRequest:
+      type: object
+      required: [log]
+      properties:
+        log:
+          description: |
+            Which history the sender records: one id per installation, kept
+            when it enrolls again.
+          type: string
+          format: uuid
+        configure:
+          description: |
+            The user's choice; what is left out stays as it was, and is
+            `forever` and with titles the first time.
+          type: object
+          properties:
+            detail:
+              $ref: "#/components/schemas/Keep"
+            titles:
+              type: boolean
+        forget:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/Forget"
+        stretches:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/Stretch"
+        after:
+          description: "`next` of the last answer the device kept."
+          type: integer
+          format: int64
+          default: 0
+        since_ms:
+          description: The device keeps nothing that ended before.
+          type: integer
+          format: int64
+    HistoryResponse:
+      type: object
+      required: [status, server_time_ms, logs, forget, stretches, next, more]
+      properties:
+        status:
+          $ref: "#/components/schemas/HistoryStatus"
+        server_time_ms:
+          type: integer
+          format: int64
+        logs:
+          description: Whose history there is, the sender's included.
+          type: array
+          items:
+            type: object
+            required: [log, name, platform]
+            properties:
+              log:
+                type: string
+                format: uuid
+              name:
+                description: The device's.
+                type: string
+              platform:
+                type: string
+        forget:
+          description: To apply first, also to what the device recorded itself.
+          type: array
+          items:
+            $ref: "#/components/schemas/Forget"
+        stretches:
+          description: Of the other devices, at most 1000.
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/Stretch"
+              - type: object
+                required: [log]
+                properties:
+                  log:
+                    type: string
+                    format: uuid
+        next:
+          type: integer
+          format: int64
+        more:
+          type: boolean

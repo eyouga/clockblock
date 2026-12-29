@@ -80,3 +80,47 @@ test("versions and durations", () => {
   assert.strictEqual(C.dur(3900), "1h05m");
   assert.strictEqual(C.dur(45), "45s");
 });
+
+test("a tab's title and address go along when wanted, never from private windows", () => {
+  const s = { ...state, sections: ["instagram.com/direct"] };
+  const tab = {
+    url: "https://me:pass@www.Instagram.com/direct/t/1?token=x#y",
+    title: "Chat",
+    incognito: false,
+  };
+  const section = { kind: "domain", host: "www.instagram.com/direct" };
+  assert.deepStrictEqual(C.shownBy(s, tab, false), section);
+  assert.deepStrictEqual(C.shownBy(s, tab, true), {
+    ...section,
+    title: "Chat",
+    url: "https://www.instagram.com/direct/t/1",
+  });
+  assert.deepStrictEqual(C.shownBy(s, { ...tab, incognito: true }, true), section);
+  // The whole address on chosen sites, still not from private windows.
+  const whole = "https://www.instagram.com/direct/t/1?token=x#y";
+  assert.strictEqual(C.shownBy(s, tab, true, ["instagram.com"]).url, whole);
+  assert.strictEqual(C.shownBy(s, tab, true, ["youtube.com"]).url, "https://www.instagram.com/direct/t/1");
+  assert.deepStrictEqual(C.shownBy(s, tab, false, ["instagram.com"]), section);
+  assert.deepStrictEqual(C.shownBy(s, { ...tab, incognito: true }, true, ["instagram.com"]), section);
+  assert.strictEqual(C.shownBy(s, { url: "about:config", title: "x" }, true), null);
+  assert.strictEqual(C.shownBy(s, undefined, true), null);
+});
+
+test("which video a page is", () => {
+  const v = (url) => C.videoOf(url);
+  assert.strictEqual(v("https://www.youtube.com/watch?v=aqz-KE&t=5"), "www.youtube.com aqz-KE");
+  assert.strictEqual(v("https://www.youtube.com/watch?t=9&v=aqz-KE"), v("https://www.youtube.com/watch?v=aqz-KE"));
+  assert.strictEqual(v("https://m.youtube.com/shorts/Ab_1?feature=share"), "m.youtube.com Ab_1");
+  assert.strictEqual(v("https://www.instagram.com/reels/C1x/"), "www.instagram.com C1x");
+  assert.strictEqual(v("https://www.instagram.com/someone/reel/C1x/"), "www.instagram.com C1x");
+  assert.strictEqual(v("https://www.tiktok.com/@a.b/video/123?x"), "www.tiktok.com 123");
+  assert.strictEqual(v("https://www.facebook.com/reel/42"), "www.facebook.com 42");
+  for (const no of ["https://www.youtube.com/", "https://www.youtube.com/shorts", "https://www.instagram.com/direct/t/1",
+    "https://notyoutube.com/shorts/1", "https://www.tiktok.com/foryou", "about:blank"]) {
+    assert.strictEqual(v(no), null, no);
+  }
+  const n = C.numbering("s", 2);
+  assert.deepStrictEqual([n("a"), n("b"), n("a"), n("c"), n("a")], ["s-0", "s-1", "s-0", "s-2", "s-3"]);
+  assert.strictEqual(C.usedOf("4 videos", "5 videos"), "4 of 5 videos");
+  assert.strictEqual(C.usedOf("20m", "30m"), "20m of 30m");
+});

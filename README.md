@@ -4,11 +4,12 @@ Open-source, self-hosted screen time tracking **and blocking**, with rules and
 budgets synchronised across all your devices and shared with the people you
 choose: your family, your partner, your friends.
 
-> Status: **first usable versions on macOS and Android** (standalone, each
-> device on its own): on the Mac a daemon, a menu-bar helper and a
-> Firefox-family (Zen) extension; on Android an app with an accessibility
-> service. Both enforce your personal rules and edit them in a control
-> center. The sync server and everything multi-user come next
+> Status: **working prototype on macOS and Android**: on the Mac a daemon, a
+> menu-bar helper and a Firefox-family (Zen) extension; on Android an app with
+> an accessibility service. Both enforce your personal rules and edit them in a
+> control center, on their own or together: with the **sync server**, one
+> person's devices share rules, budgets and history. Still to come: an iOS
+> client, and everything for several people
 > ([roadmap](docs/roadmap.md)). The design is in [`docs/README.md`](docs/README.md).
 
 ## Getting started (macOS)
@@ -52,34 +53,51 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 Open Clockblock and follow the card on *Today* to turn on its accessibility
 service (on Android 13+, sideloaded apps first need *Allow restricted
 settings* in the app's info screen). The service only sees which app is in
-front, never what is on screen. Rules are edited in *Rules*; the same
+front, never what is on screen. A second one, off unless you turn it on, tells
+parts of an app apart, such as YouTube Shorts: it looks at which views are on
+screen, only in apps your rules name a part of, and never at what is written
+in them. Rules are edited in *Rules*; the same
 review, waiting period and emergency bypass apply as on the Mac. *Test
 blocking…* on Today blocks an app for a few minutes to check it all works.
+
+## Getting started (server)
+
+Optional: every client also works alone. The server is one program and a
+PostgreSQL database, as a container image
+(`ghcr.io/eyouga/clockblock-server`) or built from here. How to configure and
+run it: [docs/server.md](docs/server.md) and
+[docs/packaging.md](docs/packaging.md). Then join each device with a code, from
+the server's web page or `clockblock-server device code`: on the Mac
+`clockblockctl enroll <url> <code>`, on Android *More → Server*.
+
+Update the server before the devices, and all of them before you use a new kind
+of rule: an older one can't read it.
 
 ## What it does
 
 - Tracks how time is spent on every device (apps, websites, AFK), building on
   [ActivityWatch](https://activitywatch.net).
-- Enforces **budgets** ("1h of social media per day") and **schedules**
-  ("no games after 22:00") on every device.
+- Enforces **budgets** ("1h of social media per day", "10 min an hour", "5
+  Shorts") and **schedules** ("no games after 22:00") on every device, for whole
+  apps, sites, or a part of them.
 - **Combined budgets** across devices: the hour is shared between phone,
   laptop and desktop.
-- **Multi-user**: families (parental controls), couples, friend groups and
+- **Earned time**: reading or finished Anki cards can add to a budget.
+- **Multi-user** (planned): families (parental controls), couples, friend groups and
   control groups, all from the same circles-and-grants model.
 - **Customizable above all**: almost every behaviour is an option with a safe
   default.
-- **Self-hosted**: one server you run (Docker, Helm, NixOS), login through
-  your own OIDC provider.
+- **Self-hosted**: one server you run, login through your own OIDC provider.
 
 ## Platforms
 
 | Platform | Status |
 |---|---|
-| macOS | Full support, first client (standalone, then synced) |
-| Browsers (Firefox family incl. Zen first, then Chromium) | Extension |
-| Android | Full support, second client |
-| Linux (KDE/Wayland first) | Full support, after the sync server |
-| iOS | Best effort, after a feasibility prototype |
+| macOS | Works, alone or synced |
+| Browsers | Extension for the Firefox family (incl. Zen); Chromium later |
+| Android | Works, alone or synced |
+| Linux (KDE/Wayland first) | Planned, full support |
+| iOS | Next, best effort: Apple decides what an app may block |
 | Windows | Later (contributions welcome) |
 
 ## Repository layout
@@ -92,12 +110,12 @@ mobile/            # UniFFI bindings of the core for Android (and iOS later)
 clients/macos/     # menu-bar helper (Swift): activity source + app enforcer
 clients/android/   # Android app (Kotlin, Compose): control center + enforcer
 clients/browser/   # WebExtension (Firefox family): activity source + domain enforcer
+clients/anki/      # Anki add-on: cards earn time
+server/            # sync server (axum, PostgreSQL)
+proto/             # OpenAPI description of the server's API
 scripts/           # install scripts
 docs/              # the design (source of truth)
 ```
-
-Planned: `server/` (sync server), `proto/` (schemas),
-`packaging/` (Docker, Helm, NixOS).
 
 ## Contributing / agents
 

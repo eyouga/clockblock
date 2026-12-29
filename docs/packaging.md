@@ -2,6 +2,12 @@
 
 ## Server
 
+The container image is published ([ADR 0040](adr/0040-container-image.md));
+the rest of the table isn't there yet. For development:
+`nix develop -c scripts/dev-postgres.sh start`, then
+`cargo run -p clockblock-server -- serve --migrate` with the printed
+`CLOCKBLOCK_DATABASE_URL`.
+
 | Target | Deliverable |
 |---|---|
 | Docker | `ghcr.io/<org>/clockblock-server:<version>` multi-arch (amd64, arm64), distroless |
@@ -36,7 +42,12 @@ services.clockblock-server = {
 
 ## Releases
 
-- SemVer per component; server and core share protocol version constants from
-  `proto/`.
+- The apps are published as GitHub pre-releases: raise `version` in
+  `Cargo.toml` (and the extension's, if it changed), commit, then
+  `git tag apps-v<version>` and push the tag
+  ([ADR 0044](adr/0044-alpha-releases.md), text in [alpha.md](alpha.md)). The
+  server's image has its own tag ([ADR 0040](adr/0040-container-image.md)).
+- One version for the workspace; server and core share protocol version
+  constants from `proto/`.
 - Changelog per release notes protocol/schema changes and deprecations.
 - Reproducible builds where practical (Nix).

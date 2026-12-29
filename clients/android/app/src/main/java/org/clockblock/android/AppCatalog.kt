@@ -17,13 +17,23 @@ object AppCatalog {
     private val names = ConcurrentHashMap<String, String>()
     private val icons = ConcurrentHashMap<String, Any>() // ImageBitmap, or NONE
     private val NONE = Any()
+
+    /** What your other devices call the apps they have (`timeline.get`, `screentime.get`). */
+    @Volatile var told: Map<String, String> = emptyMap()
     @Volatile private var launchable: List<App>? = null
 
     fun init(context: Context) {
         pm = context.applicationContext.packageManager
     }
 
-    fun name(id: String): String = names.getOrPut(id) {
+    /** "YouTube", or "YouTube: Shorts" for a part of it (ADR 0045). */
+    fun name(id: String): String {
+        val app = Parts.app(id)
+        val name = nameHere(app).let { if (it == app) told[app] ?: app else it }
+        return Parts.label(id)?.let { if (name == app) told[id] ?: "$name: $it" else "$name: $it" } ?: name
+    }
+
+    private fun nameHere(id: String): String = names.getOrPut(id) {
         try {
             pm.getApplicationLabel(pm.getApplicationInfo(id, 0)).toString()
         } catch (_: PackageManager.NameNotFoundException) {
@@ -34,9 +44,10 @@ object AppCatalog {
     }
 
     fun icon(id: String): ImageBitmap? {
-        val cached = icons.getOrPut(id) {
+        val app = Parts.app(id)
+        val cached = icons.getOrPut(app) {
             try {
-                pm.getApplicationIcon(id).toBitmap(96, 96).asImageBitmap()
+                pm.getApplicationIcon(app).toBitmap(96, 96).asImageBitmap()
             } catch (_: Exception) {
                 NONE
             }

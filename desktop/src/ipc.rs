@@ -71,6 +71,11 @@ impl Client {
         Ok(c)
     }
 
+    /// How long to wait for an answer (30 s by default).
+    pub fn set_timeout(&self, d: Duration) -> std::io::Result<()> {
+        self.writer.set_read_timeout(Some(d))
+    }
+
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id += 1;

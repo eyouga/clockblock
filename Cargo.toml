@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["model", "core", "desktop", "mobile"]
+members = ["model", "core", "desktop", "mobile", "server"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.6"
 edition = "2024"
 rust-version = "1.85"
 # License not decided yet (docs/open-questions.md Q1).
@@ -13,7 +13,7 @@ publish = false
 async-trait = "0.1"
 thiserror = "2"
 tokio = { version = "1", features = ["sync"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 proptest = "1"

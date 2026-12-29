@@ -29,7 +29,10 @@
   device pages and on the client.
 - Admins can set `min_client_version`.
 - A rule using a feature a client lacks is marked `pending_client_update` for
-  that device, never silently dropped.
+  that device, never silently dropped. In v0 the device reads a synced scope
+  item by item: what it can't read keeps the version it had, is named in its
+  sync status ("update clockblock here"), and is asked for again once the app
+  has been updated.
 - Server never downgrades the DB; refuses to start on an unknown newer schema.
 
 ## 3. CI

@@ -7,9 +7,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use clockblock_model::category::domain_matches;
 use clockblock_model::level::Level;
-use clockblock_model::target::site_specificity;
 use clockblock_model::time::Timestamp;
 use tokio::sync::mpsc;
 
@@ -45,6 +43,13 @@ pub enum ActivityState {
     Active,
     Afk,
     BackgroundMedia,
+}
+
+impl ActivityState {
+    /// Whether time in this state counts.
+    pub fn counts(self) -> bool {
+        matches!(self, Self::Active | Self::BackgroundMedia)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -126,7 +131,8 @@ pub struct DesiredState {
     /// Level of anything no entry covers (focus mode makes it stricter than
     /// `Allow`).
     pub default: Level,
-    /// App entries match the app id (case-insensitive). Domain entries cover
+    /// App entries match the app id (case-insensitive) and its sections, or
+    /// one section (`com.instagram.android/reels`). Domain entries cover
     /// their subdomains, and a site with a path (`instagram.com/direct`)
     /// that path and below; the most specific entry wins
     /// ([`most_specific`]).
@@ -136,22 +142,26 @@ pub struct DesiredState {
     /// ([ADR 0035](../../docs/adr/0035-category-includes-templates-site-sections.md)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<String>,
+    /// The same for apps (`com.instagram.android/reels`): an adapter that can
+    /// tell them apart looks for these only
+    /// ([ADR 0045](../../docs/adr/0045-parts-of-android-apps.md)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_sections: Vec<String>,
+    /// Apps in which a budget counts videos: an adapter that can tell one from
+    /// the next reports them
+    /// ([ADR 0047](../../docs/adr/0047-budgets-by-number-of-videos.md)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_apps: Vec<String>,
     pub bypass: Option<ActiveBypass>,
 }
 
-/// The entry that applies to a site: among the domain entries that cover
-/// it, the longest host, then the longest path.
-pub fn most_specific<'a>(entries: &'a [Entry], site: &str) -> Option<&'a Entry> {
+/// The entry that applies to what is observed: of a site, the longest host
+/// that covers it, then the longest path; of an app, the longest section.
+pub fn most_specific<'a>(entries: &'a [Entry], observed: &Target) -> Option<&'a Entry> {
     entries
         .iter()
-        .filter_map(|e| match &e.target {
-            Target::Domain { host } if domain_matches(host, site) => {
-                Some((site_specificity(host), e))
-            }
-            _ => None,
-        })
-        .max_by_key(|(spec, _)| *spec)
-        .map(|(_, e)| e)
+        .filter(|e| e.target.covers(observed))
+        .max_by_key(|e| e.target.specificity())
 }
 
 impl DesiredState {
@@ -162,32 +172,24 @@ impl DesiredState {
             default: Level::Allow,
             entries: Vec::new(),
             sections: Vec::new(),
+            app_sections: Vec::new(),
+            video_apps: Vec::new(),
             bypass: None,
         }
     }
 
     /// The level an enforcer applies to an observed target, bypass excluded.
     pub fn level_for(&self, observed: &Target) -> Level {
-        let entry = match observed {
-            Target::App { platform_id } => self.entries.iter().find(|e| {
-                matches!(&e.target, Target::App { platform_id: p } if p.eq_ignore_ascii_case(platform_id))
-            }),
-            Target::Domain { host } => most_specific(&self.entries, host),
-        };
-        entry.map_or_else(|| self.default.clone(), |e| e.level.clone())
+        most_specific(&self.entries, observed)
+            .map_or_else(|| self.default.clone(), |e| e.level.clone())
     }
 
     /// Whether an active bypass covers the target.
     pub fn bypassed(&self, observed: &Target) -> bool {
         self.bypass.as_ref().is_some_and(|b| {
-            b.targets.as_ref().is_none_or(|ts| {
-                ts.iter().any(|t| match (t, observed) {
-                    (Target::Domain { host: p }, Target::Domain { host }) => {
-                        domain_matches(p, host)
-                    }
-                    (a, b) => a == b,
-                })
-            })
+            b.targets
+                .as_ref()
+                .is_none_or(|ts| ts.iter().any(|t| t.covers(observed)))
         })
     }
 }

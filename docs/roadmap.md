@@ -38,6 +38,59 @@ owner's devices, then the server.
 - Dogfooding on the owner's phone (first APK installed 2026-12-14).
 
 ## M4 — Sync server
+In slices, each tested and usable on its own (proposed 2026-12-16):
+
+1. **Skeleton** (done): `server/` crate, configuration, migrations,
+   `/healthz`, `/readyz`, PostgreSQL in the dev shell and the tests,
+   `proto/openapi.yaml` ([ADR 0037](adr/0037-server-stack.md)).
+2. **Devices** (done): operator accounts and enrollment codes on the
+   command line, enrollment, device tokens, revocation, audit log
+   ([ADR 0038](adr/0038-operator-bootstrap-and-token-hashing.md)).
+   **Sign-in** (done, [ADR 0041](adr/0041-web-sign-in-and-hardening.md)):
+   OIDC login with the admin claim, JIT users, sessions, a minimal page to
+   issue codes, limits per client address, `check`. Next: link codes (an
+   operator's account gets its login), re-validation, back-channel logout.
+3. **Personal sync** ([ADR 0039](adr/0039-personal-sync.md)): the personal
+   scope (rules, categories, settings) on the server, changed through
+   change requests with the personal policy; the first device imports its
+   scope, later ones merge. Built: `POST /api/v1/sync`, enrolled mode in
+   the core (outbox, adopting the server's scope), the daemon's sync
+   thread and `clockblockctl enroll | sync`, More → Server on Android.
+   In use on the owner's devices since 2026-12-26.
+   Next: the Mac helper's view of it. HTTP polling first; `/sync/v1` and
+   the handshake later.
+4. **Combined budgets** ([ADR 0042](adr/0042-combined-budgets.md)). Built:
+   counters with spans on every sync, time on two devices at once counted
+   once, `offline_allowance: full`, "on other devices" in the apps.
+   Next: leases with the strict offline allowances, once there is a
+   WebSocket. Debt can wait (owner, 2026-12-26): it will follow from the
+   counters like kept time ([ADR 0053](adr/0053-kept-time.md)). Earned time
+   ([ADR 0046](adr/0046-earned-time-progress-api.md)) is built: by time, by an
+   app's results with an [Anki add-on](../clients/anki/README.md), and kept.
+
+   **History** ([ADR 0043](adr/0043-history.md)). Built: each device records
+   what was in front, with titles and addresses; once the user said yes, the
+   server keeps it for as long as the admin and they say, and every device
+   shows the timeline of all of them, and Screen Time worked out from it.
+   Next: away time in a log of its own, with the new rule for sound, then the
+   web page, going back to the first day.
+   Then, from [comparing with ActivityWatch](activitywatch-comparison.md#decisions-for-the-owner)
+   (owner, 2026-12-27):
+   - budgets drop the last minutes before someone was away;
+   - settings for titles that keep changing, and for apps and sites recorded
+     without titles;
+   - Screen Time shows what has no category, and puts it in one (built);
+   - timeline: a filter by app, site or category, then search in titles, and
+     larger views (proposed: day with zoom, week, month).
+5. **Directory**: circles, memberships, grants, incoming caps, effective
+   permissions, child profiles, approvals, push.
+6. **Packaging**: container image, built ahead of its turn to run the
+   server on the owner's cluster
+   ([ADR 0040](adr/0040-container-image.md)): `nix build .#server-image`,
+   published on ghcr.io by GitHub for each `server-v*` tag. Next: NixOS
+   module.
+
+Scope:
 - `auth`: OIDC login (web), admin claim, JIT users.
 - `directory`: users, circles, memberships, grants, incoming caps, effective
   permissions, devices, enrollment codes, device tokens.
@@ -47,6 +100,12 @@ owner's devices, then the server.
 - Postgres migrations, partitioned events. Docker image + NixOS module.
 - Enrolling a standalone device keeps and uploads its personal rules.
 - Core: sync, leases, offline allowance; UnifiedPush on Android.
+
+## Next: iOS (owner, 2026-12-29)
+Before the rest of M4: first find out what Apple lets an app see and block
+(entitlement, threshold reporting) and write it down as a plan, then a
+prototype, then the client on the shared core. The APNs relay comes with push.
+After it, categories with a simpler editor.
 
 ## M5 — Web UI and Linux
 - Web UI: rule editor with templates and presets, circles with presets,
@@ -60,9 +119,20 @@ owner's devices, then the server.
   package, docs for self-hosters.
 
 ## Later
-- iOS prototype (entitlement + threshold reporting) → iOS client + APNs relay.
 - Windows.
 - Android Device Admin/Owner hardening; domains on Android.
+- Parts of Android apps ([ADR 0045](adr/0045-parts-of-android-apps.md)):
+  Shorts built, Reels next. Budgets by number of videos
+  ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)): built. Pauses that ask
+  for a sentence or a code, and the camera
+  ([ADR 0048](adr/0048-harder-pauses.md)): built. Hiding YouTube's home feed and
+  the button to Shorts ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)):
+  built. A counter, reminders, a widget and apps to open instead
+  ([ADR 0050](adr/0050-extras-of-the-phone.md)): built. Budgets per hour
+  ([ADR 0051](adr/0051-budgets-per-hour.md)): built. Do Not Disturb and black
+  and white during focus ([ADR 0052](adr/0052-focus-quiet-and-gray.md)): built.
+  What else we take from other blockers, in order:
+  [android-blockers.md](android-blockers.md#order).
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.
 - Votes and vetoes (`approval` with k > 1, `delayed_unless_vetoed`).

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::target::{Target, normalize_host, normalize_site, split_site};
+use crate::target::{Target, normalize_app, normalize_host, normalize_site, split_site};
 
 #[derive(
     Debug,
@@ -36,7 +36,10 @@ impl CategoryId {
 )]
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
 pub enum Matcher {
-    /// App identifier (macOS bundle id, Android package). Case-insensitive.
+    /// App identifier (macOS bundle id, Android package), optionally with a
+    /// section (`com.instagram.android/reels`,
+    /// [ADR 0045](../../docs/adr/0045-parts-of-android-apps.md)).
+    /// Case-insensitive; without a section it covers all of them.
     AppId { pattern: String },
     /// Domain, always including its subdomains (`youtube.com` covers
     /// `m.youtube.com`), optionally with a path section
@@ -49,7 +52,7 @@ impl Matcher {
     pub fn matches(&self, target: &Target) -> bool {
         match (self, target) {
             (Matcher::AppId { pattern }, Target::App { platform_id }) => {
-                pattern.trim().eq_ignore_ascii_case(platform_id)
+                app_matches(pattern, platform_id)
             }
             (Matcher::Domain { pattern }, Target::Domain { host }) => domain_matches(pattern, host),
             _ => false,
@@ -59,7 +62,7 @@ impl Matcher {
     /// The concrete target an enforcer receives for this matcher.
     pub fn to_target(&self) -> Target {
         match self {
-            Matcher::AppId { pattern } => Target::app(pattern.trim()),
+            Matcher::AppId { pattern } => Target::app(pattern.as_str()),
             Matcher::Domain { pattern } => Target::domain(pattern),
         }
     }
@@ -72,13 +75,26 @@ impl Matcher {
 pub fn domain_matches(pattern: &str, site: &str) -> bool {
     let (p, s) = (normalize_site(pattern), normalize_site(site));
     let ((ph, pp), (sh, sp)) = (split_site(&p), split_site(&s));
-    host_matches(ph, sh)
-        && match pp {
-            None => true,
-            Some(pp) => sp.is_some_and(|sp| {
-                sp == pp || (sp.starts_with(pp) && sp.as_bytes()[pp.len()] == b'/')
-            }),
-        }
+    host_matches(ph, sh) && path_covers(pp, sp)
+}
+
+/// `com.instagram.android` matches the app and all its sections,
+/// `com.instagram.android/reels` that section and what is below it
+/// (`/reels/from-friends`), never the rest of the app. Case-insensitive.
+pub fn app_matches(pattern: &str, id: &str) -> bool {
+    let (p, i) = (normalize_app(pattern), normalize_app(id));
+    let ((pa, ps), (ia, is)) = (split_site(&p), split_site(&i));
+    !pa.is_empty() && pa.eq_ignore_ascii_case(ia) && path_covers(ps, is)
+}
+
+/// `/direct` covers `/direct` and `/direct/t/1`, not `/directory`; no path
+/// covers every one.
+fn path_covers(pattern: Option<&str>, path: Option<&str>) -> bool {
+    let Some(pattern) = pattern else {
+        return true;
+    };
+    path.and_then(|p| p.strip_prefix(pattern))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn host_matches(pattern: &str, host: &str) -> bool {

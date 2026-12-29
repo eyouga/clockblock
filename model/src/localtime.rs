@@ -190,6 +190,20 @@ pub fn any_contains(ranges: &[TimeRange], t: &LocalDateTime) -> bool {
     ranges.iter().any(|r| r.contains(t))
 }
 
+/// Seconds until `ranges` start or stop containing the time, by the local
+/// clock. `None` if they always do or never do.
+pub fn next_change(ranges: &[TimeRange], t: &LocalDateTime) -> Option<u64> {
+    let now = any_contains(ranges, t);
+    let edges: std::collections::BTreeSet<u32> =
+        ranges.iter().flat_map(|r| [r.start.0, r.end.0]).collect();
+    // A week later all is as now.
+    (0..=7)
+        .flat_map(|d| edges.iter().map(move |s| (d, *s)))
+        .map(|(d, s)| LocalDateTime::new(t.day + d, s))
+        .find(|at| at > t && any_contains(ranges, at) != now)
+        .map(|at| t.secs_until(&at))
+}
+
 /// Whether `outer` covers every minute that `inner` covers. Ranges are
 /// compared at minute resolution.
 pub fn covers(outer: &[TimeRange], inner: &[TimeRange]) -> bool {
@@ -218,38 +232,86 @@ pub fn iso_date(day: i32) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Budget window kinds. Windows start at `day_start`; weeks start on Monday.
+/// Start day of [`Window::Visit`]: it isn't tied to one.
+pub const VISIT: i32 = i32::MIN;
+
+/// Windows of an hour have numbers from here on: hours since 1970, above every
+/// day there is. So one number names any window, and a budget that changes
+/// from a day to an hour starts a new counter.
+pub const FIRST_HOUR: i32 = 1_000_000;
+
+/// The number of the window that starts on `day`, or at an hour of it.
+pub fn window_start(day: i32, hour: Option<u8>) -> i32 {
+    hour.map_or(day, |h| {
+        day.saturating_mul(24)
+            .saturating_add(FIRST_HOUR + i32::from(h))
+    })
+}
+
+/// The local day a window starts on, and the hour if it is one of an hour.
+pub fn window_parts(start: i32) -> (i32, Option<u8>) {
+    if start < FIRST_HOUR {
+        return (start, None);
+    }
+    let h = start - FIRST_HOUR;
+    (h / 24, Some((h % 24) as u8))
+}
+
+/// Budget window kinds. Days and weeks start at `day_start`, weeks on Monday;
+/// hours on the hour ([ADR 0051](../../docs/adr/0051-budgets-per-hour.md)).
+/// A visit lasts while the budget's targets stay in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Window {
+    Hour,
     Day,
     Week,
+    Visit,
 }
 
 impl Window {
-    /// Local day number on which the window containing `t` started.
-    pub fn start_day(self, t: &LocalDateTime, day_start: TimeOfDay) -> i32 {
+    /// The window containing `t`, by the local day it started on
+    /// ([`window_parts`] for an hour).
+    pub fn start(self, t: &LocalDateTime, day_start: TimeOfDay) -> i32 {
         let d = if t.secs >= day_start.0 {
             t.day
         } else {
             t.day - 1
         };
         match self {
+            Window::Hour => window_start(t.day, Some((t.secs / 3600) as u8)),
             Window::Day => d,
             Window::Week => d - Weekday::of_day(d).index() as i32,
+            Window::Visit => VISIT,
         }
     }
 
-    pub fn len_days(self) -> i32 {
-        match self {
+    /// The windows before the one that started on `start` in which earned time
+    /// may have been left over, oldest first
+    /// ([ADR 0053](../../docs/adr/0053-kept-time.md)): two weeks of days, with
+    /// the one that is open, or the week before.
+    pub fn earlier(self, start: i32) -> impl Iterator<Item = i32> {
+        let (n, days) = match self {
+            Window::Day => (13, 1),
+            Window::Week => (1, 7),
+            Window::Hour | Window::Visit => (0, 0),
+        };
+        (1..=n).rev().map(move |i| start.saturating_sub(i * days))
+    }
+
+    /// When the window containing `t` ends (the next reset). `t` for a visit,
+    /// whose end isn't a matter of time.
+    pub fn reset_at(self, t: &LocalDateTime, day_start: TimeOfDay) -> LocalDateTime {
+        let days = match self {
+            Window::Visit => return *t,
+            Window::Hour => {
+                let next = (t.secs / 3600 + 1) * 3600;
+                return LocalDateTime::new(t.day + (next / 86_400) as i32, next % 86_400);
+            }
             Window::Day => 1,
             Window::Week => 7,
-        }
-    }
-
-    /// When the window containing `t` ends (the next reset).
-    pub fn reset_at(self, t: &LocalDateTime, day_start: TimeOfDay) -> LocalDateTime {
-        LocalDateTime::new(self.start_day(t, day_start) + self.len_days(), day_start.0)
+        };
+        LocalDateTime::new(self.start(t, day_start) + days, day_start.0)
     }
 }
 
@@ -330,17 +392,66 @@ mod tests {
     }
 
     #[test]
+    fn ranges_tell_when_they_next_change() {
+        let r = |days: &[Weekday], s: &str, e: &str| TimeRange {
+            days: days.to_vec(),
+            start: s.parse().unwrap(),
+            end: e.parse().unwrap(),
+        };
+        let hours = |ranges: &[TimeRange], t: LocalDateTime| {
+            next_change(ranges, &t).map(|s| s as f64 / 3600.0)
+        };
+        let work = [
+            r(&[Weekday::Mon], "09:00", "12:00"),
+            r(&[Weekday::Mon], "12:00", "17:00"),
+        ];
+        assert_eq!(hours(&work, at(MON, "08:30")), Some(0.5));
+        assert_eq!(hours(&work, at(MON, "09:00")), Some(8.0), "no gap at noon");
+        assert_eq!(hours(&work, at(MON, "17:00")), Some(6.0 * 24.0 + 16.0));
+        let night = [r(&[], "22:00", "07:00")];
+        assert_eq!(hours(&night, at(MON, "23:00")), Some(8.0));
+        assert_eq!(hours(&[r(&[], "00:00", "00:00")], at(MON, "23:00")), None);
+        assert_eq!(hours(&[], at(MON, "23:00")), None);
+    }
+
+    #[test]
+    fn hours_are_windows_of_their_own() {
+        let four: TimeOfDay = "04:00".parse().unwrap();
+        // On the clock's hours, whatever the day starts at.
+        let w = |t: &str| Window::Hour.start(&at(MON, t), four);
+        assert_eq!(w("14:00"), w("14:59"));
+        assert_eq!(w("15:00"), w("14:59") + 1);
+        assert_eq!(window_parts(w("14:30")), (MON, Some(14)));
+        assert_eq!(window_parts(w("03:30")), (MON, Some(3)));
+        assert_eq!(window_start(MON, Some(14)), w("14:30"));
+        assert_eq!(window_parts(MON), (MON, None));
+        assert_eq!(window_start(MON, None), MON);
+        assert!(w("00:00") > FIRST_HOUR);
+        assert_eq!(
+            Window::Hour.reset_at(&at(MON, "14:30"), four),
+            at(MON, "15:00")
+        );
+        assert_eq!(
+            Window::Hour.reset_at(&at(MON, "23:30"), four),
+            at(MON + 1, "00:00")
+        );
+        // Nonsense from outside doesn't overflow.
+        assert_eq!(window_start(i32::MAX, Some(23)), i32::MAX);
+        window_start(i32::MIN, Some(0));
+    }
+
+    #[test]
     fn windows_start_at_day_start() {
         let four = TimeOfDay::from_hm(4, 0);
-        assert_eq!(Window::Day.start_day(&at(MON, "03:59"), four), MON - 1);
-        assert_eq!(Window::Day.start_day(&at(MON, "04:00"), four), MON);
+        assert_eq!(Window::Day.start(&at(MON, "03:59"), four), MON - 1);
+        assert_eq!(Window::Day.start(&at(MON, "04:00"), four), MON);
         assert_eq!(
             Window::Day.reset_at(&at(MON, "12:00"), four),
             at(MON + 1, "04:00")
         );
         // Monday 03:00 still belongs to the previous week.
-        assert_eq!(Window::Week.start_day(&at(MON, "03:00"), four), MON - 7);
-        assert_eq!(Window::Week.start_day(&at(MON + 6, "23:00"), four), MON);
+        assert_eq!(Window::Week.start(&at(MON, "03:00"), four), MON - 7);
+        assert_eq!(Window::Week.start(&at(MON + 6, "23:00"), four), MON);
         assert_eq!(at(MON, "23:00").secs_until(&at(MON + 1, "04:00")), 5 * 3600);
     }
 }

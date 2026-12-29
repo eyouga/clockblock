@@ -10,5 +10,6 @@ pub mod engine;
 pub mod ports;
 pub mod presets;
 pub mod store;
+pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

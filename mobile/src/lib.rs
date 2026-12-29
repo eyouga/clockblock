@@ -5,6 +5,10 @@
 //! parameters as the desktop daemon's socket ([`clockblock_core::api`]), so
 //! every front end speaks one language and new methods need no new bindings.
 //! Events (`state.changed`, `notice`, `rules.changed`) go to a listener.
+//!
+//! The `sync.*` methods that reach a server ([`clockblock_core::sync`])
+//! block on the network for up to a minute: call them off the main thread,
+//! and keep the 1 s tick on another one (they hold no lock meanwhile).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -88,7 +92,10 @@ impl Core {
                 reason: e.to_string(),
             })?
         };
-        let reply = api::call(&mut self.engine(), &method, &params)?;
+        let reply = match clockblock_core::sync::call(&self.engine, &method, &params) {
+            Some(r) => r?,
+            None => api::call(&mut self.engine(), &method, &params)?,
+        };
         self.emit(reply.events);
         Ok(reply.result.to_string())
     }

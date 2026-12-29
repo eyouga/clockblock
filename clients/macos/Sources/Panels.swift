@@ -15,6 +15,8 @@ final class NoticePanel: NSPanel {
     private var actions: [() -> Void] = []
     private let bodyLabel: NSTextField
     private var buttons: [NSButton] = []
+    private let stack = NSStackView()
+    private var input: TypedField?
 
     init(title: String, body: String, buttons titles: [(String, () -> Void)]) {
         bodyLabel = label(body)
@@ -27,7 +29,6 @@ final class NoticePanel: NSPanel {
         titlebarAppearsTransparent = true
         isReleasedWhenClosed = false
 
-        let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -58,6 +59,21 @@ final class NoticePanel: NSPanel {
         setContentSize(contentView?.fittingSize ?? frame.size)
     }
 
+    /// Adds a field to type in, between the text and the buttons.
+    func addInput(changed: @escaping (String) -> Void) {
+        let f = TypedField(changed: changed)
+        input = f
+        stack.insertArrangedSubview(f, at: 2)
+        f.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        setContentSize(stack.fittingSize)
+        makeFirstResponder(f)
+    }
+
+    var typed: String { input?.stringValue ?? "" }
+
+    // A borderless title bar would refuse the keyboard.
+    override var canBecomeKey: Bool { true }
+
     func setEnabled(_ enabled: Bool, button i: Int) {
         if i < buttons.count { buttons[i].isEnabled = enabled }
     }
@@ -73,6 +89,28 @@ final class NoticePanel: NSPanel {
     func show() {
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+    }
+}
+
+/// A field to type a sentence in: pasting it would not be typing it.
+private final class TypedField: NSTextField, NSTextFieldDelegate {
+    private var before = ""
+    private let changed: (String) -> Void
+    private static let longestWord = 20
+
+    init(changed: @escaping (String) -> Void) {
+        self.changed = changed
+        super.init(frame: .zero)
+        delegate = self
+        font = .systemFont(ofSize: 14)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func controlTextDidChange(_ n: Notification) {
+        if stringValue.count - before.count > Self.longestWord { stringValue = before }
+        before = stringValue
+        changed(before)
     }
 }
 

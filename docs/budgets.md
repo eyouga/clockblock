@@ -1,5 +1,10 @@
 # Budgets, accounting, offline, debt and bypass
 
+Built so far ([ADR 0042](adr/0042-combined-budgets.md)): combined budgets
+over a person's devices with `count_once`, and `offline_allowance: full`.
+Not yet: leases, the other offline allowances, the debt ledger, `count_each`,
+`rollover`, `timezone`.
+
 ## 1. What counts as usage
 
 Options are set per rule, with defaults resolved rule → owner scope →
@@ -14,20 +19,52 @@ instance ([rules.md](rules.md#settings-resolution)):
 | `timezone` | user tz / device tz | user tz (from profile) |
 | `rollover` | `none`, `capped(d)` | `none` |
 
-`count_once` needs overlapping intervals across devices: the server computes it
-from interval events; clients approximate locally (own usage + server
-aggregate) and the server reconciles. Overshoot bounded by lease size.
+`count_once` needs to know when each device counted: devices send the spans
+with their counters and the server computes the union; in between, a client
+adds its own usage to the last total it heard.
+
+A budget is combined unless its rule says `combined: false`: then each device
+has the whole limit.
 
 ## 2. Counters
 
-- Per (user, device, rule, window_start): a monotonically increasing seconds
-  counter, plus a per-device sequence number.
-- Merge = per-device max of `seq`/value, then sum across devices (G-counter
-  CRDT). Order of delivery and duplicates do not matter.
-- For `count_once` the server additionally stores interval data to compute
-  the union; counters are then a cap for client-side estimates.
+[ADR 0042](adr/0042-combined-budgets.md); logic in `model::usage`.
+
+- Per (user, device, rule lineage or the id made from it for another unit,
+  window): the time counted, which only
+  grows, and the spans (start, end) when it was counted.
+- Merge = per device the larger time and the union of the spans (a G-counter
+  CRDT with intervals). Order of delivery and duplicates do not matter.
+- Combined = sum over devices, less what spans overlap between devices. It is
+  never below one device's time, nor above the sum.
+- A window is named by the local day it starts on, one of an hour by its day
+  and hour ([ADR 0051](adr/0051-budgets-per-hour.md)). Counters are kept for 16
+  days.
+- Spans are on the server's clock, so devices with wrong clocks still agree
+  on what was at the same time.
+- A budget other devices brought to its next step takes effect here at once,
+  but its notice waits until it is used here.
+
+### Earned time
+[ADR 0046](adr/0046-earned-time-progress-api.md). An `earning` rule counts the
+time on its targets, or the results an app reports, like a combined budget does, in the window of the budget
+it names. Devices are added up first, then divided by `every`. The limit is
+worked out from that whenever it is needed; nothing about it is stored. That
+goes for time that is kept too ([ADR 0053](adr/0053-kept-time.md)): each window
+takes what the one before left over, from two weeks back on.
+
+### Videos
+[ADR 0047](adr/0047-budgets-by-number-of-videos.md). A budget with
+`limit: 10 videos` counts videos that a source tells apart, a millisecond for
+each in the same counters. It counts at most one more than its limit. A rule
+that counts something other than time has a counter id of its own, made from its
+lineage and the unit, so a changed unit starts at zero. Budgets per visit stay
+in the device's memory.
 
 ## 3. Leases
+
+Not built: devices ask for the total every 30 s, which bounds overshoot to
+about a minute. Needed for the strict offline allowances (§4).
 
 Goal: tight combined budgets without a network round-trip per check.
 
@@ -56,6 +93,9 @@ When the device cannot reach the server, it continues with:
 | `fixed(d)` | Fixed amount per window while offline |
 | `lease_only` | Only the current lease (fail closed afterwards) |
 
+Built: `full`. The last total heard is kept on disk, also after a restart or
+after leaving the server, so neither gives time back.
+
 Default is `full` on purpose: a strict default can lock someone out of
 something important in an emergency. Abuse potential is accepted and handled
 by overuse reporting/debt.
@@ -72,12 +112,13 @@ overuse handled per §5.
 
 ## 5. Overuse: report or debt
 
-[ADR 0009](adr/0009-overuse-report-or-debt.md).
+[ADR 0009](adr/0009-overuse-report-or-debt.md). Not built: overuse shows as
+time over the limit, and the next window starts fresh.
 
 | `overuse` | Behaviour |
 |---|---|
 | `report` | Overuse shown in history/UI, holders of `receive_alerts` alerted if configured; next window starts fresh |
-| `debt` (default) | Overuse added to `debt_ledger`, reduces following window(s) budget |
+| `debt` (default) | Overuse reduces following window(s) budget, worked out from the counters like [kept time](adr/0053-kept-time.md) |
 
 Debt options:
 - `debt_max_per_window` (default 50 % of limit): never take more than this

@@ -33,6 +33,23 @@ enum Cmd {
     /// Apply a rules file (YAML or JSON). Tighter rules apply now; looser
     /// ones wait (24 h by default).
     Apply { file: PathBuf },
+    /// What was in front, from when to when, on all your devices.
+    Timeline {
+        /// How many days back (0 = today).
+        #[arg(default_value_t = 0)]
+        days_ago: u16,
+        /// Leave out what lasted less than this many seconds.
+        #[arg(long, default_value_t = 60)]
+        min_secs: u64,
+        /// Only this device's: its name, or `this`.
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Whether your devices share their timelines through the server.
+    History {
+        #[command(subcommand)]
+        action: Option<HistoryAction>,
+    },
     /// Print the current rules as a bundle.
     Export,
     /// Print a commented example rules file to start from.
@@ -92,6 +109,31 @@ enum Cmd {
     /// Dev mode: put budgets' time back to zero for their current day or
     /// week (all budgets, or one). Screen time is kept.
     ResetUsage { rule: Option<String> },
+    /// Join a clockblock server with an enrollment code from its operator
+    /// (`clockblock-server device code <user>`). This device's rules
+    /// go to the server and sync with your other devices.
+    Enroll {
+        /// The server's address (`https://cb.example.org`; plain
+        /// `http://192.168.1.20:8080` in developer builds).
+        url: String,
+        /// The enrollment code (`ABCD-EFGH-JKLM`).
+        code: String,
+        /// This device's name (default: the computer's name).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Sync with the server now. `sync status` to see how it went,
+    /// `sync leave` to stop syncing (the rules stay).
+    Sync {
+        #[command(subcommand)]
+        action: Option<SyncAction>,
+    },
+    /// Apps that report results, such as Anki's cards, so that rules can give
+    /// time for them.
+    Apps {
+        #[command(subcommand)]
+        action: Option<AppsAction>,
+    },
     /// Recent audit log entries.
     Log {
         #[arg(short, default_value_t = 20)]
@@ -109,6 +151,44 @@ enum Cmd {
     },
     /// macOS: stop and remove what `install` set up (keeps your data).
     Uninstall,
+}
+
+#[derive(Subcommand)]
+enum SyncAction {
+    /// The server, the last sync, what waits to be sent.
+    Status,
+    /// Stop syncing: back to local rules only. They stay as they are.
+    Leave {
+        /// Don't ask.
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AppsAction {
+    /// Let an app that asked report its results. Waits like a looser rule.
+    Allow { source: String },
+    /// Refuse or disconnect an app. What it earned stays.
+    Remove { source: String },
+}
+
+#[derive(Subcommand)]
+enum HistoryAction {
+    /// Share the timeline between your devices. The server keeps what each
+    /// of them recorded; whoever runs it can read that.
+    Share {
+        /// How long the server keeps it: a length like 90d or 2y, or
+        /// `forever` (the default, if its admin allows that).
+        #[arg(long)]
+        keep: Option<String>,
+        /// Send titles and page addresses too.
+        #[arg(long, action = clap::ArgAction::Set, value_name = "BOOL")]
+        titles: Option<bool>,
+    },
+    /// Each device keeps its own again. The server deletes what it has
+    /// after a day.
+    Off,
 }
 
 const EXAMPLE: &str = include_str!("../../examples/personal.yaml");
@@ -147,6 +227,60 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
             paths::socket().display()
         )
     })?;
+    if matches!(
+        cmd,
+        Cmd::Enroll { .. } | Cmd::Sync { action: None } | Cmd::History { action: Some(_) }
+    ) {
+        // Up to a few server round trips.
+        c.set_timeout(std::time::Duration::from_secs(90))?;
+    }
+    if let Cmd::Sync {
+        action: Some(SyncAction::Leave { yes: false }),
+    } = &cmd
+    {
+        let s = c.call("sync.status", json!({}))?;
+        if s["enrolled"] != true {
+            println!("This device is not enrolled.");
+            return Ok(());
+        }
+        let server = s["server"].as_str().unwrap_or("the server");
+        if c.call("history.status", json!({}))?["deletions_waiting"] == true {
+            println!(
+                "Something you deleted from the timeline has not reached {server} yet. If you leave \
+                 now, it stays there and on your other devices."
+            );
+        }
+        let answer = prompt(&format!(
+            "Stop syncing with {server}? The rules stay here; joining again needs a new code. [y/N] "
+        ))?;
+        if !answer.eq_ignore_ascii_case("y") {
+            return Ok(());
+        }
+    }
+    if let Cmd::Enroll { url, code, name } = &cmd {
+        let name = name.clone().unwrap_or_else(computer_name);
+        let v = c.call(
+            "sync.enroll",
+            json!({ "url": url, "code": code, "name": name }),
+        )?;
+        let who = v["user_name"].as_str().filter(|n| !n.is_empty());
+        println!(
+            "Enrolled \"{name}\" on {}{}.",
+            v["server"].as_str().unwrap_or(url),
+            who.map(|w| format!(" as {w}")).unwrap_or_default()
+        );
+        // The first sync sends this device's rules.
+        let r = c.call("sync.now", json!({}))?;
+        print_sync(&r);
+        // The account's user was asked on another device.
+        if c.call("history.status", json!({}))?["sharing"] == true {
+            println!(
+                "Your devices share their timeline: this one's is sent too, with what it recorded \
+                 before. To see or change that: clockblockctl history"
+            );
+        }
+        return Ok(());
+    }
     let (method, params) = match &cmd {
         Cmd::Status => ("status", json!({})),
         Cmd::Explain { target, app } => {
@@ -162,6 +296,45 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
                 std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
             ("bundle.apply", json!({ "text": text }))
         }
+        Cmd::Timeline {
+            days_ago,
+            min_secs,
+            device,
+        } => {
+            let whose = match device.as_deref() {
+                None => "all".to_owned(),
+                Some(name) => device_id(&c.call("history.status", json!({}))?, name)?,
+            };
+            let mut params = json!({ "min_secs": min_secs, "device": whose });
+            if *days_ago > 0 {
+                let now = c.call("timeline.get", json!({ "min_secs": u32::MAX }))?;
+                params["day"] = json!(now["today"].as_i64().unwrap_or(0) - i64::from(*days_ago));
+            }
+            ("timeline.get", params)
+        }
+        Cmd::History { action: None } => ("history.status", json!({})),
+        Cmd::History {
+            action: Some(HistoryAction::Share { keep, titles }),
+        } => {
+            let known = c.call("history.status", json!({}))?;
+            // Shared before, then turned off: for ever again, not off.
+            let again = known["detail"] == "off" && keep.is_none();
+            let keep = keep.clone().or(again.then(|| "forever".to_owned()));
+            (
+                "history.configure",
+                json!({ "detail": keep, "titles": titles }),
+            )
+        }
+        Cmd::History {
+            action: Some(HistoryAction::Off),
+        } => ("history.configure", json!({ "detail": "off" })),
+        Cmd::Apps { action: None } => ("progress.list", json!({})),
+        Cmd::Apps {
+            action: Some(AppsAction::Allow { source }),
+        } => ("progress.approve", json!({ "source": source })),
+        Cmd::Apps {
+            action: Some(AppsAction::Remove { source }),
+        } => ("progress.remove", json!({ "source": source })),
         Cmd::Export => ("bundle.export", json!({})),
         Cmd::Pending => ("pending.list", json!({})),
         Cmd::Cancel { id } => ("pending.cancel", json!({ "id": id })),
@@ -234,7 +407,16 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::Dev { state: Some(s) } => ("dev.set", json!({ "on": s == "on" })),
         Cmd::ApplyNow { id } => ("pending.apply", json!({ "id": id })),
         Cmd::ResetUsage { rule } => ("usage.reset", json!({ "rule": rule })),
-        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall => unreachable!("handled before"),
+        Cmd::Sync { action: None } => ("sync.now", json!({})),
+        Cmd::Sync {
+            action: Some(SyncAction::Status),
+        } => ("sync.status", json!({})),
+        Cmd::Sync {
+            action: Some(SyncAction::Leave { .. }),
+        } => ("sync.leave", json!({})),
+        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall | Cmd::Enroll { .. } => {
+            unreachable!("handled before")
+        }
     };
     let v = c.call(method, params)?;
     if raw {
@@ -245,6 +427,21 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::Status => print_status(&v),
         Cmd::Explain { .. } => print_explain(&v),
         Cmd::Apply { .. } => print_apply(&v),
+        Cmd::Timeline { .. } => print_timeline(&v),
+        Cmd::History { .. } => print_history(&v),
+        Cmd::Apps { action: None } => {
+            let all = v.as_array().cloned().unwrap_or_default();
+            if all.is_empty() {
+                println!("No app has asked to report results.");
+            }
+            all.iter().for_each(print_app);
+        }
+        Cmd::Apps {
+            action: Some(AppsAction::Allow { .. }),
+        } => print_app(&v),
+        Cmd::Apps {
+            action: Some(AppsAction::Remove { source }),
+        } => println!("Removed {source}."),
         Cmd::Export => print!("{}", v["text"].as_str().unwrap_or("")),
         Cmd::Pending => print_pending(&v),
         Cmd::Cancel { id } => println!("Withdrawn: pending change #{id}."),
@@ -319,9 +516,124 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
                 );
             }
         }
-        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall => {}
+        Cmd::Sync { action: None } => print_sync(&v),
+        Cmd::Sync {
+            action: Some(SyncAction::Status),
+        } => print_sync_status(&v),
+        Cmd::Sync {
+            action: Some(SyncAction::Leave { .. }),
+        } => println!("Left the server. The rules stay on this device, local only."),
+        Cmd::Example | Cmd::Install { .. } | Cmd::Uninstall | Cmd::Enroll { .. } => {}
     }
     Ok(())
+}
+
+/// The name people know this computer by.
+fn computer_name() -> String {
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    (if cfg!(target_os = "macos") {
+        run("scutil", &["--get", "ComputerName"])
+    } else {
+        None
+    })
+    .or_else(|| run("hostname", &["-s"]))
+    .unwrap_or_else(|| "computer".into())
+}
+
+fn print_sync(v: &Value) {
+    if v.is_null() {
+        println!("A sync is already under way: clockblockctl sync status");
+        return;
+    }
+    let message = v["message"].as_str().unwrap_or("");
+    match v["outcome"].as_str().unwrap_or("") {
+        "synced" => {
+            match v["joined"].as_str() {
+                Some("import") => {
+                    println!("Joined: this device's rules are now the server's (the first device).")
+                }
+                Some("merge") => println!(
+                    "Joined: merged with the server's rules (everything either had; the stricter version of each)."
+                ),
+                _ => {}
+            }
+            let changed: Vec<&str> = v["changed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if changed.is_empty() {
+                println!("Synced: nothing new.");
+            } else {
+                println!("Synced. Changed here:");
+                for c in changed {
+                    println!("  {c}");
+                }
+            }
+        }
+        "offline" => println!(
+            "Cannot reach the server ({message}). Changes stay queued and go out when it answers."
+        ),
+        "refused" => println!("{message}"),
+        "join_required" => println!("The server asked for this device's rules: syncing again."),
+        "revoked" => println!("{message}"),
+        "inactive" => println!("The server refused: {message}"),
+        _ => println!("Sync failed: {message}"),
+    }
+}
+
+fn print_sync_status(v: &Value) {
+    if v["enrolled"] != true {
+        println!(
+            "Not enrolled: rules stay on this device. Join a server: clockblockctl enroll <url> <code>"
+        );
+        return;
+    }
+    let s = |k: &str| v[k].as_str().unwrap_or("?");
+    println!("Server:   {}", s("server"));
+    println!("Account:  {}", s("user_name"));
+    println!("Device:   {} ({})", s("device_name"), s("device_id"));
+    let when = v["last_sync_ms"].as_i64().map_or("never".to_owned(), |ms| {
+        let secs = (chrono::Utc::now().timestamp_millis() - ms).max(0) as u64 / 1000;
+        format!("{} ago", dur(secs.max(1)))
+    });
+    println!(
+        "Synced:   {when}{}",
+        if v["joined"] == true {
+            v["version"]
+                .as_i64()
+                .map(|n| format!(" (version {n})"))
+                .unwrap_or_default()
+        } else {
+            " (not joined yet)".into()
+        }
+    );
+    if let Some(n) = v["queued"].as_u64().filter(|n| *n > 0) {
+        println!(
+            "Queued:   {n} change{} to send",
+            if n == 1 { "" } else { "s" }
+        );
+    }
+    if let Some(u) = v["unreadable"].as_array().filter(|u| !u.is_empty()) {
+        let names: Vec<&str> = u.iter().filter_map(Value::as_str).collect();
+        println!(
+            "Update clockblock here: this version can't read {}.",
+            names.join(", ")
+        );
+    }
+    if let Some(e) = v["last_error"].as_str() {
+        println!("Problem:  {e}");
+    }
 }
 
 fn prompt(q: &str) -> Res<String> {
@@ -373,6 +685,11 @@ fn level(v: &Value) -> String {
                 Some("delay") => {
                     format!("friction ({}s wait)", f["ms"].as_u64().unwrap_or(0) / 1000)
                 }
+                Some("type_phrase") => "friction (type a sentence)".into(),
+                Some("scan") => match f["label"].as_str() {
+                    Some(what) => format!("friction (scan: {what})"),
+                    None => "friction (scan a code)".into(),
+                },
                 Some(k) => format!("friction ({k})"),
                 None => "friction".into(),
             }
@@ -410,17 +727,33 @@ fn print_status(v: &Value) {
     } else {
         println!("\nBudgets");
         for b in budgets {
-            let left = match b["left_secs"].as_u64() {
-                Some(l) => format!("{} left", dur(l)),
-                None => "no block".into(),
+            let videos = &b["videos"];
+            let n = |k: &str| videos[k].as_u64().unwrap_or(0);
+            let (used, limit, left) = if videos.is_null() {
+                let left = b["left_secs"].as_u64();
+                (
+                    dur(b["used_secs"].as_u64().unwrap_or(0)),
+                    dur(b["limit_secs"].as_u64().unwrap_or(0)),
+                    left.map_or("no block".into(), |l| format!("{} left", dur(l))),
+                )
+            } else {
+                (
+                    n("used").to_string(),
+                    n("limit").to_string(),
+                    "videos".into(),
+                )
+            };
+            let resets = if b["window"] == "visit" {
+                "each time you open it".into()
+            } else {
+                format!(
+                    "resets in {:<7}",
+                    dur(b["resets_in_secs"].as_u64().unwrap_or(0))
+                )
             };
             println!(
-                "  {:<28} {:>6} of {:<6} {:<12} resets in {:<7} {}{}",
+                "  {:<28} {used:>6} of {limit:<6} {left:<12} {resets} {}{}",
                 b["name"].as_str().unwrap_or(""),
-                dur(b["used_secs"].as_u64().unwrap_or(0)),
-                dur(b["limit_secs"].as_u64().unwrap_or(0)),
-                left,
-                dur(b["resets_in_secs"].as_u64().unwrap_or(0)),
                 level(&b["level"]),
                 if b["counting"] == true {
                     "  ● counting"
@@ -428,6 +761,42 @@ fn print_status(v: &Value) {
                     ""
                 }
             );
+            let elsewhere = b["elsewhere_secs"].as_u64().unwrap_or(0);
+            if elsewhere >= 60 {
+                println!("  {:<28} {:>6} of it on other devices", "", dur(elsewhere));
+            }
+            if n("elsewhere") > 0 {
+                println!(
+                    "  {:<28} {:>6} of them on other devices",
+                    "",
+                    n("elsewhere")
+                );
+            }
+            for e in b["earning"].as_array().into_iter().flatten() {
+                let n = |k: &str| e[k].as_u64().unwrap_or(0);
+                let every = n("every").max(1);
+                let toward = match e["unit"].as_str() {
+                    Some(unit) => format!("{} of {every} {unit}", n("done") % every),
+                    None => format!("{} of {}", dur(n("done") % every), dur(every)),
+                };
+                println!(
+                    "  {:<28} {:>6} earned with {}, at most {} ({toward} toward the next {})",
+                    "",
+                    dur(n("earned_secs")),
+                    e["name"].as_str().unwrap_or(""),
+                    dur(n("at_most_secs")),
+                    dur(n("gives_secs")),
+                );
+                if let Some(keep) = e["keep_secs"].as_u64() {
+                    println!(
+                        "  {:<28} {:>6} kept from before; {} stay for later, at most {}",
+                        "",
+                        dur(n("kept_secs")),
+                        dur(n("later_secs")),
+                        dur(keep),
+                    );
+                }
+            }
         }
     }
     if let Some(active) = v["active"].as_array().filter(|a| !a.is_empty()) {
@@ -497,6 +866,140 @@ fn target_list(v: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// `this`, or the id of the device with this name.
+fn device_id(status: &Value, name: &str) -> Res<String> {
+    if name == "this" {
+        return Ok(name.to_owned());
+    }
+    let devices = status["devices"].as_array().cloned().unwrap_or_default();
+    let named = |d: &&Value| {
+        d["name"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    let mut found = devices.iter().filter(named);
+    match (found.next(), found.next()) {
+        (Some(d), None) => Ok(d["id"].as_str().unwrap_or_default().to_owned()),
+        (Some(_), Some(_)) => Err(format!("two devices are called {name}").into()),
+        (None, _) => {
+            let names: Vec<_> = devices.iter().filter_map(|d| d["name"].as_str()).collect();
+            Err(format!(
+                "no device called {name}; there is: this{}",
+                names.iter().map(|n| format!(", {n}")).collect::<String>()
+            )
+            .into())
+        }
+    }
+}
+
+fn print_history(v: &Value) {
+    if v["supported"] != true {
+        println!(
+            "{}",
+            if v["outdated"] == true {
+                "The server is too old to share timelines: each device keeps its own."
+            } else {
+                "Not shared: this device is not enrolled, or has not synced yet."
+            }
+        );
+        return;
+    }
+    let s = |k: &str| v[k].as_str().unwrap_or("?");
+    if v["sharing"] == true {
+        println!(
+            "Shared between your devices, {} titles and addresses. The server keeps it: {}.",
+            if v["titles"] == true && v["titles_allowed"] == true {
+                "with"
+            } else {
+                "without"
+            },
+            s("detail")
+        );
+    } else if v["asks"] == true {
+        println!("Not shared. The server can: clockblockctl history share");
+    } else {
+        println!("Not shared: each device keeps its own.");
+    }
+    if let Some(ms) = v["shortens_at_ms"].as_i64() {
+        let when = chrono::DateTime::from_timestamp_millis(ms).map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%F %H:%M")
+                .to_string()
+        });
+        println!(
+            "The server deletes what is older at {}.",
+            when.unwrap_or_default()
+        );
+    }
+    for d in v["devices"].as_array().into_iter().flatten() {
+        println!(
+            "Also here: {} ({})",
+            d["name"].as_str().unwrap_or("?"),
+            d["platform"].as_str().unwrap_or("?")
+        );
+    }
+    if v["waiting"] == true {
+        println!("Some of this device's has not been sent yet.");
+    }
+    if let Some(e) = v["last_error"].as_str() {
+        println!("Problem: {e}");
+    }
+}
+
+fn print_timeline(v: &Value) {
+    let time = |k: &Value| {
+        chrono::DateTime::from_timestamp_millis(k.as_i64().unwrap_or(0))
+            .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .unwrap_or_default()
+    };
+    println!(
+        "{}: {} in front",
+        v["date"].as_str().unwrap_or(""),
+        dur(v["secs"].as_u64().unwrap_or(0))
+    );
+    let devices = v["devices"].as_array().cloned().unwrap_or_default();
+    let several = devices.len() > 1;
+    if several {
+        for d in devices.iter().filter(|d| d["secs"].as_u64() > Some(0)) {
+            println!(
+                "  {:>6}  {}",
+                dur(d["secs"].as_u64().unwrap_or(0)),
+                d["name"].as_str().unwrap_or("")
+            );
+        }
+    }
+    let blocks = v["blocks"].as_array().into_iter().flatten();
+    for b in blocks.filter(|b| b["covered"] != true) {
+        let t = &b["target"];
+        let app = t["platform_id"].as_str().unwrap_or("");
+        let on = devices.iter().find(|d| several && d["id"] == b["device"]);
+        println!(
+            "{}–{}  {:>6}  {}{}",
+            time(&b["start_ms"]),
+            time(&b["end_ms"]),
+            dur(b["secs"].as_u64().unwrap_or(0)),
+            t["host"]
+                .as_str()
+                .or(v["names"][app].as_str())
+                .unwrap_or(app),
+            on.and_then(|d| d["name"].as_str())
+                .map(|n| format!("  ({n})"))
+                .unwrap_or_default()
+        );
+        for l in b["lines"].as_array().into_iter().flatten().take(3) {
+            let text = l["title"].as_str().or(l["url"].as_str()).unwrap_or("");
+            println!(
+                "             {:>6}    {text}",
+                dur(l["secs"].as_u64().unwrap_or(0))
+            );
+        }
+    }
+    if let Some(n) = v["short_blocks"].as_u64().filter(|n| *n > 0) {
+        let time = dur(v["short_secs"].as_u64().unwrap_or(0));
+        println!("and {n} short visits, {time} in all (--min-secs 0 lists them)");
+    }
 }
 
 fn print_explain(v: &Value) {
@@ -578,6 +1081,33 @@ fn print_apply(v: &Value) {
         print_pending_rows(&v["pending"]);
     }
     println!("Unchanged: {}", v["unchanged"]);
+}
+
+fn local_time(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).map_or_else(String::new, |d| {
+        d.with_timezone(&chrono::Local)
+            .format("%d %b %H:%M")
+            .to_string()
+    })
+}
+
+fn print_app(a: &Value) {
+    let source = a["source"].as_str().unwrap_or("");
+    let state = match a["counts_from_ms"].as_i64() {
+        None => format!("asks; allow it: clockblockctl apps allow {source}"),
+        Some(ms) if ms > chrono::Local::now().timestamp_millis() => {
+            format!("allowed, counts from {}", local_time(ms))
+        }
+        Some(_) => match a["last_ms"].as_i64() {
+            Some(ms) => format!("allowed, last reported {}", local_time(ms)),
+            None => "allowed, nothing reported yet".to_owned(),
+        },
+    };
+    println!(
+        "  {source:<12} {}: {}  {state}",
+        a["name"].as_str().unwrap_or(""),
+        a["unit"].as_str().unwrap_or("")
+    );
 }
 
 fn print_pending(v: &Value) {

@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -95,13 +97,16 @@ fun AppRoot(m: ControlCenter) {
         },
         floatingActionButton = { if (page == null && m.tab == Tab.Rules) NewRuleButton(m) },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        // Shrinks above the keyboard, so the field being typed in stays in view.
+        Box(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             when (page) {
                 is Page.Rule -> RuleEditor(m, page.id)
                 is Page.Category -> CategoryEditor(m, page.id)
                 Page.Categories -> CategoriesScreen(m)
                 Page.Changes -> ChangesScreen(m)
                 Page.Settings -> SettingsScreen(m)
+                Page.Server -> ServerScreen(m)
+                Page.Timeline -> TimelineScreen(m)
                 null -> when (m.tab) {
                     Tab.Today -> TodayScreen(m)
                     Tab.ScreenTime -> ScreenTimeScreen(m)
@@ -156,6 +161,8 @@ private fun title(m: ControlCenter, page: Page?): String = when (page) {
     Page.Categories -> "Categories"
     Page.Changes -> "Changes"
     Page.Settings -> "Settings"
+    Page.Server -> "Server"
+    Page.Timeline -> "Timeline"
     null -> if (m.tab == Tab.Today) "Clockblock" else m.tab.title
 }
 

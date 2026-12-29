@@ -1,0 +1,8 @@
+# `cargo audit`, run before an image is published (ADR 0041). An exception
+# needs its reason here, and goes away when a fix can be taken.
+[advisories]
+ignore = [
+    # rsa: private keys can leak through timing. The server only checks ID
+    # tokens' signatures, with public keys. openidconnect 4 needs rsa 0.9.
+    "RUSTSEC-2023-0071",
+]

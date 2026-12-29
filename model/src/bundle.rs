@@ -63,6 +63,30 @@ impl Default for Policies {
     }
 }
 
+/// What a pause gives ([ADR 0048](../../docs/adr/0048-harder-pauses.md)).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PauseSettings {
+    /// How long until the same pause asks again.
+    #[serde(with = "duration_text::as_text")]
+    pub lasts: Duration,
+}
+
+impl Default for PauseSettings {
+    fn default() -> Self {
+        Self {
+            lasts: Duration::from_secs(15 * 60),
+        }
+    }
+}
+
+impl PauseSettings {
+    /// Left out then: devices from before this setting refuse to read it.
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Personal-scope settings ([budgets.md §1](../../docs/budgets.md)).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -71,6 +95,8 @@ pub struct Settings {
     pub day_start: TimeOfDay,
     pub policy: Policies,
     pub bypass: BypassSettings,
+    #[serde(skip_serializing_if = "PauseSettings::is_default")]
+    pub pause: PauseSettings,
     /// Apps focus mode never blocks, on top of the built-in essentials.
     pub focus_exempt_apps: Vec<String>,
     /// Browsers whose tabs an extension enforces: focus mode judges their
@@ -84,6 +110,7 @@ impl Default for Settings {
             day_start: TimeOfDay::from_hm(4, 0),
             policy: Policies::default(),
             bypass: BypassSettings::default(),
+            pause: PauseSettings::default(),
             focus_exempt_apps: Vec::new(),
             browsers: DEFAULT_BROWSERS.iter().map(|s| (*s).to_owned()).collect(),
         }
@@ -109,6 +136,7 @@ pub fn settings_change(old: &Settings, new: &Settings) -> Direction {
         && nb.max_duration <= ob.max_duration
         && nb.default_duration <= ob.default_duration
         && nb.delay >= ob.delay
+        && new.pause.lasts <= old.pause.lasts
         && superset(&old.focus_exempt_apps, &new.focus_exempt_apps)
         && superset(&old.browsers, &new.browsers);
     if tighter {
@@ -154,6 +182,12 @@ impl Bundle {
                 "format {:?} is not supported (expected {BUNDLE_FORMAT:?})",
                 self.format
             ));
+        }
+        if let Some(s) = &self.settings {
+            let minutes = 1..=24 * 60;
+            if !minutes.contains(&(s.pause.lasts.as_secs() / 60)) {
+                return Err("settings: `pause.lasts` must be 1 min to 24 h".into());
+            }
         }
         let mut cats = BTreeSet::new();
         for c in &self.categories {

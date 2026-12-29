@@ -8,8 +8,10 @@ repo (2026-11-06 → 2026-11-07), so a new session can pick up without it.
 
 - Computer science student in France; writes in English or French. Answer in
   whichever fits; keep guidance concise and direct, with explicit commands.
-- Runs a homelab: K3s cluster, Authentik (moving from Authelia) as OIDC
-  provider, NixOS desktop and server, macOS laptop, Android phone.
+- Runs a homelab: K3s cluster (`def-jam`, one node, Flux from the public
+  `home-ops` repo), Authelia as OIDC provider (the move to Authentik was
+  scrapped, 2026-12-24), NixOS desktop and server, macOS laptop, Android
+  phone.
 - Wants the project public, self-hostable, and **customizable above all**
   with safe defaults.
 
@@ -60,7 +62,7 @@ come after Linux, macOS and Android.
 
 | Path | What |
 |---|---|
-| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0036) |
+| `docs/README.md` | Index of all specs and decision records (ADRs 0001–0053) |
 | `docs/permissions.md`, `docs/rules.md` | The two most intricate specs |
 | `docs/open-questions.md` | Open decisions + small v0 items |
 | `model/` | Pure shared logic: clock, levels, permission evaluator, precedence, rule specs (tests incl. property tests) |
@@ -68,12 +70,14 @@ come after Linux, macOS and Android.
 | `desktop/` | `clockblockd`, `clockblockctl`, `clockblock-nmh` (JSON-RPC IPC) |
 | `clients/macos/`, `clients/browser/` | Swift menu-bar helper and control center window; Zen/Firefox extension |
 | `mobile/`, `clients/android/` | UniFFI bindings of the core; Android app (Kotlin, Compose, accessibility service) |
+| `server/`, `proto/` | Sync server (axum, tokio-postgres, own migrations, container image; ADRs 0037–0042); OpenAPI spec |
 
 Status: since 2026-12-14 the order is **local first** (ADR 0028): M1
 standalone core + macOS helper, M2 Zen (Firefox-family) extension, M3
 Android, then the sync server. M1–M3 are built and on the owner's Mac and
-phone: a working prototype since 2026-12-16. Next: a Mac UI rework from the
-owner's list, then the sync server (M4). Claude writes the code (the owner
+phone: a working prototype since 2026-12-16. M4 (sync server) started the
+same day, in slices (roadmap.md); the Mac UI rework waits for the owner's
+list. Claude writes the code (the owner
 needs the tool to concentrate); since 2026-12-16 the owner is also learning
 the repo to code on it themself.
 

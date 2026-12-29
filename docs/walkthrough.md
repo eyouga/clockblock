@@ -678,7 +678,7 @@ merged(A, S)     = through(A, S, personal) ∪ ⋃_c through(A, S, c)
 ## 6. Auth and devices
 
 Spec: [auth.md](auth.md), [client.md §8](client.md#8-enrollment),
-[protocol.md §5](protocol.md#5-rest-for-enrollment). ADRs
+[protocol.md §5](protocol.md#5-rest-for-enrollment-and-sync). ADRs
 [0005](adr/0005-generic-oidc-admin-claim-only.md),
 [0007](adr/0007-device-tokens-and-deprovisioning.md).
 

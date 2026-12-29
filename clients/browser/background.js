@@ -22,8 +22,7 @@ let sourceName = "browser";
 let idleState = "active";
 let focusedWindow = null;
 let lastStatus = null;
-// Sections whose friction was passed / warning shown, for this state version.
-let passed = new Set();
+// Sections whose warning was shown, for this state version.
 let warned = new Set();
 
 // ---- daemon connection ----------------------------------------------------
@@ -86,7 +85,6 @@ function onMessage(msg) {
 function applyState(s) {
   if (!s || !Clockblock.newer(s, state)) return;
   state = s;
-  passed = new Set();
   warned = new Set();
   browser.storage.local.set({ state });
   enforceAllTabs();
@@ -111,7 +109,7 @@ function verdict(url) {
   if (!site) return null;
   const section = Clockblock.sectionOf(state, site);
   const d = Clockblock.decide(state, site);
-  if (d.kind === "block" || (d.kind === "friction" && !passed.has(section))) {
+  if (d.kind === "block" || d.kind === "friction") {
     return blockUrl(url, section, d);
   }
   if (d.kind === "warn") warn(section);
@@ -149,19 +147,33 @@ browser.webRequest.onBeforeRequest.addListener(
 
 // ---- activity source ----------------------------------------------------------
 
+/** Whether the daemon keeps titles and addresses (ADR 0043): it says so. */
+let wantsTitles = false;
+/** Sites whose address it keeps whole. */
+let fullAddresses = [];
+
+const numberOf = Clockblock.numbering(Date.now().toString(36));
+
+function shownBy(tab) {
+  const shown = Clockblock.shownBy(state, tab, wantsTitles, fullAddresses);
+  const video = shown && Clockblock.videoOf(tab.url);
+  if (video) shown.video = numberOf(video);
+  return shown;
+}
+
 async function activeTargets() {
   const targets = [];
   let st = "active";
   if (focusedWindow !== null && idleState === "active") {
     const [tab] = await browser.tabs.query({ active: true, windowId: focusedWindow });
-    const section = tab && Clockblock.sectionOf(state, Clockblock.siteOf(tab.url || ""));
-    if (section) targets.push({ kind: "domain", host: section });
+    const shown = shownBy(tab);
+    if (shown) targets.push(shown);
   } else {
     // Unfocused or idle: only what is playing sound still counts.
     const audible = await browser.tabs.query({ audible: true });
     for (const t of audible) {
-      const section = Clockblock.sectionOf(state, Clockblock.siteOf(t.url || ""));
-      if (section) targets.push({ kind: "domain", host: section });
+      const shown = shownBy(t);
+      if (shown) targets.push(shown);
     }
     st = targets.length ? "background_media" : idleState === "active" ? "active" : "afk";
   }
@@ -171,7 +183,16 @@ async function activeTargets() {
 async function report() {
   if (!connected) return;
   const { state: st, targets } = await activeTargets();
-  call("activity.report", { source: sourceName, kind: "browser", state: st, targets }).catch(() => {});
+  try {
+    const r = await call("activity.report", { source: sourceName, kind: "browser", state: st, targets });
+    const wanted = !!r && r.titles === true;
+    const begins = wanted && !wantsTitles;
+    wantsTitles = wanted;
+    fullAddresses = (r && r.full_addresses) || [];
+    if (begins) report();
+  } catch (_) {
+    // The next report says it again.
+  }
 }
 
 browser.tabs.onActivated.addListener(() => report());
@@ -180,7 +201,7 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     enforceTab(tabId, change.url);
     if (tab.active) report();
   }
-  if (change.audible !== undefined) report();
+  if (change.audible !== undefined || (change.title && tab.active)) report();
 });
 browser.windows.onFocusChanged.addListener((windowId) => {
   focusedWindow = windowId === browser.windows.WINDOW_ID_NONE ? null : windowId;
@@ -218,7 +239,10 @@ function showNotice(n) {
   if (n.kind === "budget") {
     title = n.name;
     const lvl = Clockblock.describe(n.level).kind;
-    if (lvl === "warn") message = n.left_secs != null ? `${Clockblock.dur(n.left_secs)} left` : "Getting close.";
+    const again = n.window === "visit" ? "Closed for a few minutes." : `Resets in ${Clockblock.dur(n.resets_in_secs)}.`;
+    if (n.videos && lvl === "warn") message = "Close to the last video.";
+    else if (n.videos && lvl === "block") message = `That was the last video. ${again}`;
+    else if (lvl === "warn") message = n.left_secs != null ? `${Clockblock.dur(n.left_secs)} left` : "Getting close.";
     else if (lvl === "friction") message = "Limit reached: a short pause, then one more minute.";
     else if (lvl === "block") message = `Time is up. Resets in ${Clockblock.dur(n.resets_in_secs)}.`;
   } else if (n.kind === "change_applied") {
@@ -232,7 +256,15 @@ function showNotice(n) {
   refreshStatus();
 }
 
-browser.runtime.onMessage.addListener((msg) => {
+/** Closes a tab. Going back could lead to the same pause. */
+async function leave(tab) {
+  const all = await browser.tabs.query({ windowId: tab.windowId });
+  // The last one would take the window along.
+  if (all.length === 1) await browser.tabs.create({ windowId: tab.windowId });
+  await browser.tabs.remove(tab.id);
+}
+
+browser.runtime.onMessage.addListener((msg, sender) => {
   switch (msg.type) {
     case "get":
       return Promise.resolve({ state, connected, status: lastStatus });
@@ -240,9 +272,16 @@ browser.runtime.onMessage.addListener((msg) => {
       return refreshStatus().then((status) => ({ state, connected, status }));
     case "explain":
       return call("explain", { target: { kind: "domain", host: msg.host } });
-    case "passFriction":
-      passed.add(msg.host);
-      return Promise.resolve(true);
+    case "passPause":
+      return call("pause.pass", { target: { kind: "domain", host: msg.host }, answer: msg.answer }).then((r) => {
+        // Before the page goes back: it would be paused again.
+        applyState(r.state);
+        return true;
+      });
+    case "leavePause":
+      return call("pause.leave", { target: { kind: "domain", host: msg.host } })
+        .catch(() => {})
+        .then(() => leave(sender.tab));
     case "bypass":
       return call("bypass.start", {
         reason: msg.reason,

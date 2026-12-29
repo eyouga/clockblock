@@ -2,6 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Syncing with a clockblock server (ADR 0039); nothing else goes out.
+         The core's own sockets: Android's cleartext policy doesn't apply,
+         and plain http:// is refused by the core outside dev builds. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Only when the user turns on Do Not Disturb or black and white during
+         focus, and then allows it in the settings (ADR 0052). -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <!-- To list launchable apps (pickers, screen time names and icons). -->
     <queries>
@@ -14,6 +22,10 @@
             <category android:name="android.intent.category.HOME" />
         </intent>
     </queries>
+
+    <!-- Only when the user turns the camera on for pauses (ADR 0048). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:name=".ClockblockApp"
@@ -31,6 +43,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Where the phone's settings for our focus mode lead. -->
+            <intent-filter>
+                <action android:name="android.app.action.AUTOMATIC_ZEN_RULE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.zen.automatic.ruleType"
+                android:value="@string/focus_rule_type" />
+            <meta-data
+                android:name="android.service.zen.automatic.ruleInstanceLimit"
+                android:value="1" />
         </activity>
 
         <activity
@@ -39,6 +62,22 @@
             android:exported="false"
             android:launchMode="singleTask"
             android:taskAffinity="org.clockblock.android.block" />
+
+        <receiver
+            android:name=".FocusAlarm"
+            android:exported="false" />
+
+        <receiver
+            android:name=".TodayWidget"
+            android:exported="false"
+            android:label="@string/widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/today_widget" />
+        </receiver>
 
         <service
             android:name=".ActivityService"
@@ -51,6 +90,20 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service" />
+        </service>
+
+        <!-- Off by default, and apart: it may read the screen (ADR 0045). -->
+        <service
+            android:name=".PartsService"
+            android:exported="false"
+            android:label="@string/parts_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/parts_service" />
         </service>
     </application>
 </manifest>

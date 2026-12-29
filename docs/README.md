@@ -20,6 +20,8 @@ Read in this order:
 | [packaging.md](packaging.md) | Docker, Helm, NixOS, releases |
 | [roadmap.md](roadmap.md) | Milestones and order of work |
 | [open-questions.md](open-questions.md) | What is not decided yet |
+| [activitywatch-comparison.md](activitywatch-comparison.md) | How ActivityWatch does what we share, and what was decided from it (2026-12-27) |
+| [android-blockers.md](android-blockers.md) | What Nudge, Curbox and Scrolless do, and what we take from them (2026-12-27) |
 | [glossary.md](glossary.md) | Terms used across the docs |
 | [adr/](adr/) | Architecture Decision Records |
 
@@ -63,3 +65,20 @@ Read in this order:
 | [0034](adr/0034-test-blocks.md) | Test blocks: try enforcement without writing a rule (proposed) |
 | [0035](adr/0035-category-includes-templates-site-sections.md) | Categories: includes, exclusions, premade templates, site sections (proposed) |
 | [0036](adr/0036-dev-mode.md) | Dev mode: developer tools for alpha testing (proposed) |
+| [0037](adr/0037-server-stack.md) | Server stack: axum, tokio-postgres, own migrations (proposed) |
+| [0038](adr/0038-operator-bootstrap-and-token-hashing.md) | Operator bootstrap, enrollment codes, device token hashing (proposed) |
+| [0039](adr/0039-personal-sync.md) | Personal sync: the server holds the scope, devices edit optimistically (proposed) |
+| [0040](adr/0040-container-image.md) | Container image: one static binary, built with Nix (proposed) |
+| [0041](adr/0041-web-sign-in-and-hardening.md) | Web sign-in by the OIDC standards, sessions, limits, `check` (proposed) |
+| [0042](adr/0042-combined-budgets.md) | Combined budgets: counters with spans, exchanged on every sync (proposed) |
+| [0043](adr/0043-history.md) | History: a detailed record, kept for as long as the admin and the user say (proposed; built but for the away log and the web page) |
+| [0044](adr/0044-alpha-releases.md) | Alpha releases: the Mac app, the APK and the extension as GitHub pre-releases (proposed) |
+| [0045](adr/0045-parts-of-android-apps.md) | Parts of Android apps: Reels, Shorts, videos from friends (Shorts built) |
+| [0046](adr/0046-earned-time-progress-api.md) | Earned time, and an API for other apps to report progress (earning by time and by Anki cards is built) |
+| [0047](adr/0047-budgets-by-number-of-videos.md) | Budgets by number of videos, "just this one" (built for Shorts and in the browser) |
+| [0048](adr/0048-harder-pauses.md) | Harder pauses: a sentence, a code to scan, and the camera |
+| [0049](adr/0049-hiding-parts-that-share-a-screen.md) | Hiding parts that share a screen, such as a feed, and buttons to blocked parts |
+| [0050](adr/0050-extras-of-the-phone.md) | Counter, reminders, widget, apps to open instead, and turning back |
+| [0051](adr/0051-budgets-per-hour.md) | Budgets per hour |
+| [0052](adr/0052-focus-quiet-and-gray.md) | During focus: Do Not Disturb, and black and white |
+| [0053](adr/0053-kept-time.md) | Kept time follows from the counters |

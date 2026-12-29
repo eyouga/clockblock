@@ -86,6 +86,61 @@ const Clockblock = (() => {
     return best ? host + best : host;
   }
 
+  /**
+   * What a report says about a tab: its section, which rules use, and for
+   * the timeline (ADR 0043), when the daemon wants them, the title and the
+   * address without user name, query and fragment; of the sites in `full`,
+   * only without user name. Private windows give the section only. Null for
+   * pages that aren't sites.
+   */
+  function shownBy(state, tab, titles, full = []) {
+    const site = siteOf((tab && tab.url) || "");
+    const section = sectionOf(state, site);
+    if (!section) return null;
+    const shown = { kind: "domain", host: section };
+    if (titles && !tab.incognito) {
+      const u = new URL(tab.url);
+      shown.url = u.origin + u.pathname;
+      if (full.some((f) => domainMatches(f, site))) shown.url += u.search + u.hash;
+      if (tab.title) shown.title = tab.title;
+    }
+    return shown;
+  }
+
+  /**
+   * Which video a page is, for budgets that count them (ADR 0047), or null.
+   * Only where the address says it.
+   */
+  function videoOf(url) {
+    const host = hostOf(url);
+    if (!host) return null;
+    const u = new URL(url);
+    const on = (site) => domainMatches(site, host);
+    const inPath = (re) => (u.pathname.match(re) || [])[1] || null;
+    let id = null;
+    if (on("youtube.com")) id = u.pathname === "/watch" ? u.searchParams.get("v") : inPath(/^\/(?:shorts|live)\/([^/]+)/);
+    else if (on("instagram.com")) id = inPath(/\/reels?\/([^/]+)/);
+    else if (on("tiktok.com")) id = inPath(/^\/@[^/]+\/video\/(\d+)/);
+    else if (on("facebook.com")) id = u.pathname.startsWith("/watch") ? u.searchParams.get("v") : inPath(/^\/reel\/(\d+)/);
+    return id ? `${host} ${id}` : null;
+  }
+
+  /**
+   * Numbers for videos: the daemon only has to tell one from another, so it
+   * isn't told which. `start` keeps two runs apart.
+   */
+  function numbering(start, most = 2000) {
+    const known = new Map();
+    let next = 0;
+    return (video) => {
+      if (!known.has(video)) {
+        if (known.size >= most) known.delete(known.keys().next().value);
+        known.set(video, next++);
+      }
+      return `${start}-${known.get(video)}`;
+    };
+  }
+
   function bypassed(state, site) {
     const b = state && state.bypass;
     if (!b) return false;
@@ -109,6 +164,11 @@ const Clockblock = (() => {
     return describe(levelFor(state, site));
   }
 
+  /** "4 of 5 videos", "20m of 30m", from a reason's or status' text. */
+  function usedOf(used, limit) {
+    return `${String(used).replace(/ videos?$/, "")} of ${limit}`;
+  }
+
   function newer(a, b) {
     if (!b) return true;
     return a.epoch !== b.epoch || a.version > b.version;
@@ -122,7 +182,7 @@ const Clockblock = (() => {
     return m ? `${h}h${String(m).padStart(2, "0")}m` : `${h}h`;
   }
 
-  return { hostOf, siteOf, sectionOf, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
+  return { hostOf, siteOf, sectionOf, shownBy, videoOf, numbering, usedOf, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
 })();
 
 if (typeof module !== "undefined") module.exports = Clockblock;

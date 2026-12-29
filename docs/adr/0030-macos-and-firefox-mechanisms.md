@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-14
+- Amended by: [0043](0043-history.md) (titles and page addresses, for the timeline)
 - Related: [platforms.md](../platforms.md), [client.md §4–§7](../client.md), [0017](0017-mechanisms-at-implementation-time.md), [0028](0028-local-first-standalone-mode.md)
 
 ## Context

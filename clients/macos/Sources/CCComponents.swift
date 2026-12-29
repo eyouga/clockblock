@@ -465,19 +465,92 @@ struct LevelPicker: View {
             return level.string ?? "block"
         }, set: { v in
             switch v {
-            case "pause": level = ["friction": ["kind": "delay", "ms": 60000]]
+            case "pause": if level["friction"].isNull { level = ["friction": aMinute] }
             default: level = .string(v)
             }
         })) {
             Text("Warn me").tag("warn")
-            Text("Pause for a minute").tag("pause")
+            Text("Pause first").tag("pause")
             Text("Block").tag("block")
+        }
+        if !level["friction"].isNull {
+            PausePicker(friction: Binding(get: { level["friction"] }, set: { level = ["friction": $0] }))
         }
     }
 }
 
+let aMinute: JSON = ["kind": "delay", "ms": 60000]
+
+/// What a pause asks for (ADR 0048): wait, type a sentence, or scan a code
+/// that was chosen on the phone.
+struct PausePicker: View {
+    @Binding var friction: JSON
+    /// The sentence of a rule that names none, as model/src/level.rs has it.
+    private static let phrase = "I want to spend my time on this now."
+
+    private var ms: Int { friction["ms"].int ?? 0 }
+    private var kind: String {
+        switch friction["kind"].string {
+        case "delay": return "wait \(ms)"
+        case "confirm": return "wait 0"
+        default: return friction["kind"].string ?? ""
+        }
+    }
+
+    var body: some View {
+        Picker("To go on", selection: Binding<String>(get: { kind }, set: { v in
+            if v == kind || v == "scan" { return }
+            if v == "type_phrase" {
+                friction = ["kind": "type_phrase"]
+            } else {
+                let ms = Int(v.dropFirst(5)) ?? 60000
+                friction = ms == 0 ? ["kind": "confirm"] : ["kind": "delay", "ms": .number(NSNumber(value: ms))]
+            }
+        })) {
+            ForEach(Set([0, 10_000, 30_000, 60_000, 180_000, 300_000, ms]).sorted(), id: \.self) { ms in
+                Text(ms == 0 ? "Only press Continue" : "Wait \(humanDuration(ms / 1000))").tag("wait \(ms)")
+            }
+            Text("Type a sentence").tag("type_phrase")
+            if kind == "scan" { Text("Scan a code: \(friction["label"].string ?? "")").tag("scan") }
+        }
+        if kind == "type_phrase" {
+            TextField("Sentence", text: Binding(get: { friction["text"].string ?? "" }, set: { t in
+                let empty = t.trimmingCharacters(in: .whitespaces).isEmpty
+                friction = empty ? ["kind": "type_phrase"] : ["kind": "type_phrase", "text": .string(String(t.prefix(300)))]
+            }), prompt: Text(Self.phrase))
+        }
+        Text(kind == "scan"
+             ? "On a computer, a wait of three minutes takes its place."
+             : "Scanning a QR code or barcode instead can be chosen on the phone.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+/// The pause of a budget that warns, pauses, then blocks: the `default`
+/// steps, or the same with another pause. Nil for other steps.
+func pauseOf(_ levels: JSON) -> JSON? {
+    if levels.isNull || levels.string == "default" { return aMinute }
+    let s = levels.array
+    guard s.count == 3, !s[1]["level"]["friction"].isNull else { return nil }
+    let pause = s[1]["level"]["friction"]
+    return levels == stepsWith(pause) ? pause : nil
+}
+
+func levelsWith(_ pause: JSON) -> JSON { pause == aMinute ? "default" : stepsWith(pause) }
+
+private func stepsWith(_ pause: JSON) -> JSON {
+    [["percent": 80, "level": "warn"],
+     ["percent": 100, "level": ["friction": pause]],
+     ["percent": 100, "plus": "1m", "level": "block"]]
+}
+
 func levelText(_ l: JSON) -> String {
     if l["friction"] != .null {
+        switch l["friction"]["kind"].string {
+        case "type_phrase": return "pause: a sentence"
+        case "scan": return "pause: a code"
+        default: break
+        }
         let ms = l["friction"]["ms"].int ?? 0
         return ms > 0 ? "pause \(ms / 1000) s" : "pause"
     }
