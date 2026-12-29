@@ -60,28 +60,38 @@ Scope and order: [ADR 0020](adr/0020-platform-scope.md).
 
 - **Source candidates:** ActivityWatch macOS watcher (NSWorkspace / Accessibility).
 - **Enforcer candidates:** Accessibility APIs to hide/terminate apps
-  (`NSRunningApplication`), overlay window; Network Extension / content filter
-  for domains (needs entitlement); Screen Time API (FamilyControls) on macOS for
-  managed users (entitlement).
+  (`NSRunningApplication`), overlay window. For domains, a
+  [content filter](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment)
+  (Network Extension, a system extension since macOS 10.15): blocks sites in
+  every browser, as a backstop to the extension. It sees connections, not tabs:
+  no time, and paths only in WebKit browsers. It must keep nothing of what it
+  sees. To test: does it get the names of sites in Chrome and Firefox. Needs an
+  entitlement (on iOS paid accounts only; not confirmed for the Mac). Apple lists its Screen Time frameworks
+  for iOS, iPadOS and Mac Catalyst only, not for Mac apps
+  ([FamilyControls](https://developer.apple.com/documentation/familycontrols)).
 - **Constraints:** notarisation, Accessibility permission prompt, launchd
   daemon + user agent split. macOS 12+ (aligned with ActivityWatch).
 
-## iOS (best effort, later)
+## iOS (later, best effort)
 
-- **Only route:** Screen Time frameworks (FamilyControls, ManagedSettings,
-  DeviceActivity).
-- **Constraints (verify in spike):**
-  - Family Controls entitlement must be approved by Apple for distribution;
-    paid developer account.
-  - Apps/categories are **opaque tokens** chosen by the user in
-    `FamilyActivityPicker`; no mapping to bundle ids → clockblock categories
-    must be mapped manually on the device (UI flow: "pick the apps for
-    'Social' on this iPhone").
-  - Raw usage data cannot leave the device. Usage reported via DeviceActivity
-    **threshold events** (e.g. every 5 min) → `precision: Threshold{5m}`;
-    combined budgets approximate.
-  - No background sockets; push via APNs relay only.
-- **First step:** prototype entitlement + threshold reporting before committing.
+What Apple allows, with sources, and the plan: [ios.md](ios.md). The approach:
+[ADR 0054](adr/0054-ios-app.md) (proposed). In short:
+
+- **Only route for apps:** Screen Time frameworks (FamilyControls, ManagedSettings,
+  DeviceActivity), with `individual` authorization. The user can end it in
+  Settings: `UserKillable`.
+- **Source:** in the EU, bundle ids, sites and hours, if the user allows it (iOS
+  26.4). Elsewhere, only amounts of use reached, for apps picked by hand
+  (**opaque tokens**, valid on that phone). `precision: Threshold`.
+- **Enforcer:** shields over apps, sites and Apple's categories, up to 50 each.
+  They stay while the app is closed.
+- **Constraints:** none of our code runs while another app is in front. An
+  extension with about 6 MB of memory is woken at up to 20 set times, or when an
+  amount of use is reached. No background sockets; syncing works without push, and
+  sooner with it (APNs relay). Paid developer account; Apple approves the
+  entitlement for distribution.
+- **First step:** a prototype on a real iPhone: is it woken on time, and does
+  the core fit.
 
 ## Windows (later)
 
