@@ -235,13 +235,15 @@ fn no_timeline_no_screen_time() {
     assert_eq!((st.total_secs, st.recording), (0, false));
 }
 
-/// Both ways of counting, on the same life.
+/// Working it out from the stretches gives what counting every second would.
 #[test]
-fn agrees_with_the_hourly_totals() {
+fn agrees_with_counting_the_seconds() {
     for seed in 1..=20 {
         let mut d = Dice(seed * 104_729);
         let clock = Arc::new(FakeClock::new(UnixMillis(START + 50 * MIN)));
         let mut e = open(Store::in_memory().unwrap(), &clock);
+        let mut hours = [0u64; 24];
+        let mut each: BTreeMap<String, u64> = BTreeMap::new();
         for _ in 0..40 {
             let mut now = Vec::new();
             if d.roll(5) > 0 {
@@ -257,40 +259,27 @@ fn agrees_with_the_hourly_totals() {
                 ));
             }
             let secs = 1 + d.roll(90) as u64;
+            let from = clock.now().wall.0 / 1000 + 3600;
             spend(&clock, &mut e, &now, secs);
             if now.is_empty() {
                 clock.advance(Duration::from_secs(secs));
                 e.tick().unwrap();
+                continue;
+            }
+            for second in from..from + secs as i64 {
+                hours[(second % 86_400 / 3600) as usize] += 1;
+            }
+            for (_, t) in &now {
+                let (Target::App { platform_id: id } | Target::Domain { host: id }) = t;
+                *each.entry(id.clone()).or_default() += secs;
             }
         }
         let st = e.screen_time(DAY, DAY, Whose::This).unwrap();
-        let mut hours = [0; 24];
-        for r in e.store.screen_time(DAY, DAY).unwrap() {
-            if r.kind == "total" {
-                hours[usize::from(r.hour)] += secs_between(0, r.ms);
-            } else {
-                assert_eq!(
-                    time_of(&st, &r.id),
-                    sum_of(&e, &r.id),
-                    "seed {seed}: {}",
-                    r.id
-                );
-            }
+        for (id, secs) in &each {
+            assert_eq!(time_of(&st, id), *secs, "seed {seed}: {id}");
         }
-        // The totals give a tick to the hour it ends in: a second at most.
-        for (new, old) in st.hours.iter().zip(hours) {
-            assert!(
-                new.abs_diff(old) <= 1,
-                "seed {seed}: {:?} {hours:?}",
-                st.hours
-            );
-        }
+        assert_eq!(st.hours, hours, "seed {seed}");
         assert_eq!(st.total_secs, hours.iter().sum::<u64>(), "seed {seed}");
         assert!(st.total_secs > 600);
     }
-}
-
-fn sum_of(e: &Engine, id: &str) -> u64 {
-    let rows = e.store.screen_time(DAY, DAY).unwrap();
-    secs_between(0, rows.iter().filter(|r| r.id == id).map(|r| r.ms).sum())
 }

@@ -114,19 +114,13 @@ PostgreSQL from the dev shell; to run the server by hand:
    deletion cuts), `server/src/history.rs`, `core/src/engine/history.rs`.
    `server/src/history/device_tests.rs` lets three devices record, delete and
    exchange at random: run it after any change there. It needs server
-   0.0.5. Step 4 is half done: Screen Time is worked out from the detail
-   (`core/src/engine/screentime.rs`). The hourly counters still count, only to
-   compare. **To do from 2026-12-30**: compare the full days since 12-27, then
-   remove the counters and their `screen_time` table. How: add up this
-   device's `stretches` (`log = 0`) per local hour (`offset_secs`) and target,
-   overlaps once, days from `day_start` (4:00), and set them against
-   `screen_time` (its `total` rows: everything together). Expected: a few
-   seconds an hour less in the timeline, as it leaves out visits under 1 s; on
-   the Mac's first day the totals were within 0.1 %. Going quickly through
-   pages of one site loses more (25 s in one hour): each page is too short,
-   though the site stays. Fix it with the limit on changing titles, after the
-   comparison. The phone's database can't be read from outside: that takes a
-   one-off build, or trusting the Mac, as the core is the same. Then step 5:
+   0.0.5. Of step 4 the devices' part is done: Screen Time is worked out from
+   the detail (`core/src/engine/screentime.rs`), and the hourly counters it
+   was compared with are gone (store schema 8). They agreed within 0.11 %, the
+   timeline a few seconds an hour lower, as it leaves out visits under 1 s.
+   Going quickly through pages of one site loses more (25 s in one hour): each
+   page is too short, though the site stays. Fix it with the limit on changing
+   titles. Then step 5:
    away time in a log of its own. Next is the web page, then slice 5; debt can
    wait. The owner's ActivityWatch history is in the timeline since 2026-12-26,
    imported once by hand; keep its database, the time away is only there.

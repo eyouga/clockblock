@@ -67,7 +67,8 @@ two layers, with hourly totals stored next to the detail.
 - The hourly totals of before are turned into stretches **once, by hand**, on
   the owner's two devices, the only ones that had any (owner): no code for it
   is kept. Their length is right, their place within the hour is not, and
-  their title says so. Then the counters and their `screen_time` table go.
+  their title says so. Then the counters and their `screen_time` table go
+  (done on 2026-12-29).
 
 ### Away time is a log of its own
 Decided by the owner on 2026-12-26, refined on 2026-12-27 after
@@ -253,13 +254,12 @@ Each is usable on its own:
 3. Every device shows all devices. Built.
 4. Totals from the detail: Screen Time on the devices, of one or all of them,
    and the web page, any day since the first, by day, week, month and year.
-   Built on the devices. New days are still counted both ways, to compare
-   them on real days; then the counters and their table go. The web page is
+   Built on the devices. Two full days were counted both ways and agreed
+   within 0.11 %, the timeline a few seconds an hour lower, as it leaves out
+   visits under a second; the hourly counters are gone since. The web page is
    next.
-5. The log of away time. Before the web page, which reads the same way.
-   Compare the hourly counters of step 4 first: from here on they differ on
-   purpose, by the minutes before being marked away. With it the sound rule,
-   for budgets too.
+5. The log of away time. Before the web page, which reads the same way. With
+   it the sound rule, for budgets too.
    5b. Budgets hold the last minutes without input as not yet sure.
 6. Import from ActivityWatch, for the time before clockblock. Done once by
    hand for the owner on 2026-12-26; there is no importer in the repo. Time

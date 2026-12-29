@@ -15,7 +15,6 @@ use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
 use clockblock_model::category::{self, Categories, Category, CategoryId};
 use clockblock_model::change::Direction;
 use clockblock_model::duration_text;
-use clockblock_model::history::Keep;
 use clockblock_model::ids::LineageId;
 use clockblock_model::level::Level;
 use clockblock_model::localtime::{LocalDateTime, VISIT, Window, iso_date, next_change};
@@ -88,8 +87,6 @@ pub struct EngineConfig {
     pub max_tick: Duration,
     /// How often usage counters are written to disk.
     pub flush_every: Duration,
-    /// Days of hourly screen time kept on this device.
-    pub screen_time_days: u32,
 }
 
 impl Default for EngineConfig {
@@ -99,7 +96,6 @@ impl Default for EngineConfig {
             source_timeout: Duration::from_secs(20),
             max_tick: Duration::from_secs(5),
             flush_every: Duration::from_secs(15),
-            screen_time_days: 400,
         }
     }
 }
@@ -218,25 +214,6 @@ pub struct ApplyReport {
     pub unchanged: usize,
     /// Pending changes this bundle withdrew (it no longer asks for them).
     pub withdrawn: Vec<String>,
-}
-
-/// What screen time is counted against.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum ScreenItem {
-    /// Any source active.
-    Total,
-    App(String),
-    Domain(String),
-}
-
-impl ScreenItem {
-    fn key(&self) -> (&str, &str) {
-        match self {
-            ScreenItem::Total => ("total", ""),
-            ScreenItem::App(id) => ("app", id),
-            ScreenItem::Domain(h) => ("domain", h),
-        }
-    }
 }
 
 /// Screen time over a range of days ([`Engine::screen_time`]).
@@ -535,9 +512,8 @@ pub struct Engine {
     usage: HashMap<WindowKey, WindowUsage>,
     /// Usage not yet written.
     dirty: BTreeSet<WindowKey>,
-    /// Screen time not yet written: (logical day, local hour, item) → time.
-    screen: HashMap<(i32, u8, ScreenItem), Duration>,
-    pruned_before: i32,
+    /// The day old results of other apps were last forgotten.
+    forgot_on: Option<i32>,
     last_flush: MonotonicNanos,
     sources: BTreeMap<String, SourceState>,
     last_tick: Option<MonotonicNanos>,
@@ -610,8 +586,7 @@ impl Engine {
             ruleset: Ruleset::default(),
             usage: HashMap::new(),
             dirty: BTreeSet::new(),
-            screen: HashMap::new(),
-            pruned_before: i32::MIN,
+            forgot_on: None,
             last_flush: now.mono,
             sources: BTreeMap::new(),
             last_tick: None,
@@ -886,9 +861,6 @@ impl Engine {
         if active.is_empty() {
             return;
         }
-        if self.recorder.keep() != Keep::Off {
-            self.count_hourly(now, &active, elapsed);
-        }
         let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
             rs.counting_rules(&active)
                 .filter(|r| !counts_videos(r))
@@ -899,26 +871,6 @@ impl Engine {
         for k in keys {
             self.usage.entry(k).or_default().own.count(at, elapsed);
             self.dirty.insert(k);
-        }
-    }
-
-    /// The hourly totals, as before stretches (ADR 0032). Nothing shows them
-    /// any more: they are here to compare on real days, then they go
-    /// (ADR 0043, step 4).
-    fn count_hourly(&mut self, now: Timestamp, active: &[Target], elapsed: Duration) {
-        let local = self.local(now);
-        let day = Window::Day.start(&local, self.settings.day_start);
-        let hour = (local.secs / 3600) as u8;
-        let items: BTreeSet<ScreenItem> = active
-            .iter()
-            .map(|t| match t {
-                Target::App { platform_id } => ScreenItem::App(platform_id.clone()),
-                Target::Domain { host } => ScreenItem::Domain(host.clone()),
-            })
-            .chain([ScreenItem::Total])
-            .collect();
-        for item in items {
-            *self.screen.entry((day, hour, item)).or_default() += elapsed;
         }
     }
 
@@ -1000,12 +952,10 @@ impl Engine {
         })
     }
 
-    /// Writes usage, hourly totals and detail to disk, and drops totals older
-    /// than [`EngineConfig::screen_time_days`] and detail over its limit.
+    /// Writes usage and detail to disk, and drops detail over its limit.
     pub fn flush(&mut self) -> Result<()> {
         let dirty = std::mem::take(&mut self.dirty);
-        let screen = std::mem::take(&mut self.screen);
-        if !dirty.is_empty() || !screen.is_empty() {
+        if !dirty.is_empty() {
             let usage = &self.usage;
             self.store.transaction(|s| {
                 for k in &dirty {
@@ -1018,18 +968,13 @@ impl Engine {
                         shared: u.shared,
                     })?;
                 }
-                for ((day, hour, item), d) in &screen {
-                    let (kind, id) = item.key();
-                    s.add_screen_time(*day, *hour, kind, id, d.as_millis() as i64)?;
-                }
                 Ok(())
             })?;
         }
-        let keep_from = self.today() - self.config.screen_time_days as i32 + 1;
-        if keep_from > self.pruned_before {
-            self.store.prune_screen_time(keep_from)?;
+        let today = self.today();
+        if self.forgot_on != Some(today) {
             self.forget_progress()?;
-            self.pruned_before = keep_from;
+            self.forgot_on = Some(today);
         }
         self.flush_detail()?;
         self.last_flush = self.clock.now().mono;

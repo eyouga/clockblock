@@ -48,12 +48,11 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.
 - Local rollups kept as long as the longest window plus one.
+- Screen Time has no record of its own: it is worked out from the detail
+  ([ADR 0043](adr/0043-history.md)).
 - v0 standalone ([ADR 0032](adr/0032-control-center-and-local-history.md)):
-  hourly screen time per app, per site and in total, kept
-  400 days (nothing shows it any more, Screen Time is worked out from the
-  timeline: [ADR 0043](adr/0043-history.md) step 4); budget counters per window; the
-  history of every applied rule,
-  category and settings change (before and after), kept without limit.
+  budget counters per window; the history of every applied rule, category and
+  settings change (before and after), kept without limit.
 
 ## 4. Adapter interfaces
 
