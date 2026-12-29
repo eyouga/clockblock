@@ -241,6 +241,11 @@ computer, with the fake clock:
 - **Amounts, not seconds**: "at least 20 minutes of this budget since 4:00", and
   "YouTube: 12 minutes between 14:00 and 15:00". A new number for an hour
   replaces the old one, so nothing counts twice.
+- **Hours in the timeline.** The history keeps from–to, and Screen Time is worked
+  out from it ([ADR 0043](adr/0043-history.md)). Apple only gives hours. So the
+  apps of an hour are laid one after the other within it, marked as placed by us,
+  as was done once with old totals. Their length is right, their place isn't: time
+  on the phone and the Mac at once can then only be estimated.
 - **Doubting iOS**: an amount can't be larger than the time that went by. If it
   is, don't block, and set it again.
 - **Surviving the end of the process**: pauses got past and test blocks are only

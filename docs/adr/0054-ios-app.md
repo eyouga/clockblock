@@ -71,6 +71,8 @@ extension on time, and whether the core fits in it.
   approval for each extension before others can install it.
 - Budgets are exact to about a minute at best, not a second. Across devices a phone can
   block late, by the time since it last heard from them.
+- In the timeline, an iPhone's apps have the right length per hour, but not the
+  right place in it ([0043](0043-history.md)).
 - Parts of apps and budgets by number of videos don't work in iOS apps. Such
   rules show as not enforceable on this device.
 - The plan also describes what the other clients find out by ticking. They stay
