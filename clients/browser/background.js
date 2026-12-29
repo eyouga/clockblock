@@ -11,7 +11,10 @@
 
 const NMH = "org.clockblock.nmh";
 const BLOCK_PAGE = browser.runtime.getURL("blocked.html");
-const IDLE_SECONDS = 180;
+/** The least a browser can tell. */
+const IDLE_SECONDS = 15;
+/** Away, for a daemon that can't tell from the time without input itself. */
+const AFK_MS = 180_000;
 
 let port = null;
 let connected = false;
@@ -19,7 +22,6 @@ let nextId = 1;
 const callbacks = new Map();
 let state = null;
 let sourceName = "browser";
-let idleState = "active";
 let focusedWindow = null;
 let lastStatus = null;
 // Sections whose warning was shown, for this state version.
@@ -161,30 +163,36 @@ function shownBy(tab) {
   return shown;
 }
 
-async function activeTargets() {
-  const targets = [];
-  let st = "active";
-  if (focusedWindow !== null && idleState === "active") {
+const idleFor = Clockblock.idleClock(IDLE_SECONDS);
+
+/**
+ * The tab in front, also while nobody touches it: how long that has been
+ * comes along, and the daemon decides what it means. Beside it, what plays
+ * sound, for the daemon to work out whether it can be seen (ADR 0055).
+ */
+async function activity() {
+  const idleState = await browser.idle.queryState(IDLE_SECONDS);
+  const idle = idleFor(idleState, Date.now());
+  const locked = idleState === "locked";
+  const seen = { state: locked || idle >= AFK_MS ? "afk" : "active", idle_ms: idle, targets: [], playing: [] };
+  if (locked) seen.away = "locked";
+  if (focusedWindow !== null) {
     const [tab] = await browser.tabs.query({ active: true, windowId: focusedWindow });
     const shown = shownBy(tab);
-    if (shown) targets.push(shown);
-  } else {
-    // Unfocused or idle: only what is playing sound still counts.
-    const audible = await browser.tabs.query({ audible: true });
-    for (const t of audible) {
-      const shown = shownBy(t);
-      if (shown) targets.push(shown);
-    }
-    st = targets.length ? "background_media" : idleState === "active" ? "active" : "afk";
+    if (shown) seen.targets.push(shown);
   }
-  return { state: st, targets };
+  for (const tab of await browser.tabs.query({ audible: true })) {
+    const win = await browser.windows.get(tab.windowId).catch(() => null);
+    const playing = Clockblock.playingIn(tab, shownBy(tab), win, focusedWindow);
+    if (playing) seen.playing.push(playing);
+  }
+  return seen;
 }
 
 async function report() {
   if (!connected) return;
-  const { state: st, targets } = await activeTargets();
   try {
-    const r = await call("activity.report", { source: sourceName, kind: "browser", state: st, targets });
+    const r = await call("activity.report", { source: sourceName, kind: "browser", ...(await activity()) });
     const wanted = !!r && r.titles === true;
     const begins = wanted && !wantsTitles;
     wantsTitles = wanted;
@@ -201,17 +209,14 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     enforceTab(tabId, change.url);
     if (tab.active) report();
   }
-  if (change.audible !== undefined || (change.title && tab.active)) report();
+  if (change.audible !== undefined || change.mutedInfo || (change.title && tab.active)) report();
 });
 browser.windows.onFocusChanged.addListener((windowId) => {
   focusedWindow = windowId === browser.windows.WINDOW_ID_NONE ? null : windowId;
   report();
 });
 browser.idle.setDetectionInterval(IDLE_SECONDS);
-browser.idle.onStateChanged.addListener((s) => {
-  idleState = s;
-  report();
-});
+browser.idle.onStateChanged.addListener(() => report());
 setInterval(report, 5000);
 
 // ---- status, notices, messages from pages ------------------------------------------

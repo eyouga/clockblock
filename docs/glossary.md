@@ -6,6 +6,7 @@
 | **Admin** | Instance administrator, decided by an OIDC claim |
 | **Aggregate** | Server-computed usage total for a user/category/window, sent to clients |
 | **Budget** | Rule limiting time spent on a target set within a window |
+| **Away** | Nobody at the device: locked, screen off, or 3 minutes without input and without sound that can be seen ([ADR 0055](adr/0055-away-log.md)) |
 | **Bypass (emergency)** | User-initiated temporary lifting of blocks, always available, logged |
 | **Capability** | What an adapter declares it can observe or enforce |
 | **Category** | Named set of targets, the cross-platform unit rules apply to |

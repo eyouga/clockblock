@@ -52,12 +52,39 @@ fn use_all(s: &Server, on: &[(&Core, bool)], page: &str, secs: u64) {
                 kind: SourceKind::Browser,
                 state: ActivityState::Active,
                 targets: if *active { vec![shown] } else { vec![] },
+                ..ActivityReport::default()
             })
             .unwrap();
             e.tick().unwrap();
         }
         if i < secs {
             s.clock.advance(Duration::from_secs(1));
+        }
+    }
+}
+
+/// The page stays in front, and nobody touches the device.
+fn leave_all(s: &Server, on: &[(&Core, bool)], page: &str, secs: u64) {
+    for i in 1..=secs {
+        s.clock.advance(Duration::from_secs(1));
+        for (core, active) in on {
+            let mut e = core.lock().unwrap();
+            if i % 5 == 0 || i == secs {
+                let shown = Shown {
+                    title: Some(format!("About {page}")),
+                    url: Some(format!("https://{page}/a?b")),
+                    ..Shown::from(Target::domain(page))
+                };
+                e.report_activity(ActivityReport {
+                    source: "zen".into(),
+                    kind: SourceKind::Browser,
+                    targets: if *active { vec![shown] } else { vec![] },
+                    idle_ms: Some(i * 1000),
+                    ..ActivityReport::default()
+                })
+                .unwrap();
+            }
+            e.tick().unwrap();
         }
     }
 }
@@ -69,6 +96,7 @@ fn stop(core: &Core) {
         kind: SourceKind::Browser,
         state: ActivityState::Afk,
         targets: vec![],
+        ..ActivityReport::default()
     })
     .unwrap();
 }
@@ -209,9 +237,35 @@ async fn one_life(seed: u64) {
     let now = || s.clock.now().wall.0 / 1000 - begin;
     // Per device: the seconds it recorded, and whether their title is left.
     let mut truth: Vec<BTreeMap<i64, bool>> = vec![BTreeMap::new(); 3];
+    // Per device: when nobody touched it, a minute or longer.
+    let mut away: Vec<Vec<(i64, i64)>> = vec![Vec::new(); 3];
     for _ in 0..70 {
         let i = dice.roll(3) as usize;
-        match dice.roll(10) {
+        match dice.roll(11) {
+            10 => {
+                let on: Vec<(&Core, bool)> = cores.iter().map(|c| (c, dice.roll(3) > 0)).collect();
+                use_all(&s, &on, "c.org", 1);
+                let from = now();
+                leave_all(&s, &on, "c.org", 1 + dice.roll(400));
+                let to = now();
+                for ((t, away), (_, on)) in truth.iter_mut().zip(&mut away).zip(&on) {
+                    if *on {
+                        t.extend((from - 1..to).map(|sec| (sec, true)));
+                    }
+                    if to - from >= 60 {
+                        away.push((from, to));
+                    }
+                }
+                // Someone is back.
+                use_all(&s, &on, "c.org", 1);
+                for (t, (_, on)) in truth.iter_mut().zip(&on) {
+                    if *on {
+                        t.insert(to, true);
+                    }
+                }
+                cores.iter().for_each(stop);
+                s.clock.advance(Duration::from_secs(60));
+            }
             0..=3 => {
                 let on: Vec<(&Core, bool)> = cores.iter().map(|c| (c, dice.roll(2) == 0)).collect();
                 let page = ["a.org", "b.org"][dice.roll(2) as usize];
@@ -259,6 +313,13 @@ async fn one_life(seed: u64) {
                                 .for_each(|(_, title)| *title = false);
                         } else {
                             t.retain(|sec, _| !gone.contains(sec));
+                            let left = |(a, b): (i64, i64)| {
+                                [(a, b.min(gone.start)), (a.max(gone.end), b)]
+                                    .into_iter()
+                                    .filter(|(a, b)| a < b)
+                            };
+                            let parts: Vec<_> = away[n].drain(..).flat_map(left).collect();
+                            away[n] = parts;
                         }
                     }
                 }
@@ -281,6 +342,11 @@ async fn one_life(seed: u64) {
     let seen: Vec<Day> = cores.iter().map(day).collect();
     assert_eq!(seen[0], seen[1], "seed {seed}");
     assert_eq!(seen[0], seen[2], "seed {seed}");
+    for (t, away) in truth.iter_mut().zip(&away) {
+        for (a, b) in away.iter().filter(|(a, b)| b - a >= 180) {
+            t.retain(|sec, _| !(a..b).contains(&sec));
+        }
+    }
     for (name, t) in names.iter().zip(&truth) {
         let (blocks, secs) = &seen[0][*name];
         let sum = |f: fn(&(String, i64, i64, u64, u64)) -> u64| blocks.iter().map(f).sum::<u64>();

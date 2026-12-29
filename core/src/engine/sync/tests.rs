@@ -389,6 +389,7 @@ impl T {
             kind: SourceKind::Browser,
             state: ActivityState::Active,
             targets,
+            ..ActivityReport::default()
         };
         let mut notices = Vec::new();
         let site = vec![Target::domain("bsky.app").into()];
@@ -477,6 +478,7 @@ fn titles_and_addresses_are_not_sent() {
                     url: Some("https://bsky.app/private-path".into()),
                     video: None,
                 }],
+                ..ActivityReport::default()
             })
             .unwrap();
         t.clock.advance(Duration::from_secs(5));

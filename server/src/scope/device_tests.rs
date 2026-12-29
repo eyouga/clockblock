@@ -330,6 +330,7 @@ fn show(core: &Core, social: bool) {
         kind: SourceKind::Browser,
         state: ActivityState::Active,
         targets,
+        ..ActivityReport::default()
     };
     core.lock().unwrap().report_activity(report).unwrap();
 }
@@ -580,6 +581,7 @@ rules:
                 kind: SourceKind::Browser,
                 state: ActivityState::Active,
                 targets: vec![shown],
+                ..ActivityReport::default()
             };
             c.lock().unwrap().report_activity(r).unwrap();
         }

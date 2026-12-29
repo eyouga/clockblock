@@ -37,19 +37,15 @@ pub enum Health {
 
 // ---- ActivitySource ------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityState {
+    #[default]
     Active,
     Afk,
+    /// Only sound, from what isn't in front. The extension said so before it
+    /// knew what can be seen (ADR 0055).
     BackgroundMedia,
-}
-
-impl ActivityState {
-    /// Whether time in this state counts.
-    pub fn counts(self) -> bool {
-        matches!(self, Self::Active | Self::BackgroundMedia)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

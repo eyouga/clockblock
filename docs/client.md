@@ -42,18 +42,18 @@ Rule: **the UI never decides**. It shows core state and sends intents.
 
 - Default: a year of **detail**: which app or site was in front, from when
   to when, with window titles and page addresses. The user can change it per
-  device (`off` to `forever`) and leave titles out. A shorter limit deletes a
+  device (`off` to `forever`) and leave titles out. Beside it, when nobody was
+  at the device, and why ([ADR 0055](adr/0055-away-log.md)). A shorter limit deletes a
   day later ([ADR 0043](adr/0043-history.md)). If the user shares it, this
   includes the detail of their other devices, so any day is there offline.
 - **Minimum = longest active rule window** (e.g. a trimester budget forces ≥ 1
   trimester). Core enforces this floor automatically.
 - Local rollups kept as long as the longest window plus one.
+- Screen Time has no record of its own: it is worked out from the detail
+  ([ADR 0043](adr/0043-history.md)).
 - v0 standalone ([ADR 0032](adr/0032-control-center-and-local-history.md)):
-  hourly screen time per app, per site and in total, kept
-  400 days (nothing shows it any more, Screen Time is worked out from the
-  timeline: [ADR 0043](adr/0043-history.md) step 4); budget counters per window; the
-  history of every applied rule,
-  category and settings change (before and after), kept without limit.
+  budget counters per window; the history of every applied rule, category and
+  settings change (before and after), kept without limit.
 
 ## 4. Adapter interfaces
 
@@ -202,12 +202,18 @@ Each interface ships a fake implementation in `core/testing` for tests.
 - v0 on macOS ([ADR 0030](adr/0030-macos-and-firefox-mechanisms.md)):
   `clockblockd` and the menu-bar helper are user LaunchAgents, strength
   `UserKillable`; data in `~/Library/Application Support/clockblock/`.
-- Activity reports: each source (helper, extension) sends its current
-  targets and state (`active`, `afk`, `background_media`) on every change and
-  at least every 5 s. The core charges elapsed time to every budget whose
-  targets match a target of a live source in `active` or `background_media`
-  (each budget once per tick). A source silent for 20 s is gone; gaps longer
-  than 5 s between ticks are not charged.
+- Activity reports: each source (helper, extension) sends what is in front, also
+  while nobody touches it, on every change and at least every 5 s. The core
+  charges elapsed time to every budget whose targets match a target of a live
+  source (each budget once per tick), while someone is there. A source silent
+  for 20 s is gone; gaps longer than 5 s between ticks are not charged.
+- Whether someone is there ([ADR 0055](adr/0055-away-log.md)): the helper says
+  how long ago the last input was, and whether the Mac is locked or its screen
+  off; the extension the same as far as it knows, for a computer without a
+  helper. The extension also says which tabs play sound, and the helper, while
+  one does, where the windows are. What can be seen, when someone is away and
+  what that means for budgets is decided in the core
+  (`engine/presence.rs`, `engine/sound.rs`).
 - In standalone mode the core trusts the wall clock for windows (see
   [open-questions.md](open-questions.md)).
 - The helper reads the focused window's title through the Accessibility API,
@@ -262,7 +268,9 @@ Each interface ships a fake implementation in `core/testing` for tests.
 
 - Activity source: the active tab's host or section, and for the timeline
   its title and address if the core wants them; never from a private window
-  ([ADR 0043](adr/0043-history.md)).
+  ([ADR 0043](adr/0043-history.md)). Also the tabs that play sound, whether
+  their window shows them, and where that window is
+  ([ADR 0055](adr/0055-away-log.md)).
 - Enforcer: redirect blocked domains to an extension block page with
   explanation + bypass entry point. Friction is the same page with a
   countdown; passing it holds until the state changes.

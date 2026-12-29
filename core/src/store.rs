@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod stretches;
 pub use stretches::{LogNo, Span, StretchRow, THIS};
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -170,6 +170,38 @@ CREATE TABLE progress_seen (
     PRIMARY KEY (source, id)) WITHOUT ROWID;
 ",
     ),
+    // Screen Time comes from the stretches (ADR 0043): the hourly counters
+    // of version 2 have nothing left to tell.
+    (8, "DROP TABLE screen_time;"),
+    // Away stretches (ADR 0055): a third kind, which the CHECK doesn't let
+    // in, and SQLite can't change one.
+    (
+        9,
+        "
+CREATE TABLE stretches_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    log INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    offset_secs INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('app', 'domain', 'away')),
+    -- An app, a site, or the reason for being away.
+    target TEXT NOT NULL,
+    title INTEGER REFERENCES texts (id),
+    url INTEGER REFERENCES texts (id),
+    unsent INTEGER NOT NULL);
+INSERT INTO stretches_new
+    SELECT id, log, uid, source, start_ms, end_ms, offset_secs, kind, target, title, url, unsent
+    FROM stretches;
+DROP TABLE stretches;
+ALTER TABLE stretches_new RENAME TO stretches;
+CREATE INDEX stretches_start ON stretches (start_ms);
+CREATE UNIQUE INDEX stretches_uid ON stretches (log, uid, start_ms);
+CREATE INDEX stretches_unsent ON stretches (start_ms) WHERE unsent = 1;
+",
+    ),
 ];
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -234,16 +266,6 @@ pub struct SharedUsage {
 
 /// A window to put back to zero on the server: `(seq, lineage, day)`.
 pub type UsageReset = (i64, LineageId, i32);
-
-/// One hourly screen time counter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScreenRow {
-    pub day: i32,
-    pub hour: u8,
-    pub kind: String,
-    pub id: String,
-    pub ms: i64,
-}
 
 /// One applied change, with the definitions before and after.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -857,40 +879,6 @@ impl Store {
         }
     }
 
-    // ---- screen time ------------------------------------------------------------
-
-    /// Adds time to an hourly counter. `kind`: `total`, `app` or `domain`.
-    pub fn add_screen_time(&self, day: i32, hour: u8, kind: &str, id: &str, ms: i64) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO screen_time (day, hour, kind, id, ms) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (day, hour, kind, id) DO UPDATE SET ms = ms + excluded.ms",
-            params![day, hour, kind, id, ms],
-        )?;
-        Ok(())
-    }
-
-    /// Hourly counters of days `from..=to`.
-    pub fn screen_time(&self, from: i32, to: i32) -> Result<Vec<ScreenRow>> {
-        let mut st = self.conn.prepare(
-            "SELECT day, hour, kind, id, ms FROM screen_time WHERE day BETWEEN ?1 AND ?2",
-        )?;
-        st.query_map([from, to], |r| {
-            Ok(ScreenRow {
-                day: r.get(0)?,
-                hour: r.get(1)?,
-                kind: r.get(2)?,
-                id: r.get(3)?,
-                ms: r.get(4)?,
-            })
-        })?
-        .collect()
-    }
-
-    pub fn prune_screen_time(&self, before_day: i32) -> Result<usize> {
-        self.conn
-            .execute("DELETE FROM screen_time WHERE day < ?1", [before_day])
-    }
-
     // ---- usage ------------------------------------------------------------------
 
     /// Windows that started on `since_day` or later, those of an hour too
@@ -1083,7 +1071,8 @@ mod tests {
         )
         .unwrap();
         let s = Store::init(conn).unwrap();
-        assert_eq!(s.meta("schema_version").unwrap().as_deref(), Some("7"));
+        let latest = SCHEMA_VERSION.to_string();
+        assert_eq!(s.meta("schema_version").unwrap(), Some(latest));
         assert_eq!(s.count_stretches().unwrap(), 0);
         assert_eq!(s.pending().unwrap()[0].direction, "loosen");
         assert_eq!(s.pending().unwrap()[0].change_id, None);
@@ -1111,7 +1100,7 @@ mod tests {
         )
         .unwrap();
         let s = Store::init(conn).unwrap();
-        let old = s.unsent_stretches(10).unwrap();
+        let old = s.unsent_stretches(10, true).unwrap();
         assert_eq!(old.len(), 2);
         assert_ne!(old[0].id, old[1].id);
         assert!(old.iter().all(|x| (0..1 << 53).contains(&x.id)));
@@ -1120,15 +1109,71 @@ mod tests {
     }
 
     #[test]
-    fn screen_time_adds_up() {
-        let s = Store::in_memory().unwrap();
-        s.add_screen_time(10, 9, "app", "a", 1000).unwrap();
-        s.add_screen_time(10, 9, "app", "a", 500).unwrap();
-        s.add_screen_time(9, 9, "app", "a", 7).unwrap();
-        let rows = s.screen_time(10, 10).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].ms, 1500);
-        assert_eq!(s.prune_screen_time(10).unwrap(), 1);
+    fn the_hourly_counters_go_and_the_detail_stays() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for (_, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 7) {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '7');
+             INSERT INTO screen_time VALUES (20801, 10, 'total', '', 60000);
+             INSERT INTO stretches (source, start_ms, end_ms, offset_secs, kind, target, uid)
+             VALUES ('macos', 10, 20, 0, 'app', 'mail', 5);",
+        )
+        .unwrap();
+        let s = Store::init(conn).unwrap();
+        let tables: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'screen_time'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((tables, s.count_stretches().unwrap()), (0, 1));
+    }
+
+    #[test]
+    fn every_stretch_moves_to_the_table_with_away() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for (_, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 8) {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '8'), ('history.after', '7');
+             INSERT INTO logs VALUES
+                 (1, '00000000-0000-0000-0000-000000000002', 'tupac', 'android');
+             INSERT INTO texts VALUES (1, 'Inbox'), (2, 'Home');
+             INSERT INTO stretches
+                 (log, source, start_ms, end_ms, offset_secs, kind, target, title, uid, unsent)
+             VALUES (0, 'macos', 10, 20, 60, 'app', 'mail', 1, 5, 0),
+                    (1, 'android', 10, 20, 0, 'app', 'maps', 2, 6, 0);",
+        )
+        .unwrap();
+        let s = Store::init(conn).unwrap();
+        let rows = s.stretches(0, 100).unwrap();
+        let kept: Vec<_> = rows
+            .iter()
+            .map(|r| (r.log, r.offset_secs, r.title.as_deref().unwrap()))
+            .collect();
+        assert_eq!(kept, [(THIS, 60, "Inbox"), (1, 0, "Home")]);
+        assert!(
+            !s.any_unsent(true, None).unwrap(),
+            "the server has this one"
+        );
+        assert_eq!(
+            (s.logs().unwrap().len(), s.meta("history.after").unwrap()),
+            (1, Some("7".into()))
+        );
+        // Rows go on from where they were.
+        let gone = StretchRow {
+            what: clockblock_model::history::What::Away(clockblock_model::away::AwayReason::Locked),
+            title: None,
+            ..rows[0].clone()
+        };
+        assert_eq!(s.add_stretch(&gone).unwrap(), 3);
     }
 
     #[test]

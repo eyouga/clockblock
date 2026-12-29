@@ -141,6 +141,34 @@ const Clockblock = (() => {
     };
   }
 
+  /**
+   * How long nobody touched the computer, in ms, from a browser that only
+   * says whether it was within the last `seconds`.
+   */
+  function idleClock(seconds) {
+    let since = null;
+    return (idleState, now) => {
+      if (idleState === "active") since = null;
+      else if (since === null) since = now - seconds * 1000;
+      return since === null ? 0 : Math.max(0, now - since);
+    };
+  }
+
+  /**
+   * What a report says about a tab that plays sound, for the daemon to work
+   * out whether it can be seen (ADR 0055). Null if it can't be heard either.
+   */
+  function playingIn(tab, shown, win, focusedWindow) {
+    if (!shown || !tab.audible || (tab.mutedInfo && tab.mutedInfo.muted)) return null;
+    const playing = { ...shown, active: !!tab.active, focused: tab.windowId === focusedWindow };
+    const places = win ? [win.left, win.top, win.width, win.height] : [];
+    if (places.length && win.state !== "minimized" && places.every(Number.isFinite)) {
+      const [x, y, w, h] = places.map(Math.round);
+      playing.window = { x, y, w, h };
+    }
+    return playing;
+  }
+
   function bypassed(state, site) {
     const b = state && state.bypass;
     if (!b) return false;
@@ -182,7 +210,7 @@ const Clockblock = (() => {
     return m ? `${h}h${String(m).padStart(2, "0")}m` : `${h}h`;
   }
 
-  return { hostOf, siteOf, sectionOf, shownBy, videoOf, numbering, usedOf, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
+  return { hostOf, siteOf, sectionOf, shownBy, videoOf, numbering, idleClock, playingIn, usedOf, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
 })();
 
 if (typeof module !== "undefined") module.exports = Clockblock;

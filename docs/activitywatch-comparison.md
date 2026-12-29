@@ -7,7 +7,9 @@ do about it. Research only: decisions belong in the ADRs.
   at the commits listed under [Sources](#sources), all from that day; its
   latest release was v0.14.5 (2026-12-21). Its AFK logic is the same in both.
   Where the release differs, the text says so.
-- clockblock at `d10882d`.
+- clockblock at `d10882d`. Since then the away log, the rule for sound and
+  budgets that drop the last minutes were built
+  ([ADR 0055](adr/0055-away-log.md), 2026-12-29): "today" below is before that.
 - Nothing was run or measured, on either side, except
   [picture-in-picture](#picture-in-picture). Points that are conclusions
   from reading code, not something the code states, are marked *(inferred)*.

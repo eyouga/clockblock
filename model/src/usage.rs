@@ -70,6 +70,23 @@ impl Spans {
         }
     }
 
+    /// What of `[start, end)` lies outside them.
+    pub fn outside(&self, start: i64, end: i64) -> Vec<(i64, i64)> {
+        let mut out = Vec::new();
+        let mut at = start;
+        let first = self.0.partition_point(|(_, e)| *e <= start);
+        for (s, e) in self.0[first..].iter().take_while(|(s, _)| *s < end) {
+            if *s > at {
+                out.push((at, *s));
+            }
+            at = at.max(*e);
+        }
+        if at < end {
+            out.push((at, end));
+        }
+        out
+    }
+
     /// Everything in either.
     pub fn merge(&mut self, other: &Spans) {
         if other.is_empty() || self == other {
@@ -253,6 +270,16 @@ mod tests {
         }
         assert!(c.spans.len() <= MAX_SPANS);
         assert_eq!(c.used, Duration::from_secs(5000));
+    }
+
+    #[test]
+    fn what_lies_outside() {
+        let away = spans(&[(10, 20), (30, 40)]);
+        assert_eq!(away.outside(0, 50), [(0, 10), (20, 30), (40, 50)]);
+        assert_eq!(away.outside(12, 35), [(20, 30)]);
+        assert_eq!(away.outside(12, 18), []);
+        assert_eq!(away.outside(20, 30), [(20, 30)]);
+        assert_eq!(Spans::default().outside(1, 2), [(1, 2)]);
     }
 
     #[test]

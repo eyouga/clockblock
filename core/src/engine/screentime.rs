@@ -4,9 +4,10 @@
 use std::collections::hash_map::Entry;
 use std::hash::Hash;
 
-use clockblock_model::history::Keep;
+use clockblock_model::history::{Keep, What};
+use clockblock_model::usage::Spans;
 
-use super::timeline::Whose;
+use super::timeline::{Whose, spans_of};
 use super::*;
 use crate::store::{LogNo, Span};
 
@@ -38,8 +39,8 @@ impl Lane {
     }
 }
 
-/// Adds up `spans`, sorted by start, hour by hour: `keys` says what the span
-/// at an index counts for, `add` gets the time of each in each slot.
+/// Adds up `spans` hour by hour: `keys` says what the span at an index
+/// counts for, `add` gets the time of each in each slot.
 fn tally<K: Copy + Eq + Hash>(
     slots: &[Slot],
     spans: &[Span],
@@ -116,13 +117,21 @@ impl Engine {
             (Some(first), Some(last)) => self.store.spans(first.start, last.end)?,
             _ => Vec::new(),
         };
+        let away = self.recorder.absences(rows.iter().map(|(s, w)| (*s, w)));
+        let absent = spans_of(&away);
+        let nobody = Spans::default();
         let mut numbers: HashMap<Target, usize> = HashMap::new();
         let mut spans = Vec::with_capacity(rows.len());
         let mut target_of = Vec::with_capacity(rows.len());
-        for (span, target) in rows {
+        for (span, what) in rows {
+            let What::Front(target) = what else { continue };
             let next = numbers.len();
-            target_of.push(*numbers.entry(target).or_insert(next));
-            spans.push(span);
+            let n = *numbers.entry(target).or_insert(next);
+            let absent = absent.get(&span.log).unwrap_or(&nobody);
+            for (start, end) in absent.outside(span.start, span.end) {
+                target_of.push(n);
+                spans.push(Span { start, end, ..span });
+            }
         }
         let mut targets: Vec<(Target, i64)> =
             numbers.into_iter().map(|(t, n)| (t, n as i64)).collect();

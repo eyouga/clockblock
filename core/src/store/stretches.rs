@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use clockblock_model::history::{Forget, LONGEST_MS, LogInfo, Stretch};
+use clockblock_model::history::{Forget, LONGEST_MS, LogInfo, Stretch, What};
 use clockblock_model::target::Target;
 use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use super::{Result, Store};
 pub type LogNo = i64;
 pub const THIS: LogNo = 0;
 
-/// One app or site in front of one source, from start to end.
+/// One app or site in front of one source, or time away, from start to end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StretchRow {
     pub log: LogNo,
@@ -23,12 +23,12 @@ pub struct StretchRow {
     pub end_ms: i64,
     /// The device's offset from UTC then: a trip abroad shows local time.
     pub offset_secs: i32,
-    pub target: Target,
+    pub what: What,
     pub title: Option<String>,
     pub url: Option<String>,
 }
 
-/// Something in front of a device, whatever it was.
+/// When something was in front of a device, or nobody at it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub log: LogNo,
@@ -53,13 +53,23 @@ fn target_key(t: &Target) -> (&str, &str) {
     }
 }
 
-fn target(r: &Row<'_>) -> Result<Target> {
+/// The kind of an away stretch; its target is the reason.
+const AWAY: &str = "away";
+
+fn what_key(w: &What) -> (&str, &str) {
+    match w {
+        What::Front(t) => target_key(t),
+        What::Away(reason) => (AWAY, reason.as_str()),
+    }
+}
+
+fn what(r: &Row<'_>) -> Result<What> {
     let kind: String = r.get("kind")?;
     let id: String = r.get("target")?;
-    Ok(if kind == "app" {
-        Target::App { platform_id: id }
-    } else {
-        Target::Domain { host: id }
+    Ok(match kind.as_str() {
+        "app" => Target::App { platform_id: id }.into(),
+        AWAY => What::Away(id.parse().map_err(rusqlite::Error::InvalidParameterName)?),
+        _ => Target::Domain { host: id }.into(),
     })
 }
 
@@ -70,7 +80,7 @@ fn stretch(r: &Row<'_>) -> Result<Stretch> {
         start_ms: r.get("start_ms")?,
         end_ms: r.get("end_ms")?,
         offset_secs: r.get("offset_secs")?,
-        target: target(r)?,
+        what: what(r)?,
         name: None,
         title: r.get("title")?,
         url: r.get("url")?,
@@ -92,7 +102,7 @@ impl Store {
     /// Adds a stretch, or moves the end of the one it is and fills in what
     /// it lacked.
     fn put_stretch(&self, log: LogNo, s: &Stretch, unsent: bool) -> Result<()> {
-        let (kind, target) = target_key(&s.target);
+        let (kind, target) = what_key(&s.what);
         self.conn
             .prepare_cached(
                 "INSERT INTO stretches (log, uid, source, start_ms, end_ms, offset_secs, kind, \
@@ -130,7 +140,7 @@ impl Store {
             start_ms: s.start_ms,
             end_ms: s.end_ms,
             offset_secs: s.offset_secs,
-            target: s.target.clone(),
+            what: s.what.clone(),
             name: None,
             title: s.title.clone(),
             url: s.url.clone(),
@@ -163,7 +173,7 @@ impl Store {
                 start_ms: r.get("start_ms")?,
                 end_ms: r.get("end_ms")?,
                 offset_secs: r.get("offset_secs")?,
-                target: target(r)?,
+                what: what(r)?,
                 title: r.get("title")?,
                 url: r.get("url")?,
             })
@@ -172,7 +182,7 @@ impl Store {
     }
 
     /// As [`Store::stretches`], without what the titles say.
-    pub fn spans(&self, from: i64, to: i64) -> Result<Vec<(Span, Target)>> {
+    pub fn spans(&self, from: i64, to: i64) -> Result<Vec<(Span, What)>> {
         let mut st = self.conn.prepare(
             "SELECT log, start_ms, end_ms, kind, target FROM stretches \
              WHERE start_ms >= ?1 - ?3 AND start_ms < ?2 AND end_ms > ?1 \
@@ -184,7 +194,7 @@ impl Store {
                 start: r.get("start_ms")?,
                 end: r.get("end_ms")?,
             };
-            Ok((span, target(r)?))
+            Ok((span, what(r)?))
         })?
         .collect()
     }
@@ -206,11 +216,12 @@ impl Store {
             })
     }
 
-    /// When the first stretch began, of one device or of all.
+    /// When something was first in front, of one device or of all.
     pub fn first_stretch(&self, log: Option<LogNo>) -> Result<Option<i64>> {
         self.conn
             .query_row(
-                "SELECT start_ms FROM stretches WHERE ?1 IS NULL OR log = ?1 \
+                "SELECT start_ms FROM stretches \
+                 WHERE (?1 IS NULL OR log = ?1) AND kind <> 'away' \
                  ORDER BY start_ms LIMIT 1",
                 [log],
                 |r| r.get(0),
@@ -347,15 +358,17 @@ impl Store {
     // ---- to and from the server ---------------------------------------------------
 
     /// This device's stretches the server doesn't have as they are, the
-    /// latest first, with the names of apps.
-    pub fn unsent_stretches(&self, max: usize) -> Result<Vec<Stretch>> {
+    /// latest first, with the names of apps. Without `away`, for a server
+    /// that doesn't know them, away stretches wait.
+    pub fn unsent_stretches(&self, max: usize, away: bool) -> Result<Vec<Stretch>> {
         self.conn
             .prepare(&format!(
                 "SELECT {COLUMNS}, n.name FROM stretches s {TEXTS} \
                  LEFT JOIN app_names n ON s.kind = 'app' AND n.platform_id = s.target \
-                 WHERE s.unsent = 1 ORDER BY s.start_ms DESC LIMIT ?1"
+                 WHERE s.unsent = 1 AND (?2 OR s.kind <> 'away') \
+                 ORDER BY s.start_ms DESC LIMIT ?1"
             ))?
-            .query_map([max as i64], |r| {
+            .query_map(params![max as i64, away], |r| {
                 Ok(Stretch {
                     name: r.get("name")?,
                     ..stretch(r)?
@@ -364,10 +377,12 @@ impl Store {
             .collect()
     }
 
-    pub fn any_unsent(&self) -> Result<bool> {
+    /// Whether there are any, apart from the row `but`.
+    pub fn any_unsent(&self, away: bool, but: Option<i64>) -> Result<bool> {
         self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM stretches WHERE unsent = 1)",
-            [],
+            "SELECT EXISTS (SELECT 1 FROM stretches \
+             WHERE unsent = 1 AND (?1 OR kind <> 'away') AND id IS NOT ?2)",
+            params![away, but],
             |r| r.get(0),
         )
     }
@@ -393,7 +408,7 @@ impl Store {
     /// A stretch of another device.
     pub fn put_copy(&self, log: LogNo, s: &Stretch) -> Result<()> {
         self.put_stretch(log, s, false)?;
-        if let (Target::App { platform_id }, Some(name)) = (&s.target, &s.name) {
+        if let (Some(Target::App { platform_id }), Some(name)) = (s.what.front(), &s.name) {
             self.put_app_name(platform_id, name)?;
         }
         Ok(())
@@ -479,6 +494,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use clockblock_model::away::AwayReason;
+
     use super::*;
 
     const OWN: Uuid = Uuid::from_u128(1);
@@ -491,7 +508,7 @@ mod tests {
             start_ms,
             end_ms,
             offset_secs: 0,
-            target: Target::domain(host),
+            what: Target::domain(host).into(),
             title: Some(format!("{host} says")),
             url: None,
         }
@@ -504,7 +521,7 @@ mod tests {
             start_ms,
             end_ms,
             offset_secs: 0,
-            target: Target::app("org.example.maps"),
+            what: Target::app("org.example.maps").into(),
             name: Some("Maps".into()),
             title: Some("Home".into()),
             url: None,
@@ -585,25 +602,25 @@ mod tests {
         let (s, _) = with_phone();
         let id = s.add_stretch(&row("b.org", 300, 400)).unwrap();
         s.put_app_name("org.example.maps", "Plans").unwrap();
-        let sent = s.unsent_stretches(10).unwrap();
+        let sent = s.unsent_stretches(10, true).unwrap();
         // The latest first, and none of the phone's.
         let starts: Vec<_> = sent.iter().map(|x| x.start_ms).collect();
         assert_eq!(starts, [300, 100]);
-        assert_eq!(s.unsent_stretches(1).unwrap().len(), 1);
+        assert_eq!(s.unsent_stretches(1, true).unwrap().len(), 1);
         // One goes on while it is sent.
         s.extend_stretch(id, 450).unwrap();
         for x in &sent {
             s.stretch_sent(x.id, x.start_ms, x.end_ms).unwrap();
         }
-        let left = s.unsent_stretches(10).unwrap();
+        let left = s.unsent_stretches(10, true).unwrap();
         assert_eq!((left.len(), left[0].end_ms), (1, 450));
         s.stretch_sent(left[0].id, 300, 450).unwrap();
-        assert!(!s.any_unsent().unwrap());
+        assert!(!s.any_unsent(true, None).unwrap());
         // The rest of a stretch the server has, it has too.
         s.forget(&forget(None, 120, 130), OWN).unwrap();
-        assert!(!s.any_unsent().unwrap());
+        assert!(!s.any_unsent(true, None).unwrap());
         s.send_all_again().unwrap();
-        assert_eq!(s.unsent_stretches(10).unwrap().len(), 3);
+        assert_eq!(s.unsent_stretches(10, true).unwrap().len(), 3);
     }
 
     #[test]
@@ -620,6 +637,35 @@ mod tests {
         s.drop_copies().unwrap();
         assert_eq!(all(&s), [(0, 100, 200, true)]);
         assert!(s.logs().unwrap().is_empty() && s.app_names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn time_away_is_kept_with_the_rest() {
+        let (s, no) = with_phone();
+        let away = StretchRow {
+            what: What::Away(AwayReason::Locked),
+            title: None,
+            ..row("", 50, 120)
+        };
+        s.add_stretch(&away).unwrap();
+        assert_eq!(s.stretches(0, 100).unwrap(), [away]);
+        assert_eq!(s.spans(0, 60).unwrap()[0].1, What::Away(AwayReason::Locked));
+        assert_eq!(s.first_stretch(None).unwrap(), Some(100));
+        // A server that doesn't know it isn't told.
+        assert_eq!(s.unsent_stretches(10, true).unwrap().len(), 2);
+        assert_eq!(s.unsent_stretches(10, false).unwrap().len(), 1);
+        s.stretch_sent(s.unsent_stretches(10, false).unwrap()[0].id, 100, 200)
+            .unwrap();
+        assert!(s.any_unsent(true, None).unwrap() && !s.any_unsent(false, None).unwrap());
+        // Deleting an app or site leaves it, a period takes its part.
+        let site = Forget {
+            target: Some(Target::domain("a.org")),
+            ..forget(None, 0, 1000)
+        };
+        assert_eq!(s.forget(&site, OWN).unwrap(), 1);
+        assert_eq!(all(&s), [(0, 50, 120, false), (no, 150, 250, true)]);
+        assert_eq!(s.forget(&forget(None, 100, 1000), OWN).unwrap(), 2);
+        assert_eq!(all(&s), [(0, 50, 100, false)]);
     }
 
     #[test]

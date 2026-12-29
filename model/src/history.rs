@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use uuid::Uuid;
 
+use crate::away::AwayReason;
 use crate::target::Target;
 
 const YEAR: u32 = 365;
@@ -98,8 +99,66 @@ pub const LONGEST_MS: i64 = 12 * 3_600_000;
 pub const TITLE_CHARS: usize = 300;
 pub const URL_CHARS: usize = 1000;
 
-/// One app or site in front of one source of a device, from start to end.
-/// Times are on the server's clock.
+/// What a stretch says.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "Kind", into = "Kind")]
+pub enum What {
+    /// This was in front of a source.
+    Front(Target),
+    /// Nobody was there ([ADR 0055](../../docs/adr/0055-away-log.md)).
+    Away(AwayReason),
+}
+
+impl What {
+    pub fn front(&self) -> Option<&Target> {
+        match self {
+            What::Front(t) => Some(t),
+            What::Away(_) => None,
+        }
+    }
+
+    pub fn is_away(&self) -> bool {
+        self.front().is_none()
+    }
+}
+
+impl From<Target> for What {
+    fn from(t: Target) -> Self {
+        What::Front(t)
+    }
+}
+
+/// [`What`] on the wire: `Target` with one kind more.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+enum Kind {
+    App { platform_id: String },
+    Domain { host: String },
+    Away { reason: AwayReason },
+}
+
+impl From<Kind> for What {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::App { platform_id } => Target::App { platform_id }.into(),
+            Kind::Domain { host } => Target::Domain { host }.into(),
+            Kind::Away { reason } => What::Away(reason),
+        }
+    }
+}
+
+impl From<What> for Kind {
+    fn from(w: What) -> Self {
+        match w {
+            What::Front(Target::App { platform_id }) => Kind::App { platform_id },
+            What::Front(Target::Domain { host }) => Kind::Domain { host },
+            What::Away(reason) => Kind::Away { reason },
+        }
+    }
+}
+
+/// One app or site in front of one source of a device, or time nobody was
+/// at the device, from start to end. Times are on the server's clock.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stretch {
     /// Chosen by the device that recorded it. With the start it names the
@@ -112,7 +171,7 @@ pub struct Stretch {
     /// The device's offset from UTC then.
     pub offset_secs: i32,
     #[serde(flatten)]
-    pub target: Target,
+    pub what: What,
     /// What its device calls the app: others may not have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -142,17 +201,19 @@ pub struct Forget {
 }
 
 impl Forget {
-    fn touches(&self, log: Uuid, s: &Stretch) -> bool {
+    /// Whether it changes a stretch in `log`.
+    pub fn touches(&self, log: Uuid, what: &What, start_ms: i64, end_ms: i64) -> bool {
         self.log.is_none_or(|l| l == log)
-            && self.target.as_ref().is_none_or(|t| *t == s.target)
-            && s.start_ms < self.to_ms
-            && s.end_ms > self.from_ms
+            && (self.target.is_none() || self.target.as_ref() == what.front())
+            && !(self.titles_only && what.is_away())
+            && start_ms < self.to_ms
+            && end_ms > self.from_ms
     }
 
     /// What is left of a stretch in `log`, as up to three parts: before
     /// the period, in it (without its texts, for `titles_only`), after it.
     pub fn cut(&self, log: Uuid, s: Stretch) -> Vec<Stretch> {
-        if !self.touches(log, &s) {
+        if !self.touches(log, &s.what, s.start_ms, s.end_ms) {
             return vec![s];
         }
         let (from, to) = (self.from_ms.max(s.start_ms), self.to_ms.min(s.end_ms));
@@ -204,6 +265,10 @@ pub struct Status {
     pub kept: Keep,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortens_at_ms: Option<i64>,
+    /// The server takes away stretches. One that says nothing would refuse
+    /// a request with any.
+    #[serde(default)]
+    pub away: bool,
     /// Grows with every change.
     pub version: i64,
     /// Another value than before: send again what there is.
@@ -248,6 +313,10 @@ pub struct Request {
     /// The device keeps nothing older.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<i64>,
+    /// The device knows away stretches. One that doesn't would count time
+    /// away as use: it gets the others with that time cut out.
+    #[serde(default)]
+    pub away: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -347,7 +416,7 @@ mod tests {
             start_ms,
             end_ms,
             offset_secs: 3600,
-            target: Target::app("com.example.mail"),
+            what: Target::app("com.example.mail").into(),
             name: Some("Mail".into()),
             title: Some("Inbox".into()),
             url: None,
@@ -399,6 +468,16 @@ mod tests {
             times(&target("com.example.mail").cut(ME, stretch(10, 20))),
             []
         );
+        // An app that is deleted leaves the time away, a period doesn't.
+        let away = Stretch {
+            what: What::Away(AwayReason::NoInput),
+            ..stretch(10, 20)
+        };
+        assert_eq!(
+            times(&target("com.example.mail").cut(ME, away.clone())),
+            all
+        );
+        assert_eq!(times(&forget(12, 30).cut(ME, away)), [(10, 12)]);
         let titles = Forget {
             titles_only: true,
             ..forget(12, 15)
@@ -415,10 +494,18 @@ mod tests {
         let text = r#"{"id":7,"source":"zen","start_ms":1,"end_ms":2,"offset_secs":0,
             "kind":"domain","host":"example.org","later":true}"#;
         let s: Stretch = serde_json::from_str(text).unwrap();
-        assert_eq!(s.target, Target::domain("example.org"));
+        assert_eq!(s.what, Target::domain("example.org").into());
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["kind"], "domain");
         assert!(v.get("title").is_none(), "{v}");
+        let text = r#"{"id":8,"source":"macos","start_ms":1,"end_ms":2,"offset_secs":0,
+            "kind":"away","reason":"screen_off"}"#;
+        let s: Stretch = serde_json::from_str(text).unwrap();
+        assert_eq!(s.what, What::Away(AwayReason::ScreenOff));
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
     }
 
     #[test]
@@ -432,12 +519,13 @@ mod tests {
             "status": { "detail": "2y", "titles": true, "max_detail": "90d",
                         "titles_allowed": false, "kept": "2y", "version": 3, "epoch": nil },
             "server_time_ms": 0, "logs": [], "forget": [], "next": 3, "more": false,
-            "stretches": [of("domain"), of("television")], "later": 1,
+            "stretches": [of("domain"), of("television"), of("away")], "later": 1,
         }))
         .unwrap();
         assert_eq!(a.stretches.len(), 1);
         assert_eq!(a.status.limit(), Keep::Days(90));
         assert!(!a.status.takes_titles());
+        assert!(!a.status.away, "an older server doesn't say");
     }
 
     proptest::proptest! {

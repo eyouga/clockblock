@@ -29,6 +29,16 @@ Two layers:
 
 Filtering happens at the `ActivitySource` (never collected if disallowed).
 
+**When nobody was there** ([ADR 0055](adr/0055-away-log.md)): the timeline has
+from when to when, and whether the device was locked, its screen off, or
+nobody touched it. It is kept, shared and deleted like the rest. What was
+typed or clicked is never seen, only how long ago.
+
+**Where windows are**: while a browser tab plays sound, the Mac helper tells the
+daemon on the same Mac the position and size of the windows on the screen, to
+work out whether the tab can be seen. It names only the browser among them and
+reads no titles. Nothing of it is stored or sent.
+
 **What Android's accessibility services see.** Two, each with its own switch
 in Android's settings:
 - *Clockblock* learns which app is in front. Android gives it no access to
@@ -65,8 +75,8 @@ each rule that earns time, what it counted, with the start and end of each stret
 `combined: false` sends no time. Neither names an app or site that was used.
 
 **Once the user shares their timeline** (ADR 0043) also: each app and site
-that was in front, from when to when, and, unless they leave them out, window
-titles and page addresses. The server keeps it for ever unless the user or
+that was in front, from when to when, when nobody was there, and, unless they
+leave them out, window titles and page addresses. The server keeps it for ever unless the user or
 the admin chooses less, and passes it to the user's other devices, which keep
 a year by default. So:
 - whoever can read the server's database or its backups can read the user's

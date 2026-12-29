@@ -703,6 +703,12 @@ components:
           description: Grows with every change of the history.
           type: integer
           format: int64
+        away:
+          description: |
+            Stretches of kind `away` are taken. A server that doesn't say so
+            refuses a request with any.
+          type: boolean
+          default: false
         epoch:
           description: |
             When this is not what it was, the device sends again everything
@@ -721,10 +727,28 @@ components:
         host:
           description: With `domain`; a site, `host` or `host/section`.
           type: string
+    HistoryAway:
+      description: Nobody was at the device, whatever was in front.
+      type: object
+      required: [kind, reason]
+      properties:
+        kind:
+          enum: [away]
+        reason:
+          description: |
+            `no_input` is recorded from a minute on and lies over what was in
+            front, which goes on: who reads takes it off, by default from 3
+            minutes on. Behind `locked` and `screen_off` nothing is in front.
+            Stretches that touch are one absence.
+          enum: [no_input, locked, screen_off]
     Stretch:
-      description: One app or site in front of one source, from start to end.
+      description: |
+        One app or site in front of one source, or nobody there, from start
+        to end.
       allOf:
-        - $ref: "#/components/schemas/HistoryTarget"
+        - oneOf:
+            - $ref: "#/components/schemas/HistoryTarget"
+            - $ref: "#/components/schemas/HistoryAway"
         - type: object
           required: [id, source, start_ms, end_ms, offset_secs]
           properties:
@@ -822,6 +846,12 @@ components:
           description: The device keeps nothing that ended before.
           type: integer
           format: int64
+        away:
+          description: |
+            The device knows stretches of kind `away`. One that doesn't gets
+            none, and the others with that time cut out.
+          type: boolean
+          default: false
     HistoryResponse:
       type: object
       required: [status, server_time_ms, logs, forget, stretches, next, more]

@@ -60,6 +60,7 @@ impl T {
                 kind,
                 state,
                 targets,
+                ..ActivityReport::default()
             })
             .unwrap();
     }
@@ -99,17 +100,17 @@ impl T {
     fn seen(&mut self) -> Vec<(String, String, i64, i64)> {
         self.rows()
             .into_iter()
-            .map(|r| {
-                let what = match r.target {
-                    Target::App { platform_id } => platform_id,
-                    Target::Domain { host } => host,
+            .filter_map(|r| {
+                let what = match r.what.front()? {
+                    Target::App { platform_id } => platform_id.clone(),
+                    Target::Domain { host } => host.clone(),
                 };
-                (
+                Some((
                     what,
                     r.title.unwrap_or_default(),
                     (r.start_ms - START) / 1000,
                     (r.end_ms - START) / 1000,
-                )
+                ))
             })
             .collect()
     }
@@ -302,7 +303,7 @@ fn a_browsers_window_title_is_never_kept() {
     let site = rows.iter().find(|r| r.source == "zen").unwrap();
     assert_eq!(site.title.as_deref(), Some("serde"));
     assert_eq!(site.url.as_deref(), Some("https://docs.rs/serde"));
-    assert_eq!(site.target, Target::domain("docs.rs"));
+    assert_eq!(site.what, Target::domain("docs.rs").into());
 }
 
 #[test]

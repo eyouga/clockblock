@@ -117,7 +117,7 @@ impl Two {
             .iter()
             .map(|s| {
                 let s = &s.stretch;
-                let what = split(&s.target).1.to_owned();
+                let what = split_what(&s.what).1.to_owned();
                 (what, ago(s.start_ms), ago(s.end_ms), s.title.is_some())
             })
             .collect();
@@ -577,4 +577,83 @@ async fn every_sync_says_how_things_stand() {
     assert_eq!(v["max_detail"], "forever");
     let nobody = status(&**db, UserId(Uuid::new_v4()), &t.limits).await;
     assert_eq!(nobody.unwrap().detail, None);
+}
+
+impl Two {
+    /// Nobody there from `from` to `to`, in minutes before now.
+    fn away(&self, id: i64, reason: &str, from: i64, to: i64) -> Value {
+        let now = self.w.ms();
+        json!({ "id": id, "source": "macos", "start_ms": now - from * MIN,
+                "end_ms": now - to * MIN, "offset_secs": 7200, "kind": "away",
+                "reason": reason })
+    }
+}
+
+#[tokio::test]
+async fn time_away_goes_to_those_that_know_of_it() {
+    let mut t = two().await;
+    let day = [
+        t.on(1, "a.org", 60, 30),
+        t.away(2, "no_input", 50, 40),
+        // Not away: too short.
+        t.away(3, "no_input", 36, 34),
+        // The screen went off by itself.
+        t.away(4, "no_input", 32, 30),
+        t.away(5, "screen_off", 30, 20),
+        t.on(6, "b.org", 20, 10),
+    ];
+    let r = t.mac(json!({ "away": true, "stretches": day })).await;
+    assert!(r.status.away);
+
+    let all = t.phone(json!({ "away": true, "after": 0 })).await;
+    let away = |what: &str, from, to| (what.to_owned(), from, to, false);
+    assert_eq!(
+        t.got(&all),
+        [
+            got("a.org", 60, 30),
+            away("no_input", 50, 40),
+            away("no_input", 36, 34),
+            away("no_input", 32, 30),
+            away("screen_off", 30, 20),
+            got("b.org", 20, 10),
+        ]
+    );
+    // One that takes everything as use gets what was use.
+    let old = t.phone(json!({ "after": 0 })).await;
+    let there = [
+        got("a.org", 60, 50),
+        got("a.org", 40, 32),
+        got("b.org", 20, 10),
+    ];
+    assert_eq!(t.got(&old), there);
+    assert_eq!((old.next, old.more), (all.next, false));
+
+    // It is deleted with the rest, but not with a site or the titles.
+    let mut site = t.deleted(100, 0);
+    site["target"] = json!({ "kind": "domain", "host": "a.org" });
+    let mut titles = t.deleted(100, 0);
+    titles["titles_only"] = json!(true);
+    t.phone(json!({ "forget": [site, titles] })).await;
+    assert_eq!(t.w.count("history_stretches WHERE kind = 'away'").await, 4);
+    let f = t.deleted(45, 25);
+    t.phone(json!({ "forget": [f] })).await;
+    let all = t.phone(json!({ "away": true, "after": 0 })).await;
+    assert_eq!(
+        t.got(&all)[..2],
+        [away("no_input", 50, 45), away("screen_off", 25, 20)]
+    );
+}
+
+#[tokio::test]
+async fn time_away_says_nothing_else() {
+    let mut t = two().await;
+    let mut a = t.away(1, "locked", 30, 20);
+    a["title"] = json!("a title");
+    a["url"] = json!("https://a.org");
+    a["name"] = json!("An app");
+    t.mac(json!({ "away": true, "stretches": [a] })).await;
+    let r = t.phone(json!({ "away": true })).await;
+    let s = &r.stretches[0].stretch;
+    assert_eq!((&s.name, &s.title, &s.url), (&None, &None, &None));
+    assert_eq!(t.w.count("history_apps").await, 0);
 }

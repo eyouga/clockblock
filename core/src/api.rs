@@ -189,6 +189,7 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                     "state_changed": changed,
                     "titles": engine.wants_titles(),
                     "full_addresses": engine.full_addresses(),
+                    "windows_of": engine.wants_windows(),
                 }),
                 events: if changed {
                     vec![Event::state(engine)]
@@ -344,6 +345,7 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                 keep,
                 titles: optional(params, "titles", Value::as_bool)?,
                 full_addresses,
+                away_after_secs: optional(params, "away_after_secs", Value::as_u64)?,
             })?;
             Reply::just(to_json(&engine.timeline_settings()?))
         }
@@ -652,5 +654,61 @@ mod tests {
             .unwrap()
             .result;
         assert_eq!(gone["deleted"], 1);
+    }
+
+    #[test]
+    fn time_away_through_the_api() {
+        let (clock, mut e) = engine();
+        let mut ask = |method: &str, params: Value| call(&mut e, method, &params);
+        let mail = json!({ "kind": "app", "platform_id": "mail" });
+        let helper = |more: Value| {
+            let mut r = json!({ "source": "macos", "kind": "app", "state": "active",
+                                "targets": [mail] });
+            for (k, v) in more.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            r
+        };
+        let r = ask("activity.report", helper(json!({ "idle_ms": 0 }))).unwrap();
+        assert_eq!(r.result["windows_of"], json!([]));
+        // A video beside it: where are the browser's windows?
+        let zen = json!({ "source": "zen", "kind": "browser", "state": "active", "idle_ms": 0,
+            "playing": [ { "kind": "domain", "host": "video.org", "active": true,
+                           "window": { "x": 500, "y": 0, "w": 500, "h": 800 } } ] });
+        let r = ask("activity.report", zen.clone()).unwrap();
+        let wanted = r.result["windows_of"].as_array().unwrap().clone();
+        assert!(!wanted.is_empty());
+        let screens = json!({ "displays": [ { "x": 0, "y": 0, "w": 1000, "h": 800 } ],
+            "windows": [ { "x": 0, "y": 0, "w": 500, "h": 800 },
+                         { "x": 500, "y": 0, "w": 500, "h": 800, "app": wanted[0] } ] });
+        let seen = helper(json!({ "idle_ms": 0, "screens": screens }));
+        for _ in 0..5 {
+            ask("activity.report", seen.clone()).unwrap();
+            ask("activity.report", zen.clone()).unwrap();
+            clock.advance(Duration::from_secs(5));
+        }
+        let gone = helper(json!({ "state": "afk", "idle_ms": 5000, "away": "locked" }));
+        for _ in 0..5 {
+            ask("activity.report", gone.clone()).unwrap();
+            clock.advance(Duration::from_secs(5));
+        }
+        ask("activity.report", helper(json!({ "idle_ms": 0 }))).unwrap();
+        let day = ask("timeline.get", json!({ "min_secs": 1 }))
+            .unwrap()
+            .result;
+        let blocks: Vec<_> = day["blocks"].as_array().unwrap().iter().collect();
+        assert_eq!(blocks.len(), 2, "{day}");
+        assert!(blocks.iter().all(|b| b["secs"] == 25));
+        assert_eq!(
+            day["away"],
+            json!([ { "device": "this", "reason": "locked", "secs": 25,
+                "start_ms": 1_797_238_825_001_i64, "end_ms": 1_797_238_850_000_i64 } ])
+        );
+        let s = ask("timeline.configure", json!({ "away_after_secs": 600 }));
+        assert_eq!(s.unwrap().result["away_after_secs"], 600);
+        for wrong in [json!(5), json!("10m"), json!(-1)] {
+            let r = ask("timeline.configure", json!({ "away_after_secs": wrong }));
+            assert!(r.is_err());
+        }
     }
 }
