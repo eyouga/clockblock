@@ -296,17 +296,20 @@ func budgetText(_ b: JSON) -> String {
     return "\(used) of \(limit) video\(limit == 1 ? "" : "s")"
 }
 
-/// "+10 min · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…",
+/// "+10 min · 12 min from before · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…",
 /// for one of a budget's `earning`.
 func earningText(_ e: JSON) -> String {
     let n = { (k: String) in e[k].int ?? 0 }
     let earned = n("earned_secs"), every = max(1, n("every")), done = n("done") % every
     let have = earned > 0 ? "+\(humanDuration(earned))" : nil
-    if earned >= n("at_most_secs") { return "\(have ?? "") · all there is to earn" }
+    let kept = n("kept_secs") > 0 ? "\(humanDuration(n("kept_secs"))) from before" : nil
+    // Said before someone saves up for nothing (ADR 0053).
+    let full = e["keep_secs"].int.flatMap { n("later_secs") >= $0 ? "more doesn’t stay: \(humanDuration($0)) is the most" : nil }
+    if earned >= n("at_most_secs") { return [have, kept, "all there is to earn"].compactMap { $0 }.joined(separator: " · ") }
     let more = min(n("gives_secs"), n("at_most_secs") - earned)
     let toward = e["unit"].string.map { "\(done) of \(every) \($0)" } ?? "\(humanDuration(done)) of \(humanDuration(every))"
     let next = "\(toward) toward \(humanDuration(more)) more"
-    return [have, next].compactMap { $0 }.joined(separator: " · ")
+    return [have, kept, next, full].compactMap { $0 }.joined(separator: " · ")
 }
 
 struct BudgetRow: View {

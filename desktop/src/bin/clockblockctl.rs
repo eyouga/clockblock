@@ -787,6 +787,15 @@ fn print_status(v: &Value) {
                     dur(n("at_most_secs")),
                     dur(n("gives_secs")),
                 );
+                if let Some(keep) = e["keep_secs"].as_u64() {
+                    println!(
+                        "  {:<28} {:>6} kept from before; {} stay for later, at most {}",
+                        "",
+                        dur(n("kept_secs")),
+                        dur(n("later_secs")),
+                        dur(keep),
+                    );
+                }
             }
         }
     }

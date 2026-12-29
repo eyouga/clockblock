@@ -478,6 +478,44 @@ rules:
     assert_eq!((limit(&mac), limit(&phone)), (40, 40));
 }
 
+/// What is left over stays on every device, also on one that wasn't there when
+/// it was earned (ADR 0053).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_time_is_the_same_everywhere() {
+    let s = server().await;
+    let bundle = r#"
+format: clockblock.bundle/v1
+rules:
+  - id: video
+    type: budget
+    spec: { targets: [ { domain: youtube.com } ], limit: 30m }
+  - id: reading
+    type: earning
+    spec: { budget: video, targets: [ { domain: bsky.app } ], every: 10m, gives: 10m, at_most: 1h, keep: 15m }
+"#;
+    let (mac, phone, tablet) = (s.core(bundle), s.core(bundle), s.core(bundle));
+    s.enroll(&mac, "biggie").await;
+    sync_now(&mac).await;
+    s.enroll(&phone, "tupac").await;
+    sync_now(&phone).await;
+    let limit = |c: &Core| c.lock().unwrap().status().budgets[0].limit_secs / 60;
+    let day = Duration::from_secs(24 * 3600);
+    s.clock.advance(day);
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    pass(&s, 12, &[using(&mac), idle(&phone)]).await;
+    pass(&s, 10, &[idle(&mac), using(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((limit(&mac), limit(&phone)), (50, 50));
+    s.clock.advance(day * 3);
+    s.enroll(&tablet, "nas").await;
+    pass(&s, 2, &[idle(&mac), idle(&phone), idle(&tablet)]).await;
+    assert_eq!(
+        (limit(&mac), limit(&phone), limit(&tablet)),
+        (45, 45, 45),
+        "15 of 20 minutes stay"
+    );
+}
+
 /// 10 cards on one device and 10 on the other make 20 (ADR 0046).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn results_on_both_add_up() {

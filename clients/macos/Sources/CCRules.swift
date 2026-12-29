@@ -422,9 +422,25 @@ struct EarningFields: View {
             }
             DurationStepper(title: "Gives", seconds: $spec.seconds("gives", default: 300))
             DurationStepper(title: "At most", seconds: $spec.seconds("at_most", default: 1800))
-            Text("It lasts as long as the budget's day or week, and only raises that budget: schedules, focus and other budgets still hold.")
+            // Hours keep nothing (ADR 0053).
+            if keeps.wrappedValue || m.rule(spec["budget"].string ?? "")["spec"]["window"].string != "hour" {
+                Toggle("Keep what is left over", isOn: keeps)
+            }
+            if keeps.wrappedValue {
+                DurationStepper(title: "Keep at most", seconds: Binding(
+                    get: { $spec.seconds("keep", default: 3600).wrappedValue },
+                    set: { if keeps.wrappedValue { spec["keep"] = .string(durationText($0)) } }))
+            }
+            Text("""
+                 It only raises that budget: schedules, focus and other budgets still hold. What is left over ends with the \
+                 budget’s day or week, unless you keep it: then it stays for up to two weeks.
+                 """)
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private var keeps: Binding<Bool> {
+        Binding(get: { !spec["keep"].isNull }, set: { spec["keep"] = $0 ? .string("1h") : .null })
     }
 
     /// Time (null), the approved apps, and what the rule has now: its app may

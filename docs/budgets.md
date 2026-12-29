@@ -49,7 +49,9 @@ has the whole limit.
 [ADR 0046](adr/0046-earned-time-progress-api.md). An `earning` rule counts the
 time on its targets, or the results an app reports, like a combined budget does, in the window of the budget
 it names. Devices are added up first, then divided by `every`. The limit is
-worked out from that whenever it is needed; nothing about it is stored.
+worked out from that whenever it is needed; nothing about it is stored. That
+goes for time that is kept too ([ADR 0053](adr/0053-kept-time.md)): each window
+takes what the one before left over, from two weeks back on.
 
 ### Videos
 [ADR 0047](adr/0047-budgets-by-number-of-videos.md). A budget with
@@ -116,7 +118,7 @@ time over the limit, and the next window starts fresh.
 | `overuse` | Behaviour |
 |---|---|
 | `report` | Overuse shown in history/UI, holders of `receive_alerts` alerted if configured; next window starts fresh |
-| `debt` (default) | Overuse added to `debt_ledger`, reduces following window(s) budget |
+| `debt` (default) | Overuse reduces following window(s) budget, worked out from the counters like [kept time](adr/0053-kept-time.md) |
 
 Debt options:
 - `debt_max_per_window` (default 50 % of limit): never take more than this

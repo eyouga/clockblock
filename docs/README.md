@@ -81,3 +81,4 @@ Read in this order:
 | [0050](adr/0050-extras-of-the-phone.md) | Counter, reminders, widget, apps to open instead, and turning back |
 | [0051](adr/0051-budgets-per-hour.md) | Budgets per hour |
 | [0052](adr/0052-focus-quiet-and-gray.md) | During focus: Do Not Disturb, and black and white |
+| [0053](adr/0053-kept-time.md) | Kept time follows from the counters |

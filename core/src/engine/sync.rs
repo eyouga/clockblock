@@ -17,7 +17,7 @@ use clockblock_model::ids::LineageId;
 use clockblock_model::localtime::{Window, window_parts, window_start};
 use clockblock_model::rules::{Rule, RuleDef, RuleSpec};
 use clockblock_model::scope::{self, Desired, ItemKind, Scope};
-use clockblock_model::time::Timestamp;
+use clockblock_model::time::{MonotonicNanos, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -51,6 +51,9 @@ const UNREADABLE: &str = "sync.unreadable";
 /// server takes (`MAX_BATCH`, `SYNC_BODY_LIMIT`).
 const MAX_WINDOWS: usize = 500;
 const MAX_SPANS_SENT: usize = 20_000;
+/// How often to ask again for the closed windows kept time follows from: a
+/// device that was offline may have told the server more about them.
+const KEPT_EVERY: Duration = Duration::from_secs(600);
 const KEYS: &[&str] = &[
     URL,
     TOKEN,
@@ -79,6 +82,8 @@ pub(super) struct SyncClock {
     heard: Option<(Timestamp, i64)>,
     /// From an earlier run: the server's clock less this device's.
     offset_ms: i64,
+    /// When the windows kept time follows from were last heard of.
+    kept: Option<MonotonicNanos>,
 }
 
 impl SyncClock {
@@ -157,6 +162,8 @@ pub struct Outgoing {
     /// This device's time in each budget window sent.
     usage: HashMap<WindowKey, Duration>,
     resets: Vec<i64>,
+    /// Whether the windows kept time follows from are among them.
+    kept: bool,
     /// History exchanges over by then.
     history_answers: u64,
 }
@@ -513,7 +520,14 @@ impl Engine {
             // The whole scope goes with the join: queued edits are in it.
             body["join"] = self.join_payload()?;
         }
-        let (entries, usage) = self.usage_payload(now);
+        let earlier = self.earlier_windows(now);
+        let kept = self
+            .sync_clock
+            .kept
+            .is_none_or(|t| now.mono.saturating_since(t) >= KEPT_EVERY)
+            || earlier.iter().any(|k| self.unheard(k));
+        let (entries, usage) =
+            self.usage_payload(now, if kept { earlier } else { BTreeSet::new() });
         body["usage"] = Value::Array(entries);
         let resets = self.store.usage_resets()?;
         if !resets.is_empty() {
@@ -532,8 +546,14 @@ impl Engine {
             ops: ops.into_iter().map(|(seq, _, _)| seq).collect(),
             usage,
             resets: resets.into_iter().map(|(seq, _, _)| seq).collect(),
+            kept,
             history_answers: self.history_clock.answers,
         }))
+    }
+
+    /// Whether what other devices counted in a window isn't here yet.
+    fn unheard(&self, k: &WindowKey) -> bool {
+        self.usage.get(k).is_none_or(|u| u.shared.is_none())
     }
 
     /// The counters every device adds to: of combined budgets, and of what
@@ -564,10 +584,42 @@ impl Engine {
         })
     }
 
+    /// The closed windows from which follows what is kept of earned time
+    /// ([ADR 0053](../../../docs/adr/0053-kept-time.md)).
+    fn earlier_windows(&self, now: Timestamp) -> BTreeSet<WindowKey> {
+        let combined = self.combined_rules();
+        self.with_ctx(now, |rs, ctx| {
+            let mut out = BTreeSet::new();
+            for r in rs.rules.iter().filter(|r| r.def.enabled) {
+                let (RuleSpec::Budget(b), Some(open)) = (&r.def.spec, rs.count_window(r, ctx))
+                else {
+                    continue;
+                };
+                let earning: Vec<_> = rs.earning_for(&r.def.id).collect();
+                if earning.iter().all(|(_, e)| e.keep.is_none()) {
+                    continue;
+                }
+                let counters = earning.iter().map(|(e, _)| e.counter());
+                let counters: Vec<LineageId> = counters
+                    .chain([r.counter()])
+                    .filter(|c| combined.contains(c))
+                    .collect();
+                for w in b.window.earlier(open) {
+                    out.extend(counters.iter().map(|c| (*c, w)));
+                }
+            }
+            out
+        })
+    }
+
     /// This device's counters, whole ([ADR 0042](../../../docs/adr/0042-combined-budgets.md)):
-    /// every open window, and closed ones the server has not heard the end
-    /// of. Spans only where they are news.
-    fn usage_payload(&self, now: Timestamp) -> (Vec<Value>, HashMap<WindowKey, Duration>) {
+    /// every open window, the `earlier` ones, and closed ones the server has
+    /// not heard the end of. Spans only where they are news.
+    fn usage_payload(
+        &self,
+        now: Timestamp,
+        earlier: BTreeSet<WindowKey>,
+    ) -> (Vec<Value>, HashMap<WindowKey, Duration>) {
         let ms = |d: Duration| d.as_millis() as u64;
         let open = self.open_windows(now);
         let combined = self.combined_rules();
@@ -579,7 +631,9 @@ impl Engine {
             .filter(|((l, w), _)| combined.contains(l) && window_parts(*w).0 >= from)
             .filter(|(_, u)| ms(u.own.used) > u.shared.map_or(0, |s| ms(s.own)))
             .map(|(k, _)| *k)
+            .filter(|k| !earlier.contains(k))
             .collect();
+        closed.extend(earlier.difference(&open));
         closed.sort_unstable_by_key(|(l, w)| (std::cmp::Reverse(window_parts(*w)), *l));
         // The server refuses a sync that is too large, and it would be as
         // large the next time: what doesn't fit goes with that one.
@@ -769,6 +823,9 @@ impl Engine {
         self.heard_of_history(history, out.history_answers)?;
         // Before the scope: it may move this time to other lineages.
         self.take_usage(out, a.usage.as_deref().unwrap_or_default());
+        if out.kept {
+            self.sync_clock.kept = Some(now.mono);
+        }
         self.flush()?;
         self.recompute(now, false)?;
         let mut report = SyncReport {
@@ -787,8 +844,8 @@ impl Engine {
             // New budgets, or ones the server knows by another lineage: what
             // other devices counted toward them is not here yet. Once: the
             // next answer carries no scope.
-            let unheard = |k: &WindowKey| self.usage.get(k).is_none_or(|u| u.shared.is_none());
-            if a.usage.is_some() && self.open_windows(now).iter().any(unheard) {
+            let news = |k: &WindowKey| self.unheard(k);
+            if a.usage.is_some() && self.open_windows(now).iter().any(news) {
                 self.sync_soon();
             }
         }

@@ -93,7 +93,11 @@ impl T {
     }
 
     fn joined_with(bundle: &str) -> Self {
-        let mut t = T::with(bundle);
+        T::with(bundle).join()
+    }
+
+    fn join(self) -> Self {
+        let mut t = self;
         t.enroll();
         let out = t.engine.sync_request().unwrap().unwrap();
         let join = &out.body["join"];
@@ -633,6 +637,49 @@ fn spans_follow_the_servers_clock() {
     assert_eq!(c.server_ms(at(10_000 - 3_600_000, 5)), 25_000);
     // Slept for an hour: monotonic time stopped.
     assert_eq!(c.server_ms(at(10_000 + 3_600_000, 5)), 3_620_000);
+}
+
+#[test]
+fn kept_time_follows_what_other_devices_did() {
+    const EARN: &str = "
+  - id: anki
+    type: earning
+    spec: { budget: social-daily, targets: [ { app: net.ankiweb.dtop } ], every: 1m, gives: 1m, at_most: 20m, keep: 1h }
+";
+    let mut t = T::with(&format!("{}{EARN}", BUNDLE.trim_end()));
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    t.engine.tick().unwrap();
+    let mut t = t.join();
+    let budget = t.engine.store.lineage_of("social-daily").unwrap().unwrap();
+    let yesterday = t.engine.today() - 1;
+    // Yesterday, together: `used` minutes on the budget, 20 in Anki.
+    let sync = |t: &mut T, used: u64| {
+        let out = t.engine.sync_request().unwrap().unwrap();
+        let sent = out.body["usage"].as_array().unwrap().clone();
+        let answers: Vec<Value> = sent
+            .iter()
+            .map(|u| {
+                let of_budget = u["lineage"] == json!(budget.0);
+                let minutes = match u["window_day"] == json!(yesterday) {
+                    false => 0,
+                    true if of_budget => used,
+                    true => 20,
+                };
+                json!({ "lineage": u["lineage"], "window_day": u["window_day"], "generation": 0,
+                        "used_ms": u["used_ms"], "combined_ms": minutes * 60_000 })
+            })
+            .collect();
+        t.answer(&out, 200, json!({ "version": 1, "usage": answers }));
+        sent.len()
+    };
+    // Today's two windows, and the 13 days before.
+    assert_eq!(sync(&mut t, 0), 28);
+    assert_eq!(t.budget().limit_secs, 50 * 60);
+    assert_eq!(sync(&mut t, 0), 2, "those don't change often");
+    // A phone that was offline comes back and had used 40.
+    t.clock.advance(KEPT_EVERY);
+    assert_eq!(sync(&mut t, 40), 28);
+    assert_eq!(t.budget().limit_secs, 40 * 60);
 }
 
 #[test]

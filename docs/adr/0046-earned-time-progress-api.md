@@ -6,7 +6,7 @@
   checked on 2026-12-29: AnkiDroid doesn't tell enough. Other apps only get its
   notes, and only with the right to read and change all of them. Cards answered
   on the phone count through the add-on once Anki has synced, and time in
-  AnkiDroid by step 1
+  AnkiDroid by step 1. Step 4 (kept time) is built as [0053](0053-kept-time.md)
 - Related: [0009](0009-overuse-report-or-debt.md), [0029](0029-local-ipc-json-rpc.md), [0042](0042-combined-budgets.md), [budgets.md](../budgets.md), [rules.md](../rules.md), [android-blockers.md](../android-blockers.md#other-apps-an-api)
 
 ## Context

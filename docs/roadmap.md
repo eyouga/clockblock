@@ -63,10 +63,10 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    counters with spans on every sync, time on two devices at once counted
    once, `offline_allowance: full`, "on other devices" in the apps.
    Next: leases with the strict offline allowances, once there is a
-   WebSocket. The debt ledger can wait (owner, 2026-12-26), and may share its
-   design with earned time ([ADR 0046](adr/0046-earned-time-progress-api.md)),
-   of which earning by time and by an app's results are built, with an
-   [Anki add-on](../clients/anki/README.md). Next there: the same on Android.
+   WebSocket. Debt can wait (owner, 2026-12-26): it will follow from the
+   counters like kept time ([ADR 0053](adr/0053-kept-time.md)). Earned time
+   ([ADR 0046](adr/0046-earned-time-progress-api.md)) is built: by time, by an
+   app's results with an [Anki add-on](../clients/anki/README.md), and kept.
 
    **History** ([ADR 0043](adr/0043-history.md)). Built: each device records
    what was in front, with titles and addresses; once the user said yes, the

@@ -174,7 +174,9 @@ POST /api/v1/sync           Authorization: Bearer <token>
   is left out when the server already has them. The answer has the same
   windows, with what the server holds for this device (`used_ms`) and for all
   of them together (`combined_ms`): the device counts `combined_ms` plus its
-  own time since the request. A window of an hour has a `window_hour` (0–23)
+  own time since the request. Closed windows from which
+  kept time follows ([ADR 0053](adr/0053-kept-time.md)) are asked for now and
+  then. A window of an hour has a `window_hour` (0–23)
   beside its `window_day`. Windows the server doesn't know, or counters
   that can't be true, are missing from the answer; they never fail the sync.
   `reset_usage` (dev mode) drops every device's count and raises the

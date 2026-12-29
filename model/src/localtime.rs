@@ -286,6 +286,19 @@ impl Window {
         }
     }
 
+    /// The windows before the one that started on `start` in which earned time
+    /// may have been left over, oldest first
+    /// ([ADR 0053](../../docs/adr/0053-kept-time.md)): two weeks of days, with
+    /// the one that is open, or the week before.
+    pub fn earlier(self, start: i32) -> impl Iterator<Item = i32> {
+        let (n, days) = match self {
+            Window::Day => (13, 1),
+            Window::Week => (1, 7),
+            Window::Hour | Window::Visit => (0, 0),
+        };
+        (1..=n).rev().map(move |i| start.saturating_sub(i * days))
+    }
+
     /// When the window containing `t` ends (the next reset). `t` for a visit,
     /// whose end isn't a matter of time.
     pub fn reset_at(self, t: &LocalDateTime, day_start: TimeOfDay) -> LocalDateTime {

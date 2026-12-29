@@ -97,6 +97,7 @@ fn earning_at_least(n: &EarningSpec, o: &EarningSpec) -> bool {
     let steps = n.at_most.as_millis().div_ceil(n.gives.as_millis().max(1));
     n.budget == o.budget
         && n.results == o.results
+        && n.keep.unwrap_or_default() <= o.keep.unwrap_or_default()
         && superset(&o.targets, &n.targets)
         && (1..=u64::try_from(steps).unwrap_or(u64::MAX)).all(|k| {
             let counted = Duration::from_millis(n.every.counted().saturating_mul(k));
@@ -605,6 +606,7 @@ mod tests {
                 every: Amount::Time(m(every)),
                 gives: m(gives),
                 at_most: m(at_most),
+                keep: None,
             }),
         }
     }
@@ -633,6 +635,18 @@ mod tests {
         ] {
             assert_eq!(d(&tighter), Direction::Tighten, "{tighter:?}");
         }
+        let keep = |minutes: u64| {
+            let mut r = old.clone();
+            if let RuleSpec::Earning(e) = &mut r.spec {
+                e.keep = Some(Duration::from_secs(minutes * 60));
+            }
+            r
+        };
+        assert_eq!(d(&keep(60)), Direction::Loosen);
+        let k = |new: &RuleDef| rule_change(Some(&keep(60)), Some(new));
+        assert_eq!(k(&keep(61)), Direction::Loosen);
+        assert_eq!(k(&keep(59)), Direction::Tighten);
+        assert_eq!(k(&old), Direction::Tighten);
         let cards = |unit: &str, every: u32| {
             let mut r = old.clone();
             if let RuleSpec::Earning(e) = &mut r.spec {

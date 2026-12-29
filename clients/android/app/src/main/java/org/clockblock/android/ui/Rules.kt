@@ -382,7 +382,8 @@ private fun EarningFields(m: ControlCenter, spec: JB) {
     }
     SectionCard(
         "Gives time",
-        footer = "It lasts as long as the budget's day or week, and only raises that budget: schedules, focus and other budgets still hold.",
+        footer = "It only raises that budget: schedules, focus and other budgets still hold. What is left over ends with the budget's " +
+            "day or week, unless you keep it: then it stays for up to two weeks.",
     ) {
         val budget = spec.text("budget")
         if (m.budgetIds.isEmpty()) {
@@ -403,6 +404,12 @@ private fun EarningFields(m: ControlCenter, spec: JB) {
         }
         DurationField("Gives", spec.seconds("gives", 300), { spec.setSeconds("gives", it) })
         DurationField("At most", spec.seconds("at_most", 1800), { spec.setSeconds("at_most", it) })
+        // Hours keep nothing (ADR 0053).
+        val keeps = !spec.value["keep"].isNull
+        if (keeps || m.rule(spec.text("budget"))["spec"]["window"].str != "hour") {
+            SwitchRow("Keep what is left over", keeps) { spec.set(spec.value.with("keep", if (it) JsonPrimitive("1h") else null)) }
+        }
+        if (keeps) DurationField("Keep at most", spec.seconds("keep", 3600), { spec.setSeconds("keep", it) })
     }
 }
 

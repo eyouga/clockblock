@@ -418,12 +418,21 @@ pub struct EarningSpec {
     pub gives: Duration,
     #[serde(with = "duration_text::as_text")]
     pub at_most: Duration,
+    /// What is left over when the window ends stays for the next ones, up to
+    /// this much ([ADR 0053](../../docs/adr/0053-kept-time.md)). Without it,
+    /// earned time ends with the window.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "duration_text::as_text_if_any"
+    )]
+    pub keep: Option<Duration>,
 }
 
 const HOUR: Duration = Duration::from_secs(3600);
-/// The shortest `every`, `gives` and `at_most`.
+/// The shortest `every`, `gives`, `at_most` and `keep`.
 const EARNING_MIN: Duration = Duration::from_secs(60);
-/// The longest `at_most`: a week.
+/// The longest `at_most` and `keep`: a week.
 const EARNING_MAX: Duration = Duration::from_secs(7 * 24 * 3600);
 
 impl EarningSpec {
@@ -669,13 +678,19 @@ impl RuleDef {
                     Amount::Time(d) => d,
                     Amount::Results(_) => EARNING_MIN,
                 };
-                if [time, e.gives, e.at_most].iter().any(|d| *d < EARNING_MIN) {
+                let keep = e.keep.unwrap_or(EARNING_MIN);
+                if [time, e.gives, e.at_most, keep]
+                    .iter()
+                    .any(|d| *d < EARNING_MIN)
+                {
                     return Err(format!(
-                        "rule {id}: `every`, `gives` and `at_most` are a minute or more"
+                        "rule {id}: `every`, `gives`, `at_most` and `keep` are a minute or more"
                     ));
                 }
-                if e.at_most > EARNING_MAX {
-                    return Err(format!("rule {id}: `at_most` is a week or less"));
+                if e.at_most.max(keep) > EARNING_MAX {
+                    return Err(format!(
+                        "rule {id}: `at_most` and `keep` are a week or less"
+                    ));
                 }
             }
         }
@@ -743,6 +758,21 @@ pub struct EvalContext<'a> {
     pub focus_exempt: &'a dyn Fn(&Target) -> bool,
 }
 
+/// An earning rule in the open window of its budget ([`Ruleset::earnings`]).
+#[derive(Debug, Clone)]
+pub struct Earned<'a> {
+    pub rule: &'a Rule,
+    pub spec: &'a EarningSpec,
+    /// Its counter: time, or a millisecond for each result.
+    pub counted: Duration,
+    /// Earned in this window.
+    pub earned: Duration,
+    /// Left over from earlier windows.
+    pub kept: Duration,
+    /// What stays for the next window if nothing more happens in this one.
+    pub later: Duration,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum OutcomeDetail {
@@ -751,7 +781,8 @@ pub enum OutcomeDetail {
         /// With what was earned.
         limit: Measure,
         window: Window,
-        /// The part of `limit` that earning rules added (ADR 0046).
+        /// The part of `limit` that earning rules added (ADR 0046), in this
+        /// window or kept from earlier ones.
         #[serde(
             with = "duration_text::as_text",
             skip_serializing_if = "Duration::is_zero"
@@ -826,8 +857,9 @@ impl Ruleset {
         let window = b.window.start(&ctx.now, day_start);
         let used = (ctx.usage)(rule.counter(), window);
         let earned = self
-            .earning_for(&rule.def.id)
-            .map(|(r, e)| e.earned((ctx.usage)(r.counter(), window)))
+            .earnings(rule, ctx)
+            .iter()
+            .map(|e| e.earned.saturating_add(e.kept))
             .fold(Duration::ZERO, Duration::saturating_add);
         let limit = b.limit.like(b.limit.counted().saturating_add(earned));
         let resets_at = b.window.reset_at(&ctx.now, day_start);
@@ -872,6 +904,71 @@ impl Ruleset {
             RuleSpec::Earning(e) if timed && e.budget == id => Some((r, e)),
             _ => None,
         })
+    }
+
+    /// What each earning rule adds to the budget `rule` now.
+    ///
+    /// Kept time isn't stored anywhere: it follows from the counters of the
+    /// windows before, so every device finds the same, also when another one
+    /// tells later what it counted.
+    pub fn earnings<'a>(&'a self, rule: &'a Rule, ctx: &EvalContext) -> Vec<Earned<'a>> {
+        let RuleSpec::Budget(b) = &rule.def.spec else {
+            return Vec::new();
+        };
+        let rules: Vec<(&Rule, &EarningSpec)> = self.earning_for(&rule.def.id).collect();
+        let window = b
+            .window
+            .start(&ctx.now, b.day_start.unwrap_or(ctx.day_start));
+        // What is left at the end of a window that began with `kept`. The
+        // budget's own time is used first, then what ends with the window.
+        let left_over = |window: i32, kept: &[Duration]| -> Vec<Duration> {
+            let used = (ctx.usage)(rule.counter(), window);
+            let mut over = used.saturating_sub(b.limit.counted());
+            let mut left: Vec<Duration> = rules
+                .iter()
+                .zip(kept)
+                .map(|((r, e), k)| {
+                    e.earned((ctx.usage)(r.counter(), window))
+                        .saturating_add(*k)
+                })
+                .collect();
+            for keeps in [false, true] {
+                for (l, _) in left
+                    .iter_mut()
+                    .zip(&rules)
+                    .filter(|(_, (_, e))| e.keep.is_some() == keeps)
+                {
+                    let part = over.min(*l);
+                    over -= part;
+                    *l -= part;
+                }
+            }
+            left.iter()
+                .zip(&rules)
+                .map(|(l, (_, e))| e.keep.unwrap_or_default().min(*l))
+                .collect()
+        };
+        let mut kept = vec![Duration::ZERO; rules.len()];
+        let keeps = rules.iter().any(|(_, e)| e.keep.is_some());
+        for w in b.window.earlier(window).filter(|_| keeps) {
+            kept = left_over(w, &kept);
+        }
+        let later = left_over(window, &kept);
+        rules
+            .iter()
+            .zip(kept.into_iter().zip(later))
+            .map(|((r, e), (kept, later))| {
+                let counted = (ctx.usage)(r.counter(), window);
+                Earned {
+                    rule: r,
+                    spec: e,
+                    counted,
+                    earned: e.earned(counted),
+                    kept,
+                    later,
+                }
+            })
+            .collect()
     }
 
     /// The window a rule counts time in now ([`Window::start`]), to key its counter:

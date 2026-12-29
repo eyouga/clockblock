@@ -83,11 +83,16 @@ impl World {
     }
 
     fn use_for(&self, rule: usize, minutes: u64) {
+        self.used_before(0, rule, minutes);
+    }
+
+    /// Used so many days ago.
+    fn used_before(&self, days: i32, rule: usize, minutes: u64) {
         let lineage = self.rs.rules[rule].lineage;
-        let ctx_day = Window::Day.start(&self.now, TimeOfDay::from_hm(4, 0));
+        let day = Window::Day.start(&self.now, TimeOfDay::from_hm(4, 0)) - days;
         self.usage
             .borrow_mut()
-            .insert((lineage, ctx_day), Duration::from_secs(minutes * 60));
+            .insert((lineage, day), Duration::from_secs(minutes * 60));
     }
 
     fn eval(&self, t: &Target) -> Evaluation {
@@ -392,6 +397,7 @@ fn earning(budget: &str, target: &str, every: u64, gives: u64, at_most: u64) -> 
         every: Amount::Time(m(every)),
         gives: m(gives),
         at_most: m(at_most),
+        keep: None,
     })
 }
 
@@ -449,6 +455,132 @@ fn useful_time_raises_the_limit_of_its_budget() {
     assert_eq!((e.outcomes.len(), e.decision.level), (0, Level::Allow));
     w.rs.rules[1].def.enabled = false;
     assert_eq!(budget_now(&w), (33, 3, 1));
+}
+
+/// [`earning`], and what is left over stays, up to `keep` minutes.
+fn keeping(target: &str, every: u64, gives: u64, at_most: u64, keep: u64) -> RuleSpec {
+    match earning("social", target, every, gives, at_most) {
+        RuleSpec::Earning(e) => RuleSpec::Earning(EarningSpec {
+            keep: Some(Duration::from_secs(keep * 60)),
+            ..e
+        }),
+        _ => unreachable!(),
+    }
+}
+
+/// `(earned, kept, later)` of the earning rule `i` for the first rule, in minutes.
+fn kept_now(w: &World, i: usize) -> (u64, u64, u64) {
+    let usage = |l: LineageId, d: i32| w.usage.borrow().get(&(l, d)).copied().unwrap_or_default();
+    let ctx = EvalContext {
+        now: w.now,
+        day_start: TimeOfDay::from_hm(4, 0),
+        usage: &usage,
+        focus_exempt: &|_| false,
+    };
+    let e = &w.rs.earnings(&w.rs.rules[0], &ctx)[i];
+    let m = |d: Duration| d.as_secs() / 60;
+    (m(e.earned), m(e.kept), m(e.later))
+}
+
+#[test]
+fn time_left_over_is_kept_up_to_a_limit() {
+    let strict = Escalation::Preset(EscalationPreset::Strict);
+    let mut w = World::new(vec![
+        rule("social", budget(30, strict)),
+        rule("anki", keeping("net.ankiweb.dtop", 1, 1, 40, 60)),
+        rule("maths", earning("social", "org.maths", 1, 1, 60)),
+    ]);
+    // Three days ago: 40 earned, 10 of them used.
+    w.used_before(3, 1, 40);
+    w.used_before(3, 0, 40);
+    assert_eq!(kept_now(&w, 0), (0, 30, 30));
+    assert_eq!(budget_now(&w), (60, 30, 60));
+    // What ends with the day is used before what stays.
+    w.used_before(3, 2, 4);
+    assert_eq!(kept_now(&w, 0), (0, 34, 34));
+    assert_eq!(kept_now(&w, 1), (0, 0, 0), "without `keep`, it ends");
+    // The next day adds 40: no more than 60 stay.
+    w.used_before(2, 1, 40);
+    assert_eq!(kept_now(&w, 0), (0, 60, 60));
+    // Today's come on top for today, and only the most stays for tomorrow.
+    w.use_for(1, 20);
+    assert_eq!(kept_now(&w, 0), (20, 60, 60));
+    assert_eq!(budget_now(&w), (110, 80, 110));
+    // The budget's own time is used first.
+    w.use_for(0, 30);
+    assert_eq!(kept_now(&w, 0), (20, 60, 60));
+    w.use_for(0, 55);
+    assert_eq!(kept_now(&w, 0), (20, 60, 55));
+    // Used up yesterday, nothing is left.
+    w.used_before(1, 0, 200);
+    assert_eq!(kept_now(&w, 0), (20, 0, 0));
+
+    // Two weeks later nobody remembers.
+    w.usage.borrow_mut().clear();
+    w.used_before(13, 1, 40);
+    assert_eq!(kept_now(&w, 0), (0, 40, 40));
+    w.now.day += 1;
+    assert_eq!(kept_now(&w, 0), (0, 0, 0));
+}
+
+#[test]
+fn a_week_keeps_from_the_week_before_and_an_hour_nothing() {
+    let mut spec = budget(60, Escalation::default());
+    let mut window = |w: Window| {
+        if let RuleSpec::Budget(b) = &mut spec {
+            b.window = w;
+        }
+        World::new(vec![
+            rule("social", spec.clone()),
+            rule("anki", keeping("net.ankiweb.dtop", 1, 1, 40, 60)),
+        ])
+    };
+    let mut w = window(Window::Week);
+    w.used_before(7, 1, 40);
+    w.used_before(14, 1, 40);
+    assert_eq!(kept_now(&w, 0), (0, 40, 40));
+    w.now.day += 6;
+    assert_eq!(kept_now(&w, 0), (0, 40, 40), "until Sunday");
+    let w = window(Window::Hour);
+    w.used_before(1, 1, 40);
+    assert_eq!(kept_now(&w, 0), (0, 0, 0));
+}
+
+proptest::proptest! {
+    /// Whatever was counted, a change judged tighter never gives more time.
+    #[test]
+    fn a_tighter_earning_rule_never_gives_more(
+        n in (1u64..4, 1u64..4, 1u64..40, 0u64..60),
+        o in (1u64..4, 1u64..4, 1u64..40, 0u64..60),
+        days in proptest::collection::vec((0u64..60, 0u64..40, 0u64..40), 14),
+    ) {
+        let limit = |(every, gives, at_most, keep): (u64, u64, u64, u64)| {
+            let spec = match keep {
+                0 => earning("social", "net.ankiweb.dtop", every, gives, at_most),
+                k => keeping("net.ankiweb.dtop", every, gives, at_most, k),
+            };
+            let w = World::new(vec![
+                rule("social", budget(20, Escalation::default())),
+                rule("anki", spec),
+                rule("maths", keeping("org.maths", 1, 1, 15, 30)),
+            ]);
+            for (i, (used, anki, maths)) in days.iter().enumerate() {
+                w.used_before(i as i32, 0, *used);
+                w.used_before(i as i32, 1, *anki);
+                w.used_before(i as i32, 2, *maths);
+            }
+            for i in 0..2 {
+                let (_, kept, later) = kept_now(&w, i);
+                let most = if i == 0 { keep } else { 30 };
+                assert!(kept <= most && later <= most);
+            }
+            (budget_now(&w).0, w.rs.rules[1].def.clone())
+        };
+        let ((n, new), (o, old)) = (limit(n), limit(o));
+        if crate::change::rule_change(Some(&old), Some(&new)) != crate::change::Direction::Loosen {
+            proptest::prop_assert!(n <= o);
+        }
+    }
 }
 
 #[test]

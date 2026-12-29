@@ -371,7 +371,7 @@ pub struct BudgetStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub videos: Option<VideoStatus>,
     pub window: Window,
-    /// The part of `limit_secs` that `earning` added.
+    /// The part of `limit_secs` that `earning` added, with what was kept.
     pub earned_secs: u64,
     /// What earns time on it (ADR 0046).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -404,8 +404,16 @@ pub struct EarningStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
     pub gives_secs: u64,
+    /// In this window.
     pub earned_secs: u64,
     pub at_most_secs: u64,
+    /// The most that stays when the window ends (ADR 0053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_secs: Option<u64>,
+    /// What stayed from earlier windows, on top of `earned_secs`.
+    pub kept_secs: u64,
+    /// What stays for the next one if nothing more happens in this one.
+    pub later_secs: u64,
     /// Counting right now.
     pub counting: bool,
 }
@@ -507,6 +515,10 @@ type WindowKey = (LineageId, i32);
 
 /// Days back a window can still be open or worth telling the server about.
 const USAGE_DAYS: i32 = 8;
+
+/// Days back a window can still matter for time that was kept
+/// ([`Window::earlier`]). The server has them for 16.
+const KEPT_DAYS: i32 = 14;
 
 type OffsetFn = Box<dyn Fn(UnixMillis) -> i32 + Send + Sync>;
 
@@ -685,11 +697,11 @@ impl Engine {
 
     /// Reads usage from the store, replacing what is in memory.
     fn load_usage(&mut self, now: Timestamp) -> Result<()> {
-        let from = self.local(now).day - USAGE_DAYS;
-        self.store.forget_spans(from)?;
+        let today = self.local(now).day;
+        self.store.forget_spans(today - USAGE_DAYS)?;
         self.usage = self
             .store
-            .usage(from)?
+            .usage(today - KEPT_DAYS)?
             .into_iter()
             .map(|r| {
                 let u = WindowUsage {
@@ -1340,22 +1352,28 @@ impl Engine {
                     else {
                         return None;
                     };
-                    let window = rs.count_window(r, ctx)?;
                     let earning = rs
-                        .earning_for(&r.def.id)
-                        .map(|(e, spec)| {
-                            let done = (ctx.usage)(e.counter(), window);
+                        .earnings(r, ctx)
+                        .into_iter()
+                        .map(|e| {
+                            let (spec, done) = (e.spec, e.counted);
                             let unit = spec.results.as_ref().map(|r| r.unit.clone());
                             let shown = |ms: u64| if unit.is_some() { ms } else { ms / 1000 };
                             EarningStatus {
-                                rule: e.def.id.clone(),
-                                name: e.def.label().to_owned(),
+                                rule: e.rule.def.id.clone(),
+                                name: e.rule.def.label().to_owned(),
                                 done: shown(done.as_millis() as u64),
                                 every: shown(spec.every.counted()),
                                 gives_secs: spec.gives.as_secs(),
-                                earned_secs: spec.earned(done).as_secs(),
+                                earned_secs: e.earned.as_secs(),
                                 at_most_secs: spec.at_most.as_secs(),
-                                counting: counting.contains(&e.lineage),
+                                keep_secs: spec
+                                    .keep
+                                    .filter(|_| per.earlier(0).next().is_some())
+                                    .map(|k| k.as_secs()),
+                                kept_secs: e.kept.as_secs(),
+                                later_secs: e.later.as_secs(),
+                                counting: counting.contains(&e.rule.lineage),
                                 unit,
                             }
                         })

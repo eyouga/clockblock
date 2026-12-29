@@ -61,6 +61,27 @@ pub fn format(d: Duration) -> String {
     out
 }
 
+/// [`as_text`] for one that may be left out.
+pub mod as_text_if_any {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[derive(Deserialize)]
+    struct Text(#[serde(with = "super::as_text")] Duration);
+
+    pub fn serialize<S: Serializer>(d: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
+        match d {
+            Some(d) => super::as_text::serialize(d, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+        Ok(Option::<Text>::deserialize(d)?.map(|t| t.0))
+    }
+}
+
 /// `#[serde(with = "crate::duration_text::as_text")]`: written as text,
 /// read from text or from a number of seconds.
 pub mod as_text {

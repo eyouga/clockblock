@@ -279,18 +279,24 @@ fun budgetText(b: JsonElement): String {
     return "$used of $limit video${if (limit == 1L) "" else "s"}"
 }
 
-/** "+10 min · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…", for one of a budget's `earning`. */
+/**
+ * "+10 min · 12 min from before · 4 min of 10 min toward 5 min more", or "14 of
+ * 20 cards toward…", for one of a budget's `earning`.
+ */
 fun earningText(e: JsonElement): String {
     fun n(k: String) = e[k].long ?: 0
     val earned = n("earned_secs")
     val every = maxOf(1, n("every"))
     val done = n("done") % every
     val have = if (earned > 0) "+${humanDuration(earned)}" else null
-    if (earned >= n("at_most_secs")) return "$have · all there is to earn"
+    val kept = n("kept_secs").takeIf { it > 0 }?.let { "${humanDuration(it)} from before" }
+    // Said before someone saves up for nothing (ADR 0053).
+    val full = e["keep_secs"].long?.takeIf { n("later_secs") >= it }?.let { "more doesn't stay: ${humanDuration(it)} is the most" }
+    if (earned >= n("at_most_secs")) return listOfNotNull(have, kept, "all there is to earn").joinToString(" · ")
     val more = minOf(n("gives_secs"), n("at_most_secs") - earned)
     val toward = e["unit"].str?.let { "$done of $every $it" } ?: "${humanDuration(done)} of ${humanDuration(every)}"
     val next = "$toward toward ${humanDuration(more)} more"
-    return listOfNotNull(have, next).joinToString(" · ")
+    return listOfNotNull(have, kept, next, full).joinToString(" · ")
 }
 
 @Composable

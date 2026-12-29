@@ -1139,6 +1139,41 @@ fn ids(from: u32, to: u32) -> Vec<String> {
     (from..to).map(|n| format!("r{n}")).collect()
 }
 
+#[test]
+fn kept_time_is_there_the_next_day() {
+    const EARN: &str = "
+  - id: anki
+    type: earning
+    spec: { budget: social-daily, targets: [ { app: net.ankiweb.dtop } ], every: 10m, gives: 5m, at_most: 10m, keep: 1h }
+";
+    let mut t = T::with(&format!("{}{EARN}", BUNDLE.trim_end()));
+    let day = Duration::from_secs(24 * 3600);
+    t.clock.advance(day);
+    t.engine.tick().unwrap();
+    t.spend(
+        30 * MIN,
+        SourceKind::App,
+        &[Target::app("net.ankiweb.dtop")],
+    );
+    let now = |t: &T| {
+        let b = t.engine.status().budgets[0].clone();
+        let e = b.earning[0].clone();
+        assert_eq!((e.keep_secs, b.used_secs), (Some(3600), 0));
+        let m = [b.limit_secs, b.earned_secs, e.earned_secs, e.kept_secs];
+        (m.map(|s| s / 60), e.later_secs / 60)
+    };
+    assert_eq!(now(&t), ([40, 10, 10, 0], 10));
+    t.clock.advance(day);
+    t.engine.tick().unwrap();
+    assert_eq!(now(&t), ([40, 10, 0, 10], 10));
+    // Also after a restart ten days on.
+    t.engine.flush().unwrap();
+    t.clock.advance(day * 10);
+    let store = std::mem::replace(&mut t.engine.store, Store::in_memory().unwrap());
+    t.engine = open(store, &t.clock);
+    assert_eq!(now(&t), ([40, 10, 0, 10], 10));
+}
+
 /// 20 cards give 5 minutes, once the user let Anki report (ADR 0046).
 #[test]
 fn results_of_an_approved_app_earn_time() {
