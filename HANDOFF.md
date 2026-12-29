@@ -5,9 +5,9 @@
 ADR 0028 switched to **local first**. Usable standalone clients exist on
 macOS (with the Zen/Firefox extension) and Android, and the owner runs them
 daily. Public since 2026-12-25 at <https://github.com/eyouga/clockblock>, with
-no license yet (Q1). M4 and everything after it come in with the first pull
-request, from `server-skeleton`; once it is merged, new work starts on a new
-branch from `main`.
+no license yet (Q1). M4 and everything after it were merged into
+`main` on 2026-12-29 (pull request 1); new work starts on a new branch from
+there.
 
 Since the first clients: test blocks (ADR 0034), categories with includes,
 exceptions, site sections and premade templates (ADR 0035, one file per
@@ -72,8 +72,8 @@ offers premade categories.
   Mac and phone sync with it.
 
 Since 2026-12-29, what other Android blockers do and we take over
-([android-blockers.md](docs/android-blockers.md), ADRs 0045–0053), in no
-release yet and not on the owner's devices:
+([android-blockers.md](docs/android-blockers.md), ADRs 0045–0053). In server
+0.0.6 and on the owner's Mac and phone since 2026-12-29:
 - parts of apps, and covering those that share a screen
   (`clients/android/…/Parts.kt`, `PartsService.kt`, `Covers.kt`; the parts are
   in `core/presets/categories/`). Built for YouTube;
@@ -87,8 +87,8 @@ release yet and not on the owner's devices:
   (`FocusMode.kt`).
 
 **Order of updates**: the server first (it refuses rules it can't read), then
-every device, and only then rules that use any of this. A device up to 0.0.6
-stops syncing at such a rule until it is updated.
+every device, and only then rules that use any of this. A device older than
+0.0.6 stops syncing at such a rule until it is updated.
 
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.
@@ -116,21 +116,16 @@ PostgreSQL from the dev shell; to run the server by hand:
    exchange at random: run it after any change there. It needs server
    0.0.5. Step 4 is half done: Screen Time is worked out from the detail
    (`core/src/engine/screentime.rs`). The hourly counters still count, only to
-   compare. **To do from 2026-12-30**: compare the full days since 12-27, then
-   remove the counters and their `screen_time` table. How: add up this
-   device's `stretches` (`log = 0`) per local hour (`offset_secs`) and target,
-   overlaps once, days from `day_start` (4:00), and set them against
-   `screen_time` (its `total` rows: everything together). Expected: a few
-   seconds an hour less in the timeline, as it leaves out visits under 1 s; on
-   the Mac's first day the totals were within 0.1 %. Going quickly through
-   pages of one site loses more (25 s in one hour): each page is too short,
-   though the site stays. Fix it with the limit on changing titles, after the
-   comparison. The phone's database can't be read from outside: that takes a
-   one-off build, or trusting the Mac, as the core is the same. Then step 5:
-   away time in a log of its own. Next is the web page, then slice 5; debt can
+   compare, and that is done: on 2026-12-29 the Mac's two full days since 12-27
+   agreed within 0.11 %, the timeline a few seconds an hour lower, as it leaves
+   out visits under 1 s. **To do**: remove the counters and their `screen_time`
+   table. Going quickly through pages of one site loses more (25 s in one
+   hour): each page is too short, though the site stays. Fix it with the limit
+   on changing titles. The phone's database can't be read from outside; its
+   core is the same. Then step 5: away time in a log of its own. Next is the web page, then slice 5; debt can
    wait. The owner's ActivityWatch history is in the timeline since 2026-12-26,
    imported once by hand; keep its database, the time away is only there.
-   Combined budgets are in use on the owner's server (0.0.5), Mac and phone
+   Combined budgets are in use on the owner's server (0.0.6), Mac and phone
    since 2026-12-26. Since 0.0.5 the server also waits for its database
    when it starts, and logs why it can't reach it. Also open on the server:
    link codes and re-validation (ADR 0041), and the Mac helper's view of
