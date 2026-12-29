@@ -521,6 +521,10 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
 
     fun ruleName(id: String): String = rule(id)["name"].str?.takeIf { it.isNotEmpty() } ?: id
 
+    val budgetIds: List<String> get() = ruleIds.filter { rule(it)["type"].str == "budget" }
+
+    fun budgetName(id: String?): String = id?.takeIf { it in budgetIds }?.let(::ruleName) ?: "no budget"
+
     fun addRule(type: String, target: JsonElement? = null) {
         val id = newRuleId(type)
         val targets = listOfNotNull(target)
@@ -546,12 +550,19 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
                 name = "New exception"
                 spec = jobj("targets" to targets, "level" to "allow")
             }
+            "earning" -> {
+                name = "New earning"
+                spec = jobj(
+                    "targets" to targets, "budget" to (budgetIds.firstOrNull() ?: ""),
+                    "every" to "10m", "gives" to "5m", "at_most" to "30m",
+                )
+            }
             else -> {
                 name = "New budget"
                 spec = jobj("targets" to targets, "limit" to "1h", "window" to "day", "levels" to "default")
             }
         }
-        if (target != null) name = "${type.replaceFirstChar { it.uppercase() }}: ${targetLabel(target)}"
+        if (target != null) name = "${ruleTitle(type)}: ${targetLabel(target)}"
         val rule = jobj(
             "id" to id, "name" to name, "enabled" to true, "type" to type,
             "schema_version" to 1, "spec" to spec,

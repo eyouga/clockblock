@@ -654,3 +654,38 @@ fn a_sync_carries_no_more_than_the_server_takes() {
     assert_eq!(days(&mut t), [0, 2, 3], "then the rest");
     assert_eq!(days(&mut t), [0]);
 }
+
+/// A rule of a kind only a newer version knows: the others still sync, and
+/// this one arrives once the app is updated.
+#[test]
+fn rules_from_a_newer_version_do_not_stop_the_others() {
+    let mut t = T::joined();
+    t.edit("limit: 30m", "limit: 20m");
+    let out = t.engine.sync_request().unwrap().unwrap();
+    let mut bundle = t.engine.bundle_value();
+    bundle["rules"][0]["spec"]["limit"] = json!("10m");
+    bundle["rules"][1]["spec"]["on_full_moon"] = json!(true);
+    let rules = bundle["rules"].as_array_mut().unwrap();
+    rules.push(json!({ "id": "tides", "type": "moon", "spec": {} }));
+    let answer = json!({ "version": 5, "scope": { "bundle": bundle, "pending": [] } });
+    let r = t.answer(&out, 200, answer);
+    assert_eq!(r.outcome, SyncOutcome::Synced);
+    assert_eq!(r.changed.len(), 1, "{:?}", r.changed);
+    assert_eq!(t.limit("social-daily"), "10m");
+    // The one it had stays as it was.
+    let rules = t.engine.bundle_value()["rules"].clone();
+    assert_eq!(rules.as_array().unwrap().len(), 2);
+    let s = t.engine.sync_status().unwrap();
+    assert_eq!(s.unreadable, ["rule no-video-mornings", "rule tides"]);
+    assert_eq!(s.version, Some(5));
+
+    // Updating restarts it: it asks for the whole scope again.
+    t.restart();
+    assert_eq!(t.engine.sync_status().unwrap().version, None);
+    let out = t.engine.sync_request().unwrap().unwrap();
+    let scope = json!({ "bundle": t.engine.bundle_value(), "pending": [] });
+    t.answer(&out, 200, json!({ "version": 5, "scope": scope }));
+    let s = t.engine.sync_status().unwrap();
+    assert!(s.unreadable.is_empty());
+    assert_eq!(s.version, Some(5));
+}

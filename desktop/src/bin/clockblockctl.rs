@@ -590,6 +590,13 @@ fn print_sync_status(v: &Value) {
             if n == 1 { "" } else { "s" }
         );
     }
+    if let Some(u) = v["unreadable"].as_array().filter(|u| !u.is_empty()) {
+        let names: Vec<&str> = u.iter().filter_map(Value::as_str).collect();
+        println!(
+            "Update clockblock here: this version can't read {}.",
+            names.join(", ")
+        );
+    }
     if let Some(e) = v["last_error"].as_str() {
         println!("Problem:  {e}");
     }
@@ -702,6 +709,19 @@ fn print_status(v: &Value) {
             let elsewhere = b["elsewhere_secs"].as_u64().unwrap_or(0);
             if elsewhere >= 60 {
                 println!("  {:<28} {:>6} of it on other devices", "", dur(elsewhere));
+            }
+            for e in b["earning"].as_array().into_iter().flatten() {
+                let n = |k: &str| e[k].as_u64().unwrap_or(0);
+                println!(
+                    "  {:<28} {:>6} earned with {}, at most {} ({} of {} toward the next {})",
+                    "",
+                    dur(n("earned_secs")),
+                    e["name"].as_str().unwrap_or(""),
+                    dur(n("at_most_secs")),
+                    dur(n("done_secs") % n("every_secs").max(1)),
+                    dur(n("every_secs")),
+                    dur(n("gives_secs")),
+                );
             }
         }
     }

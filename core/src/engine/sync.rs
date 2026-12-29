@@ -10,11 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner};
-use clockblock_model::category::Categories;
+use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
+use clockblock_model::category::{Categories, Category, CategoryId};
 use clockblock_model::change::Direction;
 use clockblock_model::ids::LineageId;
-use clockblock_model::rules::RuleSpec;
+use clockblock_model::rules::{RuleDef, RuleSpec};
 use clockblock_model::scope::{self, Desired, ItemKind, Scope};
 use clockblock_model::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,8 @@ const LAST_OK: &str = "sync.last_ok_ms";
 const LAST_ERROR: &str = "sync.last_error";
 /// The server's clock less this device's, in ms.
 const CLOCK_OFFSET: &str = "sync.clock_offset_ms";
+/// What the server's scope holds that this version can't read, as JSON.
+const UNREADABLE: &str = "sync.unreadable";
 /// The most budget windows and spans in one request, well within what the
 /// server takes (`MAX_BATCH`, `SYNC_BODY_LIMIT`).
 const MAX_WINDOWS: usize = 500;
@@ -60,6 +62,7 @@ const KEYS: &[&str] = &[
     LAST_OK,
     LAST_ERROR,
     CLOCK_OFFSET,
+    UNREADABLE,
 ];
 
 /// In memory only: when to sync next, whether a sync is under way, and the
@@ -81,6 +84,10 @@ impl SyncClock {
     /// After a restart, with what the last run knew.
     pub(super) fn resume(store: &Store) -> crate::store::Result<Self> {
         let offset = store.meta(CLOCK_OFFSET)?.and_then(|v| v.parse().ok());
+        if store.meta(UNREADABLE)?.is_some() {
+            // This may be a newer version, which can: hear the scope again.
+            store.delete_meta(VERSION)?;
+        }
         Ok(Self {
             offset_ms: offset.unwrap_or(0),
             ..Self::default()
@@ -127,6 +134,10 @@ pub struct SyncStatus {
     pub version: Option<i64>,
     pub last_sync_ms: Option<i64>,
     pub last_error: Option<String>,
+    /// Rules and categories only a newer clockblock can read, such as
+    /// `rule anki`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
     /// Edits, cancels and apply-nows the server has not acknowledged.
     pub queued: usize,
     /// Plain `http://` servers are allowed (developer builds).
@@ -219,11 +230,43 @@ struct UsageAnswer {
 
 #[derive(Debug, Deserialize)]
 struct ScopeAnswer {
-    bundle: Bundle,
+    bundle: ScopeBundle,
     #[serde(default)]
     lineages: BTreeMap<String, Uuid>,
     #[serde(default)]
     pending: Vec<WaitingAnswer>,
+}
+
+/// A bundle whose items are read one by one: a rule of a kind this version
+/// doesn't know must not stop the others from syncing.
+#[derive(Debug, Deserialize)]
+struct ScopeBundle {
+    #[serde(default)]
+    settings: Value,
+    #[serde(default)]
+    categories: Vec<Value>,
+    #[serde(default)]
+    rules: Vec<Value>,
+}
+
+/// The items this version can read. For others, the one held here stays;
+/// without one it is left out. Both are named in `unreadable`.
+fn readable<T: serde::de::DeserializeOwned + Clone>(
+    kind: ItemKind,
+    items: Vec<Value>,
+    held: impl Fn(&str) -> Option<T>,
+    unreadable: &mut Vec<String>,
+) -> Vec<T> {
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let id = v["id"].as_str().unwrap_or_default().to_owned();
+            serde_json::from_value(v).ok().or_else(|| {
+                unreadable.push(format!("{} {id}", kind.as_str()));
+                held(&id)
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -323,6 +366,10 @@ impl Engine {
             version: self.meta_of(VERSION)?.and_then(|v| v.parse().ok()),
             last_sync_ms: self.meta_of(LAST_OK)?.and_then(|v| v.parse().ok()),
             last_error: self.meta_of(LAST_ERROR)?,
+            unreadable: self
+                .meta_of(UNREADABLE)?
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default(),
             queued: queued(&self.store)?,
             http_allowed: super::DEV_MODE_AVAILABLE,
         })
@@ -476,25 +523,30 @@ impl Engine {
         }))
     }
 
-    /// The budgets that count every device's time.
-    pub(super) fn combined_budgets(&self) -> BTreeSet<LineageId> {
+    /// The rules that count every device's time: combined budgets, and what
+    /// earns time, wherever it was spent (ADR 0046).
+    pub(super) fn combined_rules(&self) -> BTreeSet<LineageId> {
         self.ruleset
             .rules
             .iter()
             .filter(|r| r.def.enabled)
-            .filter(|r| matches!(&r.def.spec, RuleSpec::Budget(b) if b.combined))
+            .filter(|r| match &r.def.spec {
+                RuleSpec::Budget(b) => b.combined,
+                RuleSpec::Earning(_) => true,
+                _ => false,
+            })
             .map(|r| r.lineage)
             .collect()
     }
 
-    /// The open window of each combined budget.
+    /// The open window of each of them.
     fn open_windows(&self, now: Timestamp) -> BTreeSet<WindowKey> {
-        let combined = self.combined_budgets();
+        let combined = self.combined_rules();
         self.with_ctx(now, |rs, ctx| {
             rs.rules
                 .iter()
                 .filter(|r| combined.contains(&r.lineage))
-                .filter_map(|r| Some((r.lineage, rs.budget_window(r, ctx)?)))
+                .filter_map(|r| Some((r.lineage, rs.count_window(r, ctx)?)))
                 .collect()
         })
     }
@@ -505,7 +557,7 @@ impl Engine {
     fn usage_payload(&self, now: Timestamp) -> (Vec<Value>, HashMap<WindowKey, Duration>) {
         let ms = |d: Duration| d.as_millis() as u64;
         let open = self.open_windows(now);
-        let combined = self.combined_budgets();
+        let combined = self.combined_rules();
         let from = self.local(now).day - USAGE_DAYS;
         let mut closed: Vec<WindowKey> = self
             .usage
@@ -732,27 +784,37 @@ impl Engine {
     fn adopt(&mut self, scope: ScopeAnswer, now: Timestamp) -> Result<Vec<String>> {
         // Usage moves with lineages: write it out first.
         self.flush()?;
-        let b = scope.bundle;
         let current = Scope {
             settings: self.settings.clone(),
             categories: self.ruleset.categories.clone(),
             rules: self.ruleset.rules.iter().map(|r| r.def.clone()).collect(),
         };
-        let cats: Categories = b
-            .categories
-            .iter()
-            .map(|c| (c.id.clone(), c.clone()))
-            .collect();
+        let mut unreadable = Vec::new();
+        let cats: Categories = readable(
+            ItemKind::Category,
+            scope.bundle.categories,
+            |id| current.categories.get(&CategoryId::new(id)).cloned(),
+            &mut unreadable,
+        )
+        .into_iter()
+        .map(|c: Category| (c.id.clone(), c))
+        .collect();
+        let rules: Vec<RuleDef> = readable(
+            ItemKind::Rule,
+            scope.bundle.rules,
+            |id| current.rules.iter().find(|r| r.id == id).cloned(),
+            &mut unreadable,
+        );
+        let settings: Option<Settings> = serde_json::from_value(scope.bundle.settings).ok();
         let plan = scope::plan(
             &current,
             Desired {
-                settings: b.settings.as_ref(),
+                settings: settings.as_ref(),
                 categories: &cats,
-                rules: &b.rules,
+                rules: &rules,
             },
         );
-        let positions: HashMap<&str, i64> = b
-            .rules
+        let positions: HashMap<&str, i64> = rules
             .iter()
             .enumerate()
             .map(|(i, r)| (r.id.as_str(), i as i64))
@@ -801,6 +863,11 @@ impl Engine {
                 .map(|(rule, l)| (rule.clone(), LineageId(*l)))
                 .collect();
             s.adopt_lineages(&lineages)?;
+            if unreadable.is_empty() {
+                s.delete_meta(UNREADABLE)?;
+            } else {
+                s.set_meta(UNREADABLE, &json!(unreadable).to_string())?;
+            }
             s.audit(
                 now.wall.0,
                 "scope_synced",

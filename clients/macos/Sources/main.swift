@@ -187,6 +187,10 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .allow:
                 break
             }
+        case "earned":
+            let left = (n["left_secs"] as? Int).map { " \(dur($0)) left." } ?? ""
+            Toast.show("+\(dur(n["earned_secs"] as? Int ?? 0)) on \(n["budget"] as? String ?? "a budget")",
+                       "Earned with \(n["name"] as? String ?? "useful time").\(left)")
         case "change_applied":
             Toast.show("Rule change applied", n["summary"] as? String ?? "")
         case "bypass_started":

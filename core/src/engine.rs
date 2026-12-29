@@ -138,6 +138,16 @@ pub enum Notice {
         left_secs: Option<u64>,
         resets_in_secs: u64,
     },
+    /// Useful time here raised a budget's limit (ADR 0046).
+    Earned {
+        rule: String,
+        /// The earning rule's name, and its budget's.
+        name: String,
+        budget: String,
+        earned_secs: u64,
+        /// Time left on the budget now.
+        left_secs: Option<u64>,
+    },
     /// A pending change took effect.
     ChangeApplied {
         summary: String,
@@ -332,9 +342,31 @@ pub struct BudgetStatus {
     pub used_secs: u64,
     /// The part of `used_secs` other devices added.
     pub elsewhere_secs: u64,
+    /// With what was earned.
     pub limit_secs: u64,
+    /// The part of `limit_secs` that `earning` added.
+    pub earned_secs: u64,
+    /// What earns time on it (ADR 0046).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earning: Vec<EarningStatus>,
     pub left_secs: Option<u64>,
     pub resets_in_secs: u64,
+    /// Counting right now.
+    pub counting: bool,
+}
+
+/// An earning rule in its budget's current window: every `every_secs` give
+/// `gives_secs`, up to `at_most_secs`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EarningStatus {
+    pub rule: String,
+    pub name: String,
+    /// Useful time so far, on every device of the account.
+    pub done_secs: u64,
+    pub every_secs: u64,
+    pub gives_secs: u64,
+    pub earned_secs: u64,
+    pub at_most_secs: u64,
     /// Counting right now.
     pub counting: bool,
 }
@@ -386,7 +418,8 @@ pub struct Explanation {
     pub test: Option<TestInfo>,
 }
 
-/// Time counted toward one budget window ([ADR 0042](../../docs/adr/0042-combined-budgets.md)).
+/// Time counted toward one budget window ([ADR 0042](../../docs/adr/0042-combined-budgets.md)),
+/// by the budget or by a rule that earns time on it.
 #[derive(Debug, Clone, Default)]
 struct WindowUsage {
     /// Counted on this device.
@@ -415,7 +448,8 @@ impl WindowUsage {
     }
 }
 
-/// A budget (by lineage) and the local day its window started on.
+/// A budget or earning rule (by lineage) and the local day the budget's window
+/// started on.
 type WindowKey = (LineageId, i32);
 
 /// Days back a window can still be open or worth telling the server about.
@@ -449,6 +483,8 @@ pub struct Engine {
     dev: bool,
     state: DesiredState,
     budget_levels: HashMap<LineageId, Level>,
+    /// What each earning rule had given at the last tick.
+    earned: HashMap<WindowKey, Duration>,
     sync_clock: sync::SyncClock,
     history_clock: history::HistoryClock,
     recorder: timeline::Recorder,
@@ -516,6 +552,7 @@ impl Engine {
                 ..DesiredState::empty(epoch)
             },
             budget_levels: HashMap::new(),
+            earned: HashMap::new(),
             sync_clock: sync::SyncClock::default(),
             history_clock: history::HistoryClock::default(),
             recorder,
@@ -630,18 +667,18 @@ impl Engine {
             .collect()
     }
 
-    /// Budgets counting time now.
+    /// Budgets and earning rules counting time now.
     fn counting(&self, now: Timestamp) -> BTreeSet<LineageId> {
         self.ruleset
-            .counting_budgets(&self.active_targets(now))
+            .counting_rules(&self.active_targets(now))
             .map(|r| r.lineage)
             .collect()
     }
 
-    /// Time other devices added to a budget's current window.
+    /// Time other devices added to a rule's current window.
     fn elsewhere(&self, rule: &Rule, ctx: &EvalContext) -> Duration {
         self.ruleset
-            .budget_window(rule, ctx)
+            .count_window(rule, ctx)
             .and_then(|w| self.usage.get(&(rule.lineage, w)))
             .map(WindowUsage::elsewhere)
             .unwrap_or_default()
@@ -761,7 +798,7 @@ impl Engine {
 
     // ---- activity and time --------------------------------------------------
 
-    /// Charges the time since the last call to the budgets counting now.
+    /// Charges the time since the last call to the rules counting now.
     fn account(&mut self, now: Timestamp) {
         let Some(last) = self.last_tick.replace(now.mono) else {
             return;
@@ -779,8 +816,8 @@ impl Engine {
             self.count_hourly(now, &active, elapsed);
         }
         let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
-            rs.counting_budgets(&active)
-                .filter_map(|r| rs.budget_window(r, ctx).map(|w| (r.lineage, w)))
+            rs.counting_rules(&active)
+                .filter_map(|r| rs.count_window(r, ctx).map(|w| (r.lineage, w)))
                 .collect()
         });
         let at = self.sync_clock.server_ms(now);
@@ -866,6 +903,7 @@ impl Engine {
             )?;
             notices.push(Notice::TestEnded);
         }
+        notices.extend(self.earned_notices(now));
         notices.extend(self.budget_notices(now));
         if now.mono.saturating_since(self.last_flush) >= self.config.flush_every {
             self.flush()?;
@@ -931,6 +969,64 @@ impl Engine {
                 .collect()
         });
         self.budget_levels = levels.into_iter().collect();
+        self.earned = self.earnings(now);
+    }
+
+    /// What each earning rule gave in its budget's current window.
+    fn earnings(&self, now: Timestamp) -> HashMap<WindowKey, Duration> {
+        self.with_ctx(now, |rs, ctx| {
+            rs.rules
+                .iter()
+                .filter_map(|r| {
+                    let RuleSpec::Earning(e) = &r.def.spec else {
+                        return None;
+                    };
+                    let w = rs.count_window(r, ctx)?;
+                    Some(((r.lineage, w), e.earned((ctx.usage)(r.lineage, w))))
+                })
+                .collect()
+        })
+    }
+
+    /// Said on the device where it is earned.
+    fn earned_notices(&mut self, now: Timestamp) -> Vec<Notice> {
+        let earned = self.earnings(now);
+        let before = std::mem::replace(&mut self.earned, earned);
+        let more: Vec<(LineageId, Duration)> = self
+            .earned
+            .iter()
+            .filter_map(|(k, e)| Some((k.0, e.checked_sub(*before.get(k)?)?)))
+            .filter(|(_, d)| !d.is_zero())
+            .collect();
+        if more.is_empty() {
+            return Vec::new();
+        }
+        let counting = self.counting(now);
+        self.with_ctx(now, |rs, ctx| {
+            rs.rules
+                .iter()
+                .filter(|b| b.def.enabled)
+                .filter_map(|b| Some((b, rs.budget_status(b, ctx)?.1)))
+                .flat_map(|(b, detail)| {
+                    let left = match detail {
+                        OutcomeDetail::Budget { left, .. } => left,
+                        _ => None,
+                    };
+                    rs.earning_for(&b.def.id).map(move |(r, _)| (r, b, left))
+                })
+                .filter(|(r, ..)| counting.contains(&r.lineage))
+                .filter_map(|(r, b, left)| {
+                    let (_, d) = more.iter().find(|(l, _)| *l == r.lineage)?;
+                    Some(Notice::Earned {
+                        rule: r.def.id.clone(),
+                        name: r.def.label().to_owned(),
+                        budget: b.def.label().to_owned(),
+                        earned_secs: d.as_secs(),
+                        left_secs: left.map(|l| l.as_secs()),
+                    })
+                })
+                .collect()
+        })
     }
 
     fn budget_notices(&mut self, now: Timestamp) -> Vec<Notice> {
@@ -1134,6 +1230,7 @@ impl Engine {
                     let OutcomeDetail::Budget {
                         used,
                         limit,
+                        earned,
                         left,
                         resets_in_secs,
                         ..
@@ -1141,6 +1238,23 @@ impl Engine {
                     else {
                         return None;
                     };
+                    let window = rs.count_window(r, ctx)?;
+                    let earning = rs
+                        .earning_for(&r.def.id)
+                        .map(|(e, spec)| {
+                            let done = (ctx.usage)(e.lineage, window);
+                            EarningStatus {
+                                rule: e.def.id.clone(),
+                                name: e.def.label().to_owned(),
+                                done_secs: done.as_secs(),
+                                every_secs: spec.every.as_secs(),
+                                gives_secs: spec.gives.as_secs(),
+                                earned_secs: spec.earned(done).as_secs(),
+                                at_most_secs: spec.at_most.as_secs(),
+                                counting: counting.contains(&e.lineage),
+                            }
+                        })
+                        .collect();
                     Some(BudgetStatus {
                         rule: r.def.id.clone(),
                         name: r.def.label().to_owned(),
@@ -1148,6 +1262,8 @@ impl Engine {
                         used_secs: used.as_secs(),
                         elsewhere_secs: self.elsewhere(r, ctx).as_secs(),
                         limit_secs: limit.as_secs(),
+                        earned_secs: earned.as_secs(),
+                        earning,
                         left_secs: left.map(|l| l.as_secs()),
                         resets_in_secs,
                         counting: counting.contains(&r.lineage),
@@ -1802,8 +1918,8 @@ impl Engine {
         Ok(p.summary)
     }
 
-    /// Puts budgets' time back to zero for their current day or week: all
-    /// budgets, or the one `rule` names. Screen time is kept. Returns the
+    /// Puts the time budgets and earning rules counted back to zero for the
+    /// current day or week: all of them, or the one `rule` names. Screen time is kept. Returns the
     /// rules reset. A combined budget is reset on every device once the
     /// server hears of it, if it allows dev mode; else its time comes back
     /// (ADR 0042).
@@ -1815,7 +1931,7 @@ impl Engine {
                 .iter()
                 .filter(|r| rule.is_none_or(|id| r.def.id == id))
                 .filter_map(|r| {
-                    rs.budget_window(r, ctx)
+                    rs.count_window(r, ctx)
                         .map(|w| (r.def.id.clone(), r.lineage, w))
                 })
                 .collect()
@@ -1825,7 +1941,7 @@ impl Engine {
                 return Err(EngineError::NotFound(format!("no budget {id}")));
             }
         }
-        let combined = self.combined_budgets();
+        let combined = self.combined_rules();
         let enrolled = self.enrolled()?;
         for (_, l, w) in &keys {
             let u = self.usage.entry((*l, *w)).or_default();

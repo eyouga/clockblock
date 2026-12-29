@@ -11,7 +11,7 @@ use crate::category::Category;
 use crate::duration_text;
 use crate::level::Level;
 use crate::localtime::covers;
-use crate::rules::{BudgetSpec, Escalation, RuleDef, RuleKind, RuleSpec, TargetRef};
+use crate::rules::{BudgetSpec, EarningSpec, Escalation, RuleDef, RuleKind, RuleSpec, TargetRef};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -89,6 +89,18 @@ fn budget_at_least(n: &BudgetSpec, o: &BudgetSpec) -> bool {
         && escalation_at_least(&n.levels, n.limit, &o.levels, o.limit)
 }
 
+/// Whether `n` never earns more than `o`. Both earn in steps, so checking at
+/// each of `n`'s is exact.
+fn earning_at_least(n: &EarningSpec, o: &EarningSpec) -> bool {
+    let steps = n.at_most.as_millis().div_ceil(n.gives.as_millis().max(1));
+    n.budget == o.budget
+        && superset(&o.targets, &n.targets)
+        && (1..=u32::try_from(steps).unwrap_or(u32::MAX)).all(|k| {
+            let done = n.every.saturating_mul(k);
+            n.earned(done) <= o.earned(done)
+        })
+}
+
 /// Whether `new` restricts at least as much as `old` (same kind).
 fn spec_at_least(new: &RuleSpec, old: &RuleSpec) -> bool {
     match (new, old) {
@@ -113,14 +125,20 @@ fn spec_at_least(new: &RuleSpec, old: &RuleSpec) -> bool {
                 && overrides_ok
                 && level_at_least(&n.level.level(), &o.level.level())
         }
+        (RuleSpec::Earning(n), RuleSpec::Earning(o)) => earning_at_least(n, o),
         _ => false,
     }
+}
+
+/// Rules that allow more, rather than less.
+fn relaxes(kind: RuleKind) -> bool {
+    matches!(kind, RuleKind::Exception | RuleKind::Earning)
 }
 
 fn add(spec: Option<&RuleSpec>) -> Direction {
     match spec {
         None => Direction::Neutral,
-        Some(s) if s.kind() == RuleKind::Exception => Direction::Loosen,
+        Some(s) if relaxes(s.kind()) => Direction::Loosen,
         Some(_) => Direction::Tighten,
     }
 }
@@ -128,7 +146,7 @@ fn add(spec: Option<&RuleSpec>) -> Direction {
 fn remove(spec: Option<&RuleSpec>) -> Direction {
     match spec {
         None => Direction::Neutral,
-        Some(s) if s.kind() == RuleKind::Exception => Direction::Tighten,
+        Some(s) if relaxes(s.kind()) => Direction::Tighten,
         Some(_) => Direction::Loosen,
     }
 }
@@ -154,7 +172,8 @@ pub fn rule_change(old: Option<&RuleDef>, new: Option<&RuleDef>) -> Direction {
 }
 
 /// How the rules use a category: as something to restrict (budget and
-/// schedule targets) or to relax (exception targets, focus allowlists).
+/// schedule targets) or to relax (exception targets, focus allowlists, what
+/// earns time).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CategoryUse {
     pub restricts: bool,
@@ -177,7 +196,7 @@ impl CategoryUse {
             if named {
                 match r.spec.kind() {
                     RuleKind::Budget | RuleKind::Schedule => u.restricts = true,
-                    RuleKind::Focus | RuleKind::Exception => u.relaxes = true,
+                    RuleKind::Focus | RuleKind::Exception | RuleKind::Earning => u.relaxes = true,
                 }
             }
         }
@@ -565,5 +584,86 @@ mod tests {
         assert_eq!(Policy::Immediate.delay(), Duration::ZERO);
         let long = Policy::Delayed(Duration::from_secs(30 * 24 * 3600));
         assert_eq!(long.delay(), POLICY_DELAY_MAX);
+    }
+
+    fn earns(budget: &str, targets: &[&str], every: u64, gives: u64, at_most: u64) -> RuleDef {
+        let m = |n: u64| Duration::from_secs(n * 60);
+        RuleDef {
+            id: "e".into(),
+            name: String::new(),
+            enabled: true,
+            spec: RuleSpec::Earning(EarningSpec {
+                budget: budget.into(),
+                targets: targets
+                    .iter()
+                    .map(|t| TargetRef::App((*t).into()))
+                    .collect(),
+                every: m(every),
+                gives: m(gives),
+                at_most: m(at_most),
+            }),
+        }
+    }
+
+    #[test]
+    fn earning_more_is_looser() {
+        let old = earns("social", &["anki"], 10, 5, 30);
+        let d = |new: &RuleDef| rule_change(Some(&old), Some(new));
+        assert_eq!(rule_change(None, Some(&old)), Direction::Loosen);
+        assert_eq!(rule_change(Some(&old), None), Direction::Tighten);
+        for looser in [
+            earns("social", &["anki"], 9, 5, 30),
+            earns("social", &["anki"], 10, 6, 30),
+            earns("social", &["anki"], 10, 5, 31),
+            earns("social", &["anki", "maths"], 10, 5, 30),
+            earns("games", &["anki"], 10, 5, 30),
+        ] {
+            assert_eq!(d(&looser), Direction::Loosen, "{looser:?}");
+        }
+        for tighter in [
+            earns("social", &["anki"], 11, 5, 30),
+            earns("social", &["anki"], 10, 4, 30),
+            earns("social", &["anki"], 10, 5, 20),
+            // The same rate, in larger portions.
+            earns("social", &["anki"], 20, 10, 30),
+        ] {
+            assert_eq!(d(&tighter), Direction::Tighten, "{tighter:?}");
+        }
+        let used = CategoryUse::of(
+            &CategoryId::new("study"),
+            [&RuleDef {
+                spec: RuleSpec::Earning(EarningSpec {
+                    targets: vec![TargetRef::Category(CategoryId::new("study"))],
+                    ..match old.spec.clone() {
+                        RuleSpec::Earning(e) => e,
+                        _ => unreachable!(),
+                    }
+                }),
+                ..old.clone()
+            }],
+        );
+        assert!(used.relaxes && !used.restricts);
+    }
+
+    proptest::proptest! {
+        /// Judged tighter exactly when no amount of useful time earns more.
+        #[test]
+        fn earning_is_compared_exactly(
+            n in (1u64..12, 1u64..12, 1u64..40),
+            o in (1u64..12, 1u64..12, 1u64..40),
+        ) {
+            let rule = |(e, g, m)| earns("b", &["a"], e, g, m);
+            let spec = |r: &RuleDef| match &r.spec {
+                RuleSpec::Earning(e) => e.clone(),
+                _ => unreachable!(),
+            };
+            let (n, o) = (rule(n), rule(o));
+            let never_more = (0..=500u64).all(|m| {
+                let done = Duration::from_secs(m * 60);
+                spec(&n).earned(done) <= spec(&o).earned(done)
+            });
+            let judged = rule_change(Some(&o), Some(&n)) != Direction::Loosen;
+            proptest::prop_assert_eq!(judged, never_more);
+        }
     }
 }

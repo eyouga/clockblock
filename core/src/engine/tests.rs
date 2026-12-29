@@ -998,3 +998,83 @@ fn release_builds_have_no_dev_mode() {
     ));
     assert!(matches!(e.reset_usage(None), Err(EngineError::Dev(_))));
 }
+
+/// 10 minutes in Anki give 5 minutes on the budget (ADR 0046).
+#[test]
+fn useful_time_opens_a_used_up_budget_again() {
+    const EARN: &str = "
+  - id: anki
+    name: Anki
+    type: earning
+    spec: { budget: social-daily, targets: [ { app: net.ankiweb.dtop } ], every: 10m, gives: 5m, at_most: 10m }
+";
+    let mut t = T::new();
+    let bundle = format!("{}{EARN}", BUNDLE.trim_end());
+    t.engine.apply_bundle(BUNDLE).unwrap();
+    // Earning is looser: it waits like any other looser rule.
+    let r = t.engine.apply_bundle(&bundle).unwrap();
+    assert_eq!((r.applied.len(), r.pending.len()), (0, 1));
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    t.engine.tick().unwrap();
+    let anki = Target::app("net.ankiweb.dtop");
+    t.spend(30 * MIN, SourceKind::Browser, &[bsky()]);
+    assert_eq!(t.level(&bsky()), Level::Block);
+    t.engine
+        .report_activity(ActivityReport {
+            source: "Browser".into(),
+            kind: SourceKind::Browser,
+            state: ActivityState::Active,
+            targets: vec![],
+        })
+        .unwrap();
+
+    t.spend(9 * MIN, SourceKind::App, std::slice::from_ref(&anki));
+    let b = t.engine.status().budgets[0].clone();
+    assert_eq!((b.limit_secs, b.earned_secs), (30 * 60, 0));
+    assert_eq!(b.earning[0].done_secs, 9 * 60);
+    assert!(b.earning[0].counting);
+    assert_eq!(t.level(&bsky()), Level::Block);
+
+    let mut notices = Vec::new();
+    let report = |t: &mut T| {
+        t.engine
+            .report_activity(ActivityReport {
+                source: "App".into(),
+                kind: SourceKind::App,
+                state: ActivityState::Active,
+                targets: vec![anki.clone().into()],
+            })
+            .unwrap();
+    };
+    for _ in 0..2 * 60 {
+        t.clock.advance(Duration::from_secs(1));
+        report(&mut t);
+        notices.extend(t.engine.tick().unwrap().notices);
+    }
+    assert_eq!(
+        notices,
+        [Notice::Earned {
+            rule: "anki".into(),
+            name: "Anki".into(),
+            budget: "Social 30 min/day".into(),
+            earned_secs: 300,
+            left_secs: Some(300),
+        }]
+    );
+    assert_eq!(t.level(&bsky()), Level::Warn);
+    let e = t.engine.explain(&bsky());
+    assert!(
+        json(&e.rules[0].detail).contains(r#""limit":"35m","earned":"5m""#),
+        "{}",
+        json(&e.rules[0].detail)
+    );
+
+    // No more than the most a day; the next day starts without it.
+    t.spend(60 * MIN, SourceKind::App, std::slice::from_ref(&anki));
+    let b = t.engine.status().budgets[0].clone();
+    assert_eq!((b.limit_secs, b.left_secs), (40 * 60, Some(600)));
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    t.engine.tick().unwrap();
+    let b = t.engine.status().budgets[0].clone();
+    assert_eq!((b.limit_secs, b.earned_secs), (30 * 60, 0));
+}

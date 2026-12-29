@@ -72,6 +72,8 @@ class ClockblockApp : Application() {
                         else -> return
                     }
                 }
+                "earned" -> "+${humanDuration(n["earned_secs"].long ?: 0)} on ${n["budget"].str ?: "a budget"}" to
+                    "Earned with ${n["name"].str ?: "useful time"}." + (n["left_secs"].long?.let { " ${humanDuration(it)} left." } ?: "")
                 "change_applied" -> "A waiting change applied" to (n["summary"].str ?: "")
                 "bypass_ended" -> "Emergency bypass ended" to "Your rules apply again."
                 "test_ended" -> "Test ended" to "Only your rules apply again."

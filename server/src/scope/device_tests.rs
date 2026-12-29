@@ -444,3 +444,36 @@ async fn enrolling_again_counts_nothing_twice() {
     pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
     assert_eq!((used(&mac), used(&phone)), ((25, 25), (25, 0)));
 }
+
+/// Time earned on one device counts on the other, and devices add up before
+/// the rule divides (ADR 0046).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn useful_time_on_both_earns_together() {
+    let s = server().await;
+    // What `using` shows is what earns here, for a budget on something else.
+    let bundle = r#"
+format: clockblock.bundle/v1
+rules:
+  - id: video
+    type: budget
+    spec: { targets: [ { domain: youtube.com } ], limit: 30m }
+  - id: reading
+    type: earning
+    spec: { budget: video, targets: [ { domain: bsky.app } ], every: 20m, gives: 10m, at_most: 1h }
+"#;
+    let (mac, phone) = (s.core(bundle), s.core(bundle));
+    s.enroll(&mac, "biggie").await;
+    sync_now(&mac).await;
+    s.enroll(&phone, "tupac").await;
+    sync_now(&phone).await;
+    let limit = |c: &Core| c.lock().unwrap().status().budgets[0].limit_secs / 60;
+    // Earning is looser: it waits a day, also in a first import.
+    s.clock.advance(Duration::from_secs(24 * 3600));
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    pass(&s, 12, &[using(&mac), idle(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((limit(&mac), limit(&phone)), (30, 30));
+    pass(&s, 10, &[idle(&mac), using(&phone)]).await;
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    assert_eq!((limit(&mac), limit(&phone)), (40, 40));
+}

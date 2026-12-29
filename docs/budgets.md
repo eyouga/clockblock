@@ -43,6 +43,12 @@ has the whole limit.
 - A budget other devices brought to its next step takes effect here at once,
   but its notice waits until it is used here.
 
+### Earned time
+[ADR 0046](adr/0046-earned-time-progress-api.md). An `earning` rule counts the
+time on its targets like a combined budget does, in the window of the budget
+it names. Devices are added up first, then divided by `every`. The limit is
+worked out from that whenever it is needed; nothing about it is stored.
+
 ## 3. Leases
 
 Not built: devices ask for the total every 30 s, which bounds overshoot to

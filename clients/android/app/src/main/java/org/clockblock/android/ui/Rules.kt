@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -78,10 +79,13 @@ val ruleTypes = listOf(
     RuleType("schedule", "Schedule", Icons.Outlined.CalendarMonth, "Limit at set times"),
     RuleType("focus", "Focus", Icons.Outlined.CenterFocusStrong, "Only what you allow, at set times"),
     RuleType("exception", "Exception", Icons.Outlined.VerifiedUser, "Lift other rules for some things"),
+    RuleType("earning", "Earned time", Icons.Outlined.Eco, "Useful time gives time on a budget"),
 )
 
 /** Names new rules get before they have a target (see `ControlCenter.addRule`). */
 val placeholderNames = ruleTypes.map { "New ${it.type}" }.toSet()
+
+fun ruleTitle(type: String) = ruleTypes.firstOrNull { it.type == type }?.title ?: type.replaceFirstChar { it.uppercase() }
 
 fun ruleIcon(type: String?) = ruleTypes.firstOrNull { it.type == type }?.icon ?: Icons.AutoMirrored.Outlined.HelpOutline
 
@@ -172,6 +176,10 @@ private fun ruleSummary(m: ControlCenter, r: JsonElement): String {
         "schedule" -> "${levelText(if (spec["level"].isNull) JsonPrimitive("block") else spec["level"])} at set times · $what"
         "focus" -> "only $what"
         "exception" -> "lifts rules for $what"
+        "earning" -> {
+            fun d(k: String) = humanDuration(parseDuration(spec[k].str ?: "") ?: 0)
+            "${d("every")} give ${d("gives")} on ${m.budgetName(spec["budget"].str)} · $what"
+        }
         else -> what
     }
 }
@@ -196,7 +204,7 @@ fun RuleEditor(m: ControlCenter, id: String) {
             LabeledRow("Kind") {
                 Icon(ruleIcon(type), null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(6.dp))
-                Text(type.replaceFirstChar { it.uppercase() })
+                Text(ruleTitle(type))
             }
             LabeledRow("Id") { Secondary(id) }
         }
@@ -208,7 +216,7 @@ fun RuleEditor(m: ControlCenter, id: String) {
                 raw.set(new)
                 val first = (new["targets"].arr + new["allow_only"].arr).firstOrNull()
                 if (before.isEmpty() && first != null && rule.text("name") in placeholderNames) {
-                    rule.setText("name", "${type.replaceFirstChar { it.uppercase() }}: ${m.targetLabel(first)}")
+                    rule.setText("name", "${ruleTitle(type)}: ${m.targetLabel(first)}")
                 }
             })
         }
@@ -228,6 +236,7 @@ fun RuleEditor(m: ControlCenter, id: String) {
                 SectionCard { LevelPicker("Everything else", spec.field("level")) }
             }
             "exception" -> ExceptionFields(m, id, spec)
+            "earning" -> EarningFields(m, spec)
             else -> SectionCard { Text("This kind of rule can only be edited in the rules file.") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -241,7 +250,15 @@ fun RuleEditor(m: ControlCenter, id: String) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete “${m.ruleName(id)}”?") },
-            text = { Text("Removing a limit is a looser change: it waits before applying.") },
+            text = {
+                Text(
+                    if (type == "exception" || type == "earning") {
+                        "Allowing less is a stricter change: it applies at once, unless you made those wait too."
+                    } else {
+                        "Removing a limit is a looser change: it waits before applying."
+                    },
+                )
+            },
             confirmButton = {
                 TextButton({
                     confirmDelete = false
@@ -292,7 +309,29 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
         m.budget(id)?.let { b ->
             LabeledRow("Used now") { Text("${humanDuration(b["used_secs"].long ?: 0)} of ${humanDuration(b["limit_secs"].long ?: 0)}") }
             usedElsewhere(b)?.let { LabeledRow("On other devices") { Text(it) } }
+            b["earning"].arr.forEach { Secondary("${it["name"].str}: ${earningText(it)}") }
         }
+    }
+}
+
+/** Useful time that gives time on a budget (ADR 0046). */
+@Composable
+private fun EarningFields(m: ControlCenter, spec: JB) {
+    TargetsEditor(m, "Time spent on", spec.field("targets"), footer = "Time on any of these, on any device, adds up.")
+    SectionCard(
+        "Gives time",
+        footer = "It lasts as long as the budget's day or week, and only raises that budget: schedules, focus and other budgets still hold.",
+    ) {
+        val budget = spec.text("budget")
+        if (m.budgetIds.isEmpty()) {
+            Secondary("Add a budget first: earned time raises its limit.")
+        } else {
+            val choose = if (budget in m.budgetIds) emptyList() else listOf(budget to "Choose one")
+            Choice("On the budget", budget, choose + m.budgetIds.map { it to m.ruleName(it) }) { spec.setText("budget", it) }
+        }
+        DurationField("Every", spec.seconds("every", 600), { spec.setSeconds("every", it) })
+        DurationField("Gives", spec.seconds("gives", 300), { spec.setSeconds("gives", it) })
+        DurationField("At most", spec.seconds("at_most", 1800), { spec.setSeconds("at_most", it) })
     }
 }
 

@@ -326,14 +326,11 @@ fn counting_and_named_targets() {
         Target::domain("bsky.app"),
     ];
     let counting: Vec<&str> =
-        w.rs.counting_budgets(&active)
+        w.rs.counting_rules(&active)
             .map(|r| r.def.id.as_str())
             .collect();
     assert_eq!(counting, ["social-daily"]);
-    assert_eq!(
-        w.rs.counting_budgets(&[Target::domain("docs.rs")]).count(),
-        0
-    );
+    assert_eq!(w.rs.counting_rules(&[Target::domain("docs.rs")]).count(), 0);
     let named = w.rs.named_targets();
     assert!(named.contains(&Target::domain("bsky.app")));
     assert!(named.contains(&Target::domain("youtube.com")));
@@ -383,5 +380,117 @@ fn evaluation_does_not_depend_on_rule_order() {
             w.use_for(budget_idx, 61);
             assert_eq!(w.eval(&Target::domain("bsky.app")).decision, reference);
         }
+    }
+}
+
+fn earning(budget: &str, target: &str, every: u64, gives: u64, at_most: u64) -> RuleSpec {
+    let m = |n: u64| Duration::from_secs(n * 60);
+    RuleSpec::Earning(EarningSpec {
+        budget: budget.into(),
+        targets: vec![TargetRef::App(target.into())],
+        every: m(every),
+        gives: m(gives),
+        at_most: m(at_most),
+    })
+}
+
+/// `(limit, earned, left)` of the first rule, in minutes.
+fn budget_now(w: &World) -> (u64, u64, u64) {
+    let e = w.eval(&Target::domain("bsky.app"));
+    let OutcomeDetail::Budget {
+        limit,
+        earned,
+        left,
+        ..
+    } = e.outcomes[0].detail
+    else {
+        panic!("not a budget")
+    };
+    let m = |d: Duration| d.as_secs() / 60;
+    (m(limit), m(earned), m(left.unwrap()))
+}
+
+#[test]
+fn useful_time_raises_the_limit_of_its_budget() {
+    let strict = Escalation::Preset(EscalationPreset::Strict);
+    let mut w = World::new(vec![
+        rule("social", budget(30, strict.clone())),
+        rule("anki", earning("social", "net.ankiweb.dtop", 10, 5, 20)),
+        rule("maths", earning("social", "org.maths", 1, 1, 60)),
+        rule("elsewhere", earning("other", "org.maths", 1, 1, 60)),
+    ]);
+    let bsky = Target::domain("bsky.app");
+    w.use_for(0, 30);
+    assert_eq!(w.level(&bsky), Level::Block);
+    // Not yet 10 minutes: nothing.
+    w.use_for(1, 9);
+    assert_eq!(budget_now(&w), (30, 0, 0));
+    w.use_for(1, 29);
+    assert_eq!(budget_now(&w), (40, 10, 10));
+    // Warns at 80 % of what the limit is now.
+    assert_eq!(w.level(&bsky), Level::Allow);
+    w.use_for(0, 32);
+    assert_eq!(w.level(&bsky), Level::Warn);
+    // Never more than the most it may give; several add up.
+    w.use_for(1, 500);
+    assert_eq!(budget_now(&w), (50, 20, 18));
+    w.use_for(2, 3);
+    assert_eq!(budget_now(&w), (53, 23, 21));
+    // For another budget, which doesn't exist.
+    w.use_for(3, 60);
+    assert_eq!(budget_now(&w), (53, 23, 21));
+    // Useful apps are not limited by it.
+    let e = w.eval(&Target::app("net.ankiweb.dtop"));
+    assert_eq!((e.outcomes.len(), e.decision.level), (0, Level::Allow));
+    w.rs.rules[1].def.enabled = false;
+    assert_eq!(budget_now(&w), (33, 3, 1));
+}
+
+#[test]
+fn earning_counts_in_the_window_of_its_budget() {
+    let mut weekly = budget(60, Escalation::default());
+    if let RuleSpec::Budget(b) = &mut weekly {
+        b.window = Window::Week;
+    }
+    let w = World::new(vec![
+        rule("social", weekly),
+        rule("anki", earning("social", "net.ankiweb.dtop", 10, 5, 20)),
+        rule("lost", earning("gone", "net.ankiweb.dtop", 10, 5, 20)),
+    ]);
+    let none = |_: LineageId, _: i32| Duration::ZERO;
+    let ctx = EvalContext {
+        now: at(MON + 2, "12:00"),
+        day_start: TimeOfDay::from_hm(4, 0),
+        usage: &none,
+        focus_exempt: &|_| false,
+    };
+    let window = |i: usize| w.rs.count_window(&w.rs.rules[i], &ctx);
+    assert_eq!(
+        (window(0), window(1), window(2)),
+        (Some(MON), Some(MON), None)
+    );
+    let anki = [Target::app("net.ankiweb.dtop")];
+    let counting: Vec<_> = w.rs.counting_rules(&anki).map(|r| &r.def.id).collect();
+    assert_eq!(counting, ["anki", "lost"]);
+}
+
+#[test]
+fn earning_rules_are_checked_and_kept_as_written() {
+    let yaml = |spec: &str| -> Result<RuleDef, _> {
+        serde_json::from_str(&format!(
+            r#"{{"id":"anki","type":"earning","spec":{{"budget":"social",
+                "targets":[{{"app":"net.ankiweb.dtop"}}],{spec}}}}}"#
+        ))
+    };
+    let ok = yaml(r#""every":"10m","gives":"5m","at_most":"30m""#).unwrap();
+    let back: RuleDef = serde_json::from_value(serde_json::to_value(&ok).unwrap()).unwrap();
+    assert_eq!(ok, back);
+    for bad in [
+        r#""every":"0s","gives":"5m","at_most":"30m""#,
+        r#""every":"10m","gives":"30s","at_most":"30m""#,
+        r#""every":"10m","gives":"5m","at_most":"8d""#,
+        r#""every":"10m","gives":"5m""#,
+    ] {
+        assert!(yaml(bad).is_err(), "{bad}");
     }
 }

@@ -7,7 +7,12 @@ let ruleTypes: [(type: String, title: String, icon: String, help: String)] = [
     ("schedule", "Schedule", "calendar", "Limit at set times"),
     ("focus", "Focus", "scope", "Only what you allow, at set times"),
     ("exception", "Exception", "checkmark.shield", "Lift other rules for some things"),
+    ("earning", "Earned time", "leaf", "Useful time gives time on a budget"),
 ]
+
+func ruleTitle(_ type: String) -> String {
+    ruleTypes.first { $0.type == type }?.title ?? type.capitalized
+}
 
 func ruleIcon(_ type: String) -> String {
     ruleTypes.first { $0.type == type }?.icon ?? "questionmark"
@@ -102,6 +107,9 @@ struct RuleRow: View {
         case "schedule": return "\(levelText(spec["level"].isNull ? "block" : spec["level"])) at set times · \(what)"
         case "focus": return "only \(what)"
         case "exception": return "lifts rules for \(what)"
+        case "earning":
+            let d = { (k: String) in humanDuration(parseDuration(spec[k].string ?? "") ?? 0) }
+            return "\(d("every")) give \(d("gives")) on \(m.budgetName(spec["budget"].string)) · \(what)"
         default: return what
         }
     }
@@ -134,7 +142,7 @@ struct RuleEditor: View {
                 TextField("Name", text: $rule.text("name"))
                 Toggle("Enabled", isOn: $rule.flag("enabled", default: true))
                 LabeledContent("Kind") {
-                    Label(type.capitalized, systemImage: ruleIcon(type))
+                    Label(ruleTitle(type), systemImage: ruleIcon(type))
                 }
                 LabeledContent("Id") { Text(id).foregroundStyle(.secondary).textSelection(.enabled) }
             }
@@ -143,6 +151,7 @@ struct RuleEditor: View {
             case "schedule": ScheduleFields(spec: $rule.field("spec"))
             case "focus": FocusFields(spec: $rule.field("spec"))
             case "exception": ExceptionFields(id: id, spec: $rule.field("spec"))
+            case "earning": EarningFields(id: id, spec: $rule.field("spec"))
             default: Section { Text("This kind of rule can only be edited in the rules file.") }
             }
             Section {
@@ -150,7 +159,9 @@ struct RuleEditor: View {
                     .confirmationDialog("Delete “\(m.ruleName(id))”?", isPresented: $confirmDelete) {
                         Button("Delete", role: .destructive) { m.deleteRule(id) }
                     } message: {
-                        Text("Removing a limit is a looser change: it waits before applying.")
+                        Text(["exception", "earning"].contains(type)
+                             ? "Allowing less is a stricter change: it applies at once, unless you made those wait too."
+                             : "Removing a limit is a looser change: it waits before applying.")
                     }
             }
         }
@@ -159,7 +170,7 @@ struct RuleEditor: View {
         // placeholder name ("New schedule" → "Schedule: Chrome").
         .onChange(of: (rule["spec"]["targets"].array + rule["spec"]["allow_only"].array).first) { old, new in
             if old == nil, let t = new, ruleTypes.contains(where: { "New \($0.type)" == rule["name"].string }) {
-                rule["name"] = .string("\(type.capitalized): \(m.targetLabel(t))")
+                rule["name"] = .string("\(ruleTitle(type)): \(m.targetLabel(t))")
             }
         }
     }
@@ -187,6 +198,9 @@ struct BudgetFields: View {
                 }
                 if let elsewhere = usedElsewhere(b) {
                     LabeledContent("On other devices") { Text(elsewhere) }
+                }
+                ForEach(b["earning"].array, id: \.self) { e in
+                    LabeledContent(e["name"].string ?? "") { Text(earningText(e)) }
                 }
             }
         }
@@ -264,6 +278,35 @@ struct FocusFields: View {
         TimeRangesEditor(title: "When", required: true, ranges: $spec.field("when"))
         Section {
             LevelPicker(title: "Everything else", level: $spec.field("level"))
+        }
+    }
+}
+
+/// Useful time that gives time on a budget (ADR 0046).
+struct EarningFields: View {
+    @EnvironmentObject var m: ControlCenter
+    let id: String
+    @Binding var spec: JSON
+
+    var body: some View {
+        TargetsEditor(title: "Time spent on", footer: "Time on any of these, on any device, adds up.",
+                      targets: $spec.field("targets"))
+        Section("Gives time") {
+            if m.budgetIds.isEmpty {
+                Text("Add a budget first: earned time raises its limit.").foregroundStyle(.secondary)
+            } else {
+                Picker("On the budget", selection: $spec.text("budget")) {
+                    if !m.budgetIds.contains(spec["budget"].string ?? "") {
+                        Text("Choose one").tag(spec["budget"].string ?? "")
+                    }
+                    ForEach(m.budgetIds, id: \.self) { Text(m.ruleName($0)).tag($0) }
+                }
+            }
+            DurationStepper(title: "Every", seconds: $spec.seconds("every", default: 600))
+            DurationStepper(title: "Gives", seconds: $spec.seconds("gives", default: 300))
+            DurationStepper(title: "At most", seconds: $spec.seconds("at_most", default: 1800))
+            Text("It lasts as long as the budget's day or week, and only raises that budget: schedules, focus and other budgets still hold.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

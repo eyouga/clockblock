@@ -1,7 +1,8 @@
 # 0046 — Earned time, and an API for other apps to report progress
 
-- Status: Proposed
-- Date: 2026-12-29 (the points marked *owner* are decided; the rest is proposed; nothing is built)
+- Status: Accepted (2026-12-29, owner: "let's build all of this"; the points marked *owner* are theirs, *Open* is still open)
+- Date: 2026-12-29
+- Built: step 1, earning by time
 - Related: [0009](0009-overuse-report-or-debt.md), [0029](0029-local-ipc-json-rpc.md), [0042](0042-combined-budgets.md), [budgets.md](../budgets.md), [rules.md](../rules.md), [android-blockers.md](../android-blockers.md#other-apps-an-api)
 
 ## Context
@@ -28,9 +29,18 @@ switch blocks on or off, read usage, and offer conditions for unlocking
 - **Kept time has a fixed maximum** (*owner*), per earning rule. Default:
   1 hour. At the maximum, further results earn nothing, and the app says so
   before the user does them for nothing.
+- **A rule of its own**, type `earning`, that names its budget by id:
+  `{budget: social, targets: […], every: 10m, gives: 5m, at_most: 30m}`. So it
+  has a direction, waits and is approved like any other rule, and its useful
+  time is counted and synced by the counters budgets have (0042).
+- "Day" is **the budget's window**: on a weekly budget, what is earned lasts
+  the week and `at_most` is for the week. A budget and what earns on it never
+  reset at different times.
 - Adding an earning rule, a better ratio, a higher cap or maximum, and keeping
   time after the day are each a `loosen`; the opposite is a `tighten`.
   Earning by an existing rule is neither.
+  Two rules are compared by what they give for every amount of useful time:
+  20 min for 10 is a `tighten` of 10 min for 5.
 - Earned time raises that budget's limit only. Schedules, focus and other
   budgets still hold: most restrictive wins.
 
@@ -85,5 +95,8 @@ switch blocks on or off, read usage, and offer conditions for unlocking
 ## Consequences
 - Limits are no longer fixed for a window: everything that shows "time left"
   must include what was earned, and a budget that was used up can open again.
-- A client that predates this doesn't see earned time and blocks earlier. That
-  is the safe side.
+- A client that predates this can't read the rule. Up to 0.0.6 it then stops
+  syncing until it is updated, and keeps the rules it had. From this version
+  on it keeps syncing the others, says what it can't read, and blocks earlier.
+  That is the safe side.
+- A server that predates it refuses the rule: update the server first.

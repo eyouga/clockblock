@@ -216,16 +216,24 @@ pub fn free_id(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("some id is free")
 }
 
-/// Points an exception's `overrides` at renamed rules (old id → new id).
+/// Points an exception's `overrides` and an earning rule's `budget` at
+/// renamed rules (old id → new id).
 pub fn rename_rule_refs(rule: &mut RuleDef, renamed: &BTreeMap<String, String>) {
-    if let RuleSpec::Exception(e) = &mut rule.spec {
-        for o in &mut e.overrides {
-            if let OverrideRef::Rule { rule } = o {
-                if let Some(new) = renamed.get(rule.as_str()) {
-                    rule.clone_from(new);
+    let follow = |id: &mut String| {
+        if let Some(new) = renamed.get(id.as_str()) {
+            id.clone_from(new);
+        }
+    };
+    match &mut rule.spec {
+        RuleSpec::Exception(e) => {
+            for o in &mut e.overrides {
+                if let OverrideRef::Rule { rule } = o {
+                    follow(rule);
                 }
             }
         }
+        RuleSpec::Earning(e) => follow(&mut e.budget),
+        _ => {}
     }
 }
 
@@ -248,6 +256,7 @@ pub fn kind_name(k: RuleKind) -> &'static str {
         RuleKind::Schedule => "schedule",
         RuleKind::Focus => "focus",
         RuleKind::Exception => "exception",
+        RuleKind::Earning => "earning",
     }
 }
 

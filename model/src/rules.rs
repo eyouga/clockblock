@@ -68,6 +68,7 @@ pub enum RuleKind {
     Schedule,
     Focus,
     Exception,
+    Earning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -271,12 +272,46 @@ impl ExceptionLevel {
     }
 }
 
+/// Useful time gives time on a budget
+/// ([ADR 0046](../../docs/adr/0046-earned-time-progress-api.md)): every
+/// `every` spent on `targets` raises the limit of `budget` by `gives`, up to
+/// `at_most` in one window of that budget.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EarningSpec {
+    /// The budget's bundle id. Without such a budget, nothing is earned.
+    pub budget: String,
+    pub targets: Vec<TargetRef>,
+    #[serde(with = "duration_text::as_text")]
+    pub every: Duration,
+    #[serde(with = "duration_text::as_text")]
+    pub gives: Duration,
+    #[serde(with = "duration_text::as_text")]
+    pub at_most: Duration,
+}
+
+/// The shortest `every`, `gives` and `at_most`.
+const EARNING_MIN: Duration = Duration::from_secs(60);
+/// The longest `at_most`: a week.
+const EARNING_MAX: Duration = Duration::from_secs(7 * 24 * 3600);
+
+impl EarningSpec {
+    /// Time earned by `done` of useful time in one window.
+    pub fn earned(&self, done: Duration) -> Duration {
+        let times = done.as_millis() / self.every.as_millis().max(1);
+        let ms = times.saturating_mul(self.gives.as_millis());
+        self.at_most
+            .min(Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleSpec {
     Budget(BudgetSpec),
     Schedule(ScheduleSpec),
     Focus(FocusSpec),
     Exception(ExceptionSpec),
+    Earning(EarningSpec),
 }
 
 impl RuleSpec {
@@ -286,6 +321,7 @@ impl RuleSpec {
             RuleSpec::Schedule(_) => RuleKind::Schedule,
             RuleSpec::Focus(_) => RuleKind::Focus,
             RuleSpec::Exception(_) => RuleKind::Exception,
+            RuleSpec::Earning(_) => RuleKind::Earning,
         }
     }
 
@@ -296,6 +332,7 @@ impl RuleSpec {
             RuleSpec::Schedule(s) => &s.targets,
             RuleSpec::Focus(s) => &s.allow_only,
             RuleSpec::Exception(s) => &s.targets,
+            RuleSpec::Earning(s) => &s.targets,
         }
     }
 }
@@ -353,6 +390,7 @@ impl TryFrom<RawRule> for RuleDef {
             RuleKind::Schedule => RuleSpec::Schedule(serde_json::from_value(r.spec).map_err(e)?),
             RuleKind::Focus => RuleSpec::Focus(serde_json::from_value(r.spec).map_err(e)?),
             RuleKind::Exception => RuleSpec::Exception(serde_json::from_value(r.spec).map_err(e)?),
+            RuleKind::Earning => RuleSpec::Earning(serde_json::from_value(r.spec).map_err(e)?),
         };
         let def = RuleDef {
             id: r.id,
@@ -373,6 +411,7 @@ impl From<RuleDef> for RawRule {
             RuleSpec::Schedule(s) => serde_json::to_value(s),
             RuleSpec::Focus(s) => serde_json::to_value(s),
             RuleSpec::Exception(s) => serde_json::to_value(s),
+            RuleSpec::Earning(s) => serde_json::to_value(s),
         }
         .expect("rule specs always serialize");
         RawRule {
@@ -441,6 +480,22 @@ impl RuleDef {
                 }
             }
             RuleSpec::Exception(_) => {}
+            RuleSpec::Earning(e) => {
+                if !valid_id(&e.budget) {
+                    return Err(format!("rule {id}: `budget` needs the id of a budget rule"));
+                }
+                if [e.every, e.gives, e.at_most]
+                    .iter()
+                    .any(|d| *d < EARNING_MIN)
+                {
+                    return Err(format!(
+                        "rule {id}: `every`, `gives` and `at_most` are a minute or more"
+                    ));
+                }
+                if e.at_most > EARNING_MAX {
+                    return Err(format!("rule {id}: `at_most` is a week or less"));
+                }
+            }
         }
         Ok(())
     }
@@ -464,7 +519,8 @@ pub struct EvalContext<'a> {
     pub now: LocalDateTime,
     /// Scope default; budgets may override it.
     pub day_start: TimeOfDay,
-    /// Usage counted toward a budget in the window starting on that local day.
+    /// Time counted by a budget, or by an earning rule, in the budget's window
+    /// that started on that local day.
     pub usage: &'a dyn Fn(LineageId, i32) -> Duration,
     /// Apps focus mode leaves alone (essentials, and browsers whose tabs an
     /// extension enforces by domain).
@@ -477,8 +533,15 @@ pub enum OutcomeDetail {
     Budget {
         #[serde(with = "duration_text::as_text")]
         used: Duration,
+        /// With what was earned.
         #[serde(with = "duration_text::as_text")]
         limit: Duration,
+        /// The part of `limit` that earning rules added (ADR 0046).
+        #[serde(
+            with = "duration_text::as_text",
+            skip_serializing_if = "Duration::is_zero"
+        )]
+        earned: Duration,
         /// Time left before the block, if the profile blocks.
         #[serde(with = "opt_duration_text")]
         left: Option<Duration>,
@@ -559,13 +622,19 @@ impl Ruleset {
         let day_start = b.day_start.unwrap_or(ctx.day_start);
         let window = b.window.start_day(&ctx.now, day_start);
         let used = (ctx.usage)(rule.lineage, window);
+        let earned = self
+            .earning_for(&rule.def.id)
+            .map(|(r, e)| e.earned((ctx.usage)(r.lineage, window)))
+            .fold(Duration::ZERO, Duration::saturating_add);
+        let limit = b.limit.saturating_add(earned);
         let resets_at = b.window.reset_at(&ctx.now, day_start);
-        let left = b.levels.block_at(b.limit).map(|at| at.saturating_sub(used));
+        let left = b.levels.block_at(limit).map(|at| at.saturating_sub(used));
         Some((
-            b.levels.level(used, b.limit),
+            b.levels.level(used, limit),
             OutcomeDetail::Budget {
                 used,
-                limit: b.limit,
+                limit,
+                earned,
                 left,
                 resets_at,
                 resets_in_secs: ctx.now.secs_until(&resets_at),
@@ -573,10 +642,27 @@ impl Ruleset {
         ))
     }
 
-    /// Window start day of a budget rule, to key its usage counter.
-    pub fn budget_window(&self, rule: &Rule, ctx: &EvalContext) -> Option<i32> {
-        let RuleSpec::Budget(b) = &rule.def.spec else {
-            return None;
+    /// The enabled rules that earn time on the budget `id`.
+    pub fn earning_for<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Iterator<Item = (&'a Rule, &'a EarningSpec)> + 'a {
+        self.enabled().filter_map(move |r| match &r.def.spec {
+            RuleSpec::Earning(e) if e.budget == id => Some((r, e)),
+            _ => None,
+        })
+    }
+
+    /// Start day of the window a rule counts time in now, to key its counter:
+    /// a budget's own, or for an earning rule its budget's.
+    pub fn count_window(&self, rule: &Rule, ctx: &EvalContext) -> Option<i32> {
+        let b = match &rule.def.spec {
+            RuleSpec::Budget(b) => b,
+            RuleSpec::Earning(e) => self.enabled().find_map(|r| match &r.def.spec {
+                RuleSpec::Budget(b) if r.def.id == e.budget => Some(b),
+                _ => None,
+            })?,
+            _ => return None,
         };
         Some(
             b.window
@@ -584,15 +670,17 @@ impl Ruleset {
         )
     }
 
-    /// Budgets that count time while `active` targets are in the foreground.
-    pub fn counting_budgets<'a>(
+    /// Budgets and earning rules that count time while `active` targets are
+    /// in the foreground.
+    pub fn counting_rules<'a>(
         &'a self,
         active: &'a [Target],
     ) -> impl Iterator<Item = &'a Rule> + 'a {
         self.enabled().filter(move |r| match &r.def.spec {
-            RuleSpec::Budget(b) => active
+            RuleSpec::Budget(BudgetSpec { targets, .. })
+            | RuleSpec::Earning(EarningSpec { targets, .. }) => active
                 .iter()
-                .any(|t| any_matches(&b.targets, t, &self.categories)),
+                .any(|t| any_matches(targets, t, &self.categories)),
             _ => false,
         })
     }
@@ -643,6 +731,8 @@ impl Ruleset {
                         },
                     )
                 }),
+                // Seen in the limit of its budget.
+                RuleSpec::Earning(_) => None,
             };
             let Some((level, detail)) = applies else {
                 continue;

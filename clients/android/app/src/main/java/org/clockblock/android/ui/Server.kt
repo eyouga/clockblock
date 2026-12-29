@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.clockblock.android.arr
 import org.clockblock.android.bool
 import org.clockblock.android.get
 import org.clockblock.android.humanDuration
@@ -43,6 +44,7 @@ fun syncSummary(m: ControlCenter): String {
     val problem = m.sync["last_error"].str
     return when {
         problem != null -> "$host · $problem"
+        m.sync["unreadable"].arr.isNotEmpty() -> "$host · update Clockblock on this phone"
         m.sync["joined"].bool != true -> "$host · joining…"
         else -> "$host · synced ${ago(m.sync["last_sync_ms"].long)}"
     }
@@ -112,6 +114,13 @@ private fun Enrolled(m: ControlCenter) {
         HorizontalDivider()
         Row2("Last sync", if (s["joined"].bool == true) ago(s["last_sync_ms"].long) else "not joined yet")
         s["queued"].long?.takeIf { it > 0 }?.let { Row2("To send", "$it change${if (it == 1L) "" else "s"}") }
+        val unreadable = s["unreadable"].arr.mapNotNull { it.str }
+        if (unreadable.isNotEmpty()) {
+            Text(
+                "Update Clockblock on this phone: this version can't read ${unreadable.joinToString()}.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+            )
+        }
         s["last_error"].str?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }

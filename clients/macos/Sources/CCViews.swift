@@ -281,6 +281,17 @@ func usedElsewhere(_ budget: JSON) -> String? {
     return humanDuration(secs)
 }
 
+/// "+10 min · 4 min of 10 min toward 5 min more", for one of a budget's `earning`.
+func earningText(_ e: JSON) -> String {
+    let n = { (k: String) in e[k].int ?? 0 }
+    let earned = n("earned_secs"), every = max(1, n("every_secs"))
+    let have = earned > 0 ? "+\(humanDuration(earned))" : nil
+    if earned >= n("at_most_secs") { return "\(have ?? "") · all there is to earn" }
+    let more = min(n("gives_secs"), n("at_most_secs") - earned)
+    let next = "\(humanDuration(n("done_secs") % every)) of \(humanDuration(every)) toward \(humanDuration(more)) more"
+    return [have, next].compactMap { $0 }.joined(separator: " · ")
+}
+
 struct BudgetRow: View {
     @EnvironmentObject var m: ControlCenter
     let budget: JSON
@@ -314,6 +325,13 @@ struct BudgetRow: View {
             }
             ShareBar(fraction: Double(used) / Double(limit),
                      color: used >= limit ? .red : (Double(used) >= 0.8 * Double(limit) ? .orange : .accentColor))
+            ForEach(budget["earning"].array, id: \.self) { e in
+                HStack(spacing: 4) {
+                    Image(systemName: ruleIcon("earning"))
+                    Text("\(e["name"].string ?? ""): \(earningText(e))")
+                }
+                .font(.caption).foregroundStyle(e["counting"].bool == true ? Color.accentColor : .secondary)
+            }
             HStack {
                 Text("Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
                 Spacer()

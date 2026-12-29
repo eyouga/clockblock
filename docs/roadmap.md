@@ -64,7 +64,8 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    once, `offline_allowance: full`, "on other devices" in the apps.
    Next: leases with the strict offline allowances, once there is a
    WebSocket. The debt ledger can wait (owner, 2026-12-26), and may share its
-   design with earned time ([ADR 0046](adr/0046-earned-time-progress-api.md)).
+   design with earned time ([ADR 0046](adr/0046-earned-time-progress-api.md)),
+   of which earning by time is built. Next there: results from other apps.
 
    **History** ([ADR 0043](adr/0043-history.md)). Built: each device records
    what was in front, with titles and addresses; once the user said yes, the

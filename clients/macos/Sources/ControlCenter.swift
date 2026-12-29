@@ -451,6 +451,12 @@ final class ControlCenter: ObservableObject {
         return n.isEmpty ? id : n
     }
 
+    var budgetIds: [String] { ruleIds.filter { rule($0)["type"].string == "budget" } }
+
+    func budgetName(_ id: String?) -> String {
+        id.flatMap { budgetIds.contains($0) ? ruleName($0) : nil } ?? "no budget"
+    }
+
     func addRule(_ type: String, target: JSON? = nil) {
         let id = newRuleId(type)
         let targets: JSON = target.map { .array([$0]) } ?? .array([])
@@ -469,11 +475,15 @@ final class ControlCenter: ObservableObject {
         case "exception":
             name = "New exception"
             spec = ["targets": targets, "level": "allow"]
+        case "earning":
+            name = "New earning"
+            spec = ["targets": targets, "budget": .string(budgetIds.first ?? ""),
+                    "every": "10m", "gives": "5m", "at_most": "30m"]
         default:
             name = "New budget"
             spec = ["targets": targets, "limit": "1h", "window": "day", "levels": "default"]
         }
-        if let t = target { name = "\(type.capitalized): \(targetLabel(t))" }
+        if let t = target { name = "\(ruleTitle(type)): \(targetLabel(t))" }
         let rule: JSON = ["id": .string(id), "name": .string(name), "enabled": true,
                           "type": .string(type), "schema_version": 1, "spec": spec]
         draft["rules"] = .array(draft["rules"].array + [rule])
