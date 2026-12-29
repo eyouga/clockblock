@@ -1,5 +1,9 @@
 # iOS: what Apple allows, and the plan
 
+**Paused** (owner, 2026-12-29): the web UI, Linux, and polish on Android and the
+Mac come first ([roadmap.md](roadmap.md#next-owner-2026-12-29)). Before starting,
+check the versions and Apple's pages again.
+
 Written on 2026-12-29, before any code. The decision that follows from it is
 [ADR 0054](adr/0054-ios-app.md) (proposed). Newest versions that day: iOS
 27.3.1 and Xcode 27.3 ([releases](https://developer.apple.com/news/releases/)).
@@ -360,6 +364,7 @@ with them, and the server is the user's own.
 | Ask for real usage? All or nothing, and one app per phone | Yes, in the EU. Without it there is no Screen Time page and no exact counting |
 | Oldest iOS | 26.5, for the button that opens clockblock |
 | Push and its relay | later; the first version does without |
+| Pay for the developer program? | Decided (owner, 2026-12-29): yes, once iOS is next |
 | When to ask Apple for distribution | after slice 0, before slice 4: it takes weeks, and costs nothing if unused |
 | License, before others can install it | Q1. A GPL app in Apple's store needs the consent of every author, so no borrowed GPL code in `core/`, `model/` or the iOS app |
 

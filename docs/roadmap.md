@@ -101,16 +101,20 @@ Scope:
 - Enrolling a standalone device keeps and uploads its personal rules.
 - Core: sync, leases, offline allowance; UnifiedPush on Android.
 
-## Next: iOS (owner, 2026-12-29)
-Before the rest of M4. What Apple lets an app see and block, and the plan in
+## Next (owner, 2026-12-29)
+1. The web UI ([M5](#m5--web-ui-and-linux)).
+2. Linux (M5).
+3. Polish on Android and the Mac, with a simpler editor for categories.
+4. iOS.
+
+**iOS is paused until then.** It needs Apple's paid developer program, even to
+run on one's own iPhone. What Apple lets an app see and block, and the plan in
 slices, are in [ios.md](ios.md) ([ADR 0054](adr/0054-ios-app.md), proposed):
 
 - Slice 0: a prototype on a real iPhone: is it woken on time, does the core fit?
 - Slices 1–6: the core for iOS, with a plan instead of a loop; blocking; sync and
   combined budgets; the app; pauses; Safari.
 - Slices 7–8: the APNs relay, with push; TestFlight and the store.
-
-After it, categories with a simpler editor.
 
 ## M5 — Web UI and Linux
 - Web UI: rule editor with templates and presets, circles with presets,

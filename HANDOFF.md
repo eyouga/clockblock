@@ -133,12 +133,13 @@ PostgreSQL from the dev shell; to run the server by hand:
 2. Alpha releases ([ADR 0044](docs/adr/0044-alpha-releases.md)): the workflow
    builds everything; the first tag `apps-v0.0.6` waits for the owner's
    Android signing key (two repository secrets) and the license (Q1).
-3. An iOS client (owner, 2026-12-29): the next step. The plan is in
-   [docs/ios.md](docs/ios.md) and ADR 0054 (proposed): slice 0 is a prototype on
-   a real iPhone, and waits for the owner (macOS 26.6 with Xcode 27.3, the paid
-   developer program, an iPhone). Then categories, whose
-   editor the owner wants reworked: a category as a name and a list, and a
-   service such as Instagram as one item that can be split into its uses.
+3. The order from here (owner, 2026-12-29): the web UI, then Linux, then polish
+   on Android and the Mac, then iOS. Part of the polish is the editor for
+   categories, which the owner wants reworked: a category as a name and a list,
+   and a service such as Instagram as one item that can be split into its uses.
+   iOS is paused. Its plan is in [docs/ios.md](docs/ios.md) and ADR 0054
+   (proposed). It starts with a prototype on a real iPhone, for which the owner
+   will join Apple's paid developer program.
 4. Instagram's parts (Reels, friends' videos, feed, Explore): they need a look
    at a phone with an account, with the owner
    ([ADR 0045](docs/adr/0045-parts-of-android-apps.md)).

@@ -72,7 +72,7 @@ Scope and order: [ADR 0020](adr/0020-platform-scope.md).
 - **Constraints:** notarisation, Accessibility permission prompt, launchd
   daemon + user agent split. macOS 12+ (aligned with ActivityWatch).
 
-## iOS (next, best effort)
+## iOS (later, best effort)
 
 What Apple allows, with sources, and the plan: [ios.md](ios.md). The approach:
 [ADR 0054](adr/0054-ios-app.md) (proposed). In short:

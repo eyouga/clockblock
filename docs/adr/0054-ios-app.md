@@ -1,6 +1,6 @@
 # 0054 — iOS: Screen Time frameworks, and a plan instead of a loop
 
-- Status: Proposed
+- Status: Proposed (iOS is paused, see [roadmap.md](../roadmap.md#next-owner-2026-12-29))
 - Date: 2026-12-29
 - Related: [ios.md](../ios.md) (what Apple allows, with sources, and the
   slices), [0013](0013-shared-rust-core.md), [0014](0014-declarative-enforcement-capabilities.md),

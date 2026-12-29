@@ -57,7 +57,7 @@ every tick (default 5 s) or on event:
 - Android: core embedded via UniFFI in the app; a foreground service hosts the
   enforcement loop and the server connection. Adapters in Kotlin call into
   core.
-- iOS (next): no loop. Core embedded in the app and in the extension iOS wakes,
+- iOS (later): no loop. Core embedded in the app and in the extension iOS wakes,
   one at a time, sharing an App Group container for SQLite. It hands out a plan
   that iOS carries out ([ADR 0054](adr/0054-ios-app.md), proposed).
   See [ios.md](ios.md).
