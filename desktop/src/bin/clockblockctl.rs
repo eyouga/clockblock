@@ -971,7 +971,27 @@ fn print_timeline(v: &Value) {
         }
     }
     let blocks = v["blocks"].as_array().into_iter().flatten();
-    for b in blocks.filter(|b| b["covered"] != true) {
+    let away = v["away"].as_array().into_iter().flatten();
+    let mut rows: Vec<&Value> = blocks
+        .filter(|b| b["covered"] != true)
+        .chain(away)
+        .collect();
+    rows.sort_by_key(|b| b["start_ms"].as_i64());
+    for b in rows {
+        if let Some(reason) = b["reason"].as_str() {
+            println!(
+                "{}–{}  {:>6}  away: {}",
+                time(&b["start_ms"]),
+                time(&b["end_ms"]),
+                dur(b["secs"].as_u64().unwrap_or(0)),
+                match reason {
+                    "no_input" => "no input",
+                    "screen_off" => "screen off",
+                    other => other,
+                }
+            );
+            continue;
+        }
         let t = &b["target"];
         let app = t["platform_id"].as_str().unwrap_or("");
         let on = devices.iter().find(|d| several && d["id"] == b["device"]);

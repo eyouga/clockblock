@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod stretches;
 pub use stretches::{LogNo, Span, StretchRow, THIS};
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -173,6 +173,35 @@ CREATE TABLE progress_seen (
     // Screen Time comes from the stretches (ADR 0043): the hourly counters
     // of version 2 have nothing left to tell.
     (8, "DROP TABLE screen_time;"),
+    // Away stretches (ADR 0055): a third kind, which the CHECK doesn't let
+    // in, and SQLite can't change one.
+    (
+        9,
+        "
+CREATE TABLE stretches_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    log INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    offset_secs INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('app', 'domain', 'away')),
+    -- An app, a site, or the reason for being away.
+    target TEXT NOT NULL,
+    title INTEGER REFERENCES texts (id),
+    url INTEGER REFERENCES texts (id),
+    unsent INTEGER NOT NULL);
+INSERT INTO stretches_new
+    SELECT id, log, uid, source, start_ms, end_ms, offset_secs, kind, target, title, url, unsent
+    FROM stretches;
+DROP TABLE stretches;
+ALTER TABLE stretches_new RENAME TO stretches;
+CREATE INDEX stretches_start ON stretches (start_ms);
+CREATE UNIQUE INDEX stretches_uid ON stretches (log, uid, start_ms);
+CREATE INDEX stretches_unsent ON stretches (start_ms) WHERE unsent = 1;
+",
+    ),
 ];
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -1071,7 +1100,7 @@ mod tests {
         )
         .unwrap();
         let s = Store::init(conn).unwrap();
-        let old = s.unsent_stretches(10).unwrap();
+        let old = s.unsent_stretches(10, true).unwrap();
         assert_eq!(old.len(), 2);
         assert_ne!(old[0].id, old[1].id);
         assert!(old.iter().all(|x| (0..1 << 53).contains(&x.id)));
@@ -1103,6 +1132,48 @@ mod tests {
             )
             .unwrap();
         assert_eq!((tables, s.count_stretches().unwrap()), (0, 1));
+    }
+
+    #[test]
+    fn every_stretch_moves_to_the_table_with_away() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for (_, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 8) {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '8'), ('history.after', '7');
+             INSERT INTO logs VALUES
+                 (1, '00000000-0000-0000-0000-000000000002', 'tupac', 'android');
+             INSERT INTO texts VALUES (1, 'Inbox'), (2, 'Home');
+             INSERT INTO stretches
+                 (log, source, start_ms, end_ms, offset_secs, kind, target, title, uid, unsent)
+             VALUES (0, 'macos', 10, 20, 60, 'app', 'mail', 1, 5, 0),
+                    (1, 'android', 10, 20, 0, 'app', 'maps', 2, 6, 0);",
+        )
+        .unwrap();
+        let s = Store::init(conn).unwrap();
+        let rows = s.stretches(0, 100).unwrap();
+        let kept: Vec<_> = rows
+            .iter()
+            .map(|r| (r.log, r.offset_secs, r.title.as_deref().unwrap()))
+            .collect();
+        assert_eq!(kept, [(THIS, 60, "Inbox"), (1, 0, "Home")]);
+        assert!(
+            !s.any_unsent(true, None).unwrap(),
+            "the server has this one"
+        );
+        assert_eq!(
+            (s.logs().unwrap().len(), s.meta("history.after").unwrap()),
+            (1, Some("7".into()))
+        );
+        // Rows go on from where they were.
+        let gone = StretchRow {
+            what: clockblock_model::history::What::Away(clockblock_model::away::AwayReason::Locked),
+            title: None,
+            ..rows[0].clone()
+        };
+        assert_eq!(s.add_stretch(&gone).unwrap(), 3);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Sharing history, against canned server answers. The server's half is in
 //! `server/src/history/tests.rs`, both together in its `device_tests.rs`.
 
-use clockblock_model::history::{LogInfo, LogStretch, Stretch};
+use clockblock_model::away::AwayReason;
+use clockblock_model::history::{LogInfo, LogStretch, Stretch, What};
 use clockblock_model::time::UnixMillis;
 
 use super::*;
@@ -21,6 +22,7 @@ fn yes(version: i64) -> Status {
         titles_allowed: true,
         kept: Keep::Forever,
         shortens_at_ms: None,
+        away: true,
         version,
         epoch: EPOCH_1,
     }
@@ -61,7 +63,7 @@ fn on_phone(id: i64, app: &str, from: i64, to: i64) -> LogStretch {
             start_ms: START + from * 1000,
             end_ms: START + to * 1000,
             offset_secs: 3600,
-            target: Target::app(app),
+            what: Target::app(app).into(),
             name: Some(format!("The {app} app")),
             title: None,
             url: None,
@@ -137,6 +139,7 @@ impl T {
                     kind: SourceKind::App,
                     state: ActivityState::Active,
                     targets: vec![shown],
+                    ..ActivityReport::default()
                 })
                 .unwrap();
             if i < secs {
@@ -224,7 +227,7 @@ fn the_choice_goes_first_then_what_was_recorded_before_it() {
     let [page, mail] = sent.stretches.as_slice() else {
         panic!("{:?}", sent.stretches)
     };
-    assert_eq!(page.target, Target::domain("bsky.app"));
+    assert_eq!(page.what, Target::domain("bsky.app").into());
     assert_eq!((&page.title, &page.url), (&None, &None), "not shared");
     assert_eq!(mail.name.as_deref(), Some("My mail"));
     let s = t.engine.history_status().unwrap();
@@ -332,7 +335,7 @@ fn a_browser_steps_back_for_the_sites_of_its_own_device_only() {
     let site = |log| {
         let mut s = on_phone(1, "x", 0, 100);
         s.log = log;
-        s.stretch.target = Target::domain("docs.rs");
+        s.stretch.what = Target::domain("docs.rs").into();
         s
     };
     let mut a = answer(yes(5));
@@ -530,7 +533,7 @@ fn off_sends_nothing_and_the_copies_go_with_the_servers() {
     });
     assert_eq!(t.day(Whose::All), [block("mac", "mail", 0, 110)]);
     assert!(
-        t.engine.store.any_unsent().unwrap(),
+        t.engine.store.any_unsent(true, None).unwrap(),
         "in case it is put back"
     );
 }
@@ -557,4 +560,93 @@ fn copies_follow_this_devices_limit() {
     assert!(t.engine.history_due().unwrap());
     let (_, sent) = t.asks();
     assert_eq!((sent.after, sent.since_ms), (0, None));
+}
+
+/// Locked or not, for `secs`.
+fn locked(t: &mut T, away: Option<AwayReason>, secs: u64) {
+    for i in 0..=secs {
+        t.engine
+            .report_activity(ActivityReport {
+                source: "mac".into(),
+                away,
+                idle_ms: Some(0),
+                ..ActivityReport::default()
+            })
+            .unwrap();
+        if i < secs {
+            t.clock.advance(Duration::from_secs(1));
+            t.engine.tick().unwrap();
+        }
+    }
+    t.engine.flush().unwrap();
+}
+
+#[test]
+fn time_away_that_goes_on_is_no_news() {
+    let mut t = T::sharing();
+    t.on("mail", None, 10);
+    locked(&mut t, Some(AwayReason::Locked), 60);
+    let away = |r: &Request| r.stretches.iter().filter(|s| s.what.is_away()).count();
+    // Sent along with the rest, as far as it is.
+    assert!(t.engine.history_due().unwrap());
+    let (sent, _) = t.exchanges(answer(yes(1)));
+    assert_eq!((sent.away, sent.stretches.len(), away(&sent)), (true, 2, 1));
+    let first = sent.stretches.iter().find(|s| s.what.is_away()).unwrap();
+    // It began just after an input.
+    assert_eq!(first.end_ms - first.start_ms, 59_999);
+    // A phone on the table doesn't wake up for it.
+    locked(&mut t, Some(AwayReason::Locked), 900);
+    assert!(!t.engine.history_due().unwrap());
+    assert!(!t.engine.history_status().unwrap().waiting);
+    locked(&mut t, None, 1);
+    assert!(t.engine.history_due().unwrap());
+    let (sent, _) = t.exchanges(answer(yes(1)));
+    let whole = &sent.stretches[0];
+    assert_eq!((whole.id, whole.start_ms), (first.id, first.start_ms));
+    assert_eq!(whole.end_ms - whole.start_ms, 959_999);
+}
+
+#[test]
+fn an_old_server_gets_no_time_away() {
+    let mut t = T::sharing();
+    let old = |version| Status {
+        away: false,
+        ..yes(version)
+    };
+    t.hears(&old(1));
+    t.on("mail", None, 10);
+    locked(&mut t, Some(AwayReason::ScreenOff), 60);
+    locked(&mut t, None, 1);
+    let (sent, _) = t.exchanges(answer(old(1)));
+    assert_eq!(sent.stretches.len(), 1);
+    assert!(!t.engine.history_status().unwrap().waiting);
+    // Updated: it gets what waited.
+    t.hears(&yes(1));
+    let (sent, _) = t.exchanges(answer(yes(1)));
+    assert_eq!(sent.stretches.len(), 1);
+    assert_eq!(sent.stretches[0].what, What::Away(AwayReason::ScreenOff));
+}
+
+#[test]
+fn the_others_time_away_is_cut_out_and_shown() {
+    let mut t = T::sharing();
+    let mut a = answer(yes(3));
+    a.stretches = vec![on_phone(1, "chat", -3600, -600), {
+        let mut gone = on_phone(2, "", -1800, -1200);
+        gone.stretch.what = What::Away(AwayReason::NoInput);
+        gone.stretch.name = None;
+        gone
+    }];
+    t.exchanges(a);
+    let today = t.engine.today();
+    let whose = Whose::Other(PHONE);
+    let day = t.engine.timeline(today, 0, whose).unwrap();
+    assert_eq!((day.secs, day.blocks.len()), (2400, 2));
+    let away: Vec<_> = day.away.iter().map(|b| (b.reason, b.secs)).collect();
+    assert_eq!(away, [(AwayReason::NoInput, 600)]);
+    let used = t.engine.screen_time(today, today, whose).unwrap();
+    assert_eq!(used.total_secs, 2400);
+    // Of all of them at once it would say little.
+    let all = t.engine.timeline(today, 0, Whose::All).unwrap();
+    assert!(all.away.is_empty());
 }

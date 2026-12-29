@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use clockblock_model::history::{
     Answer, Configure, Forget, Keep, LONGEST_MS, LogInfo, LogStretch, MAX_FORGETS, MAX_STRETCHES,
-    Request, Status, Stretch, TITLE_CHARS, URL_CHARS, cut_all,
+    Request, Status, Stretch, TITLE_CHARS, URL_CHARS, What, cut_all,
 };
 use clockblock_model::ids::UserId;
 use clockblock_model::target::Target;
@@ -24,6 +24,8 @@ use crate::audit::{self, Actor};
 use crate::auth::DeviceAuth;
 use crate::config::History as Limits;
 use crate::db::{DbError, from_sql_time, sql_time};
+
+mod away;
 
 const NAME_CHARS: usize = 100;
 /// Of sources and targets.
@@ -135,6 +137,7 @@ impl Account {
             titles_allowed: limits.titles,
             kept: self.kept,
             shortens_at_ms: self.shorten_at.map(|t| from_sql_time(t).0),
+            away: true,
             version: self.version,
             epoch: self.epoch,
         }
@@ -205,6 +208,7 @@ fn not_asked(limits: &Limits) -> Status {
         titles_allowed: limits.titles,
         kept: Keep::Off,
         shortens_at_ms: None,
+        away: true,
         version: 0,
         epoch: Uuid::nil(),
     }
@@ -230,17 +234,19 @@ fn plausible(s: Stretch, now: UnixMillis) -> Option<Stretch> {
     let filled = |t: Option<String>, max| t.map(|t| clean(t, max)).filter(|t| !t.is_empty());
     sane.then(|| Stretch {
         source: clean(s.source, ID_CHARS),
-        target: match s.target {
-            Target::App { platform_id } => Target::App {
-                platform_id: clean(platform_id, ID_CHARS),
-            },
-            Target::Domain { host } => Target::Domain {
+        name: filled(s.name, NAME_CHARS).filter(|_| !s.what.is_away()),
+        title: filled(s.title, TITLE_CHARS).filter(|_| !s.what.is_away()),
+        url: filled(s.url, URL_CHARS).filter(|_| !s.what.is_away()),
+        what: match s.what {
+            What::Front(Target::App { platform_id }) => {
+                Target::app(clean(platform_id, ID_CHARS)).into()
+            }
+            What::Front(Target::Domain { host }) => Target::Domain {
                 host: clean(host, ID_CHARS),
-            },
+            }
+            .into(),
+            away => away,
         },
-        name: filled(s.name, NAME_CHARS),
-        title: filled(s.title, TITLE_CHARS),
-        url: filled(s.url, URL_CHARS),
         ..s
     })
 }
@@ -260,6 +266,20 @@ fn target(kind: &str, id: String) -> Target {
     }
 }
 
+fn split_what(w: &What) -> (&'static str, &str) {
+    match w {
+        What::Front(t) => split(t),
+        What::Away(reason) => ("away", reason.as_str()),
+    }
+}
+
+fn what(kind: &str, id: String) -> What {
+    match (kind, id.parse()) {
+        ("away", Ok(reason)) => What::Away(reason),
+        _ => target(kind, id).into(),
+    }
+}
+
 /// `log, id, start_ms, end_ms, offset_secs, source, kind, target, title, url`.
 fn stretch(r: &Row) -> Stretch {
     Stretch {
@@ -268,7 +288,7 @@ fn stretch(r: &Row) -> Stretch {
         start_ms: r.get("start_ms"),
         end_ms: r.get("end_ms"),
         offset_secs: r.get("offset_secs"),
-        target: target(r.get("kind"), r.get("target")),
+        what: what(r.get("kind"), r.get("target")),
         name: None,
         title: r.get("title"),
         url: r.get("url"),
@@ -325,8 +345,8 @@ async fn put(
             &column!(i64, |s| s.end_ms),
             &column!(i32, |s| s.offset_secs),
             &column!(&str, |s| s.source.as_str()),
-            &column!(&str, |s| split(&s.target).0),
-            &column!(&str, |s| split(&s.target).1),
+            &column!(&str, |s| split_what(&s.what).0),
+            &column!(&str, |s| split_what(&s.what).1),
             &column!(Option<&str>, |s| s.title.as_deref()),
             &column!(Option<&str>, |s| s.url.as_deref()),
         ],
@@ -448,7 +468,9 @@ async fn take_in(
             if part.end_ms <= cutoff {
                 continue;
             }
-            if let (Target::App { platform_id }, Some(name)) = (&part.target, part.name.take()) {
+            if let (Some(Target::App { platform_id }), Some(name)) =
+                (part.what.front(), part.name.take())
+            {
                 names.insert(platform_id.clone(), name);
             }
             if !titles {
@@ -480,19 +502,21 @@ async fn take_in(
     Ok(())
 }
 
-/// What the other logs have after `after`, oldest change first.
+/// What the other logs have after `after`, oldest change first; time away
+/// only for a device that knows of it.
 async fn page(
     db: &impl GenericClient,
     user: UserId,
     log_no: i32,
     after: i64,
     since: i64,
+    away: bool,
 ) -> Result<Vec<(i64, LogStretch)>, DbError> {
     let rows = db
         .query(
             "SELECT l.log, s.*, a.name FROM history_logs l CROSS JOIN LATERAL \
              (SELECT * FROM history_stretches h WHERE h.log_no = l.no AND h.rev > $3 \
-              AND h.end_ms > $4 ORDER BY h.rev LIMIT $5) s \
+              AND h.end_ms > $4 AND ($6 OR h.kind <> 'away') ORDER BY h.rev LIMIT $5) s \
              LEFT JOIN history_apps a ON s.kind = 'app' AND a.user_id = l.user_id \
               AND a.platform_id = s.target \
              WHERE l.user_id = $1 AND l.no <> $2 ORDER BY s.rev LIMIT $5",
@@ -502,6 +526,7 @@ async fn page(
                 &after,
                 &since,
                 &(MAX_STRETCHES as i64 + 1),
+                &away,
             ],
         )
         .await?;
@@ -628,7 +653,8 @@ pub async fn exchange(
     let mut rows = if account.limit(limits) == Keep::Off {
         Vec::new()
     } else {
-        page(&tx, who.user, log_no, after, req.since_ms.unwrap_or(0)).await?
+        let since = req.since_ms.unwrap_or(0);
+        page(&tx, who.user, log_no, after, since, req.away).await?
     };
     let more = rows.len() > MAX_STRETCHES;
     rows.truncate(MAX_STRETCHES);
@@ -636,6 +662,10 @@ pub async fn exchange(
         Some((rev, _)) if more => *rev,
         _ => account.version,
     };
+    let mut stretches: Vec<LogStretch> = rows.into_iter().map(|(_, s)| s).collect();
+    if !req.away {
+        stretches = away::cut_out(&tx, who.user, stretches).await?;
+    }
     // Deletions come with or before what they left.
     let forget: Vec<Forget> = tx
         .query(
@@ -668,7 +698,7 @@ pub async fn exchange(
         server_time_ms: now.0,
         logs,
         forget,
-        stretches: rows.into_iter().map(|(_, s)| s).collect(),
+        stretches,
         next,
         more,
     })

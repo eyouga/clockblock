@@ -12,12 +12,18 @@ instance ([rules.md](rules.md#settings-resolution)):
 
 | Option | Values | Default |
 |---|---|---|
-| `count_states` | `active`, `background_media`, `afk` | `active` + `background_media` |
-| `afk_threshold` | duration | 3 min (desktop; ActivityWatch default) |
 | `simultaneous` | `count_once` (wall-clock union across devices), `count_each` | `count_once` |
 | `day_start` | local time; the daily reset point (weekly/monthly windows start at it too) | 04:00 |
 | `timezone` | user tz / device tz | user tz (from profile) |
 | `rollover` | `none`, `capped(d)` | `none` |
+
+**Someone has to be there** ([ADR 0055](adr/0055-away-log.md)). Locked, with
+the screen off, or without input for 3 minutes, nothing counts. Sound shows that
+someone is there if it comes from a tab that can be seen or a floating video,
+and its site counts beside the app in front. Time since the last sign of someone
+is *not yet sure*: it counts for blocking at once, goes into the counter at the
+next sign, and is dropped if none comes. The 3 minutes are fixed; the setting of
+the timeline is for views only.
 
 `count_once` needs to know when each device counted: devices send the spans
 with their counters and the server computes the union; in between, a client

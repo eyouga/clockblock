@@ -203,7 +203,8 @@ POST /api/v1/history        Authorization: Bearer <token>
     "configure": { "detail": "forever", "titles": true },               the user's choice
     "forget": [ { "id": "<uuid>", "from_ms", "to_ms", "log"?, "target"?, "titles_only" } ],
     "stretches": [ { "id": 5, "source": "zen", "start_ms", "end_ms", "offset_secs",
-                     "kind": "domain", "host": "docs.rs", "title"?, "url"?, "name"? } ] }
+                     "kind": "domain", "host": "docs.rs", "title"?, "url"?, "name"? } ],
+    "away": true }
 → 200 { "status": <as in a sync>, "server_time_ms", "logs": [ {log, name, platform} ],
         "forget": [...], "stretches": [ {log, ...} ], "next": 1207, "more": false }
 ```
@@ -217,6 +218,12 @@ POST /api/v1/history        Authorization: Bearer <token>
   `configure` first, then `forget`, then `stretches`.
 - A stretch is `(log, id, start_ms)`; sending it again with a later end moves
   the end. It ends at most 12 h after it starts and not in the future.
+- A stretch of `"kind": "away"` says that nobody was at the device, with a
+  `reason`: `no_input`, `locked` or `screen_off`
+  ([ADR 0055](adr/0055-away-log.md)). What was in front goes on during
+  `no_input`: who reads subtracts it. `away` in the request says that the device
+  knows this; one that doesn't gets stretches with that time cut out. `away` in
+  the status says that the server takes such stretches.
 - `forget` in an answer has other devices' deletions; the device applies them
   to its own recording too.
 - When `epoch` is another one than last time, the device sends all it has
@@ -232,7 +239,7 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | Method | Params → result |
 |---|---|
 | `ipc.hello` | `{min, max, client}` → `{version, daemon}` |
-| `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed, titles, full_addresses}`. An app may have its `name`. A target may have a `title` and a `url`, for the timeline; send them only while `titles` is true, never from a private window, and the query and fragment only for sites in `full_addresses`. It may have a `video`: a text of the source's own (64 bytes at most) that differs for each video, never its address or title; budgets by number count them ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)) |
+| `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed, titles, full_addresses, windows_of}`. An app may have its `name`. A target may have a `title` and a `url`, for the timeline; send them only while `titles` is true, never from a private window, and the query and fragment only for sites in `full_addresses`. It may have a `video`: a text of the source's own (64 bytes at most) that differs for each video, never its address or title; budgets by number count them ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)). Whether someone is there and what plays: see below |
 | `state.get`, `state.subscribe` | → `DesiredState`; subscribers then get `state.changed`, `notice` and `rules.changed` notifications |
 | `status` | → budgets (with `videos: {used, elsewhere, limit}` instead of times if they count videos), rules in effect, `focus_changes_in_secs` (when a focus rule next begins, or the last one ends), pending changes, bypass, test, sources, `dev_mode` |
 | `explain` | `{target}` → level, rules behind it, every applicable rule |
@@ -242,8 +249,8 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `presets.list` | → built-in category templates: `{preset, name, group, description?, matchers, excludes?, superseded?}`; pickers offer only those not `superseded` (older versions, listed so copies still name them) |
 | `presets.suggest` | `{targets: [{app} \| {domain}]}` → the service templates that contain one of them, whole service first ([ADR 0035](adr/0035-category-includes-templates-site-sections.md)) |
 | `screentime.get` | `{days}` or `{from, to}` (day numbers, default today), `device` as below (default `this`) → totals per day and hour, apps, sites, categories, worked out from the timeline; `devices` with their time; `recording: false` when the timeline is off, and then nothing |
-| `timeline.get` | `{day, min_secs, device: this\|all\|<id>}` (default today, 0, `this`) → blocks of one app or site with start, end, titles and `device`; how many shorter ones were left out; `devices` with their time that day; `names` of apps ([ADR 0043](adr/0043-history.md)) |
-| `timeline.settings` / `timeline.configure` | what this device keeps: `{keep: off\|90d\|2y\|forever, titles, full_addresses: [site]}`, and what a shorter limit is about to delete |
+| `timeline.get` | `{day, min_secs, device: this\|all\|<id>}` (default today, 0, `this`) → blocks of one app or site with start, end, titles and `device`; how many shorter ones were left out; `devices` with their time that day; `names` of apps; `away`, when nobody was there, with `reason`, if it is about one device ([ADR 0043](adr/0043-history.md)) |
+| `timeline.settings` / `timeline.configure` | what this device keeps: `{keep: off\|90d\|2y\|forever, titles, full_addresses: [site], away_after_secs}` (60 to 3600: from how long without input is away, for views, past days too), and what a shorter limit is about to delete |
 | `timeline.delete` | `{day}`, `{from_ms, to_ms}`, `{target}` or `{all: true}`, with `titles_only` to keep the times and `device` (default `all`) → `{deleted}`. Shared history is deleted on the server and the other devices too |
 | `history.status` | whether the devices share their timelines: `{supported, outdated, asks, sharing, detail, titles, kept, devices, waiting, deletions_waiting, last_error, …}` |
 | `history.configure` | `{detail?, titles?}`, for the whole account; reaches the server → `history.status` |
@@ -264,6 +271,18 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `sync.enroll` | `{url, code, name}` → `{server, device_id, user_name}`: joins a server ([ADR 0039](adr/0039-personal-sync.md)); the next sync sends this device's rules |
 | `sync.now` | → `{outcome, message?, joined?, changed, again}` (`outcome`: `synced`, `offline`, `refused`, `join_required`, `revoked`, `inactive`, `failed`), or `null` while another sync runs |
 | `sync.status`, `sync.leave` | → `{enrolled, server, user_name, device_name, joined, version, last_sync_ms, last_error, queued, http_allowed}`; → `{left}`: back to standalone, rules kept |
+
+**Someone is there** ([ADR 0055](adr/0055-away-log.md)): `activity.report` may
+say more, and leaves out what its source doesn't know.
+
+| Field | Meaning |
+|---|---|
+| `state` | `active` or `afk`. Counts only from a source that sends neither of the next two |
+| `idle_ms` | how long ago the last input was |
+| `away` | nobody can be there: `locked` or `screen_off` |
+| `targets` | what is in front, also without input |
+| `playing` | from a browser, the tabs that play sound and aren't muted, those in `targets` too: a target each, with `active` (its window shows it), `focused` (that window is in use) and `window: {x, y, w, h}` |
+| `screens` | only while the last answer named apps in `windows_of`: `{displays: [{x, y, w, h}], windows: [{x, y, w, h, app?, floating?}]}`, from front to back, in points from the top left of the main screen. `app` only for the apps named, `floating` for a window that stays above others |
 
 `sync.enroll` and `sync.now` wait for the server (up to a minute); the
 daemon serves them off its main thread and syncs on its own every 30 s.

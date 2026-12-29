@@ -1,7 +1,8 @@
 # 0043 — History: a detailed record, kept for as long as the admin and the user say
 
 - Status: Proposed
-- Date: 2026-12-26 (approved by the owner the same day; steps 1 to 3 built)
+- Date: 2026-12-26 (approved by the owner the same day; steps 1 to 3 and 5 built)
+- Refined by: [0055](0055-away-log.md) (time away: when it begins and ends, sound that can be seen, budgets)
 - Related: [0019](0019-privacy-admin-configurable.md), [0021](0021-precomputed-rollups.md), [0032](0032-control-center-and-local-history.md), [0039](0039-personal-sync.md), [0042](0042-combined-budgets.md), [security-privacy.md §2](../security-privacy.md#2-collection-policy)
 
 ## Context
@@ -72,10 +73,10 @@ two layers, with hourly totals stored next to the detail.
 
 ### Away time is a log of its own
 Decided by the owner on 2026-12-26, refined on 2026-12-27 after
-[comparing with ActivityWatch](../activitywatch-comparison.md); not built
-(step 5). Until then a device
-records nothing while its user is away: that time is lost, a gap doesn't say
-why it is there, and the minutes before being marked away count as use. The
+[comparing with ActivityWatch](../activitywatch-comparison.md); built on
+2026-12-29 (step 5, [0055](0055-away-log.md)). Until then a device
+recorded nothing while its user was away: that time was lost, a gap didn't say
+why it was there, and the minutes before being marked away counted as use. The
 timeline had taken the signal made for budgets, without weighing it.
 
 As in ActivityWatch, what was in front and whether someone was there are
@@ -95,7 +96,7 @@ recorded apart, and put together when reading:
   something that can be seen: the active tab of a visible browser window, or
   a picture-in-picture video. Then the whole device is not away. Sound from
   other tabs, or from a window that is covered or minimised, is ignored,
-  **for budgets too** (today any audible tab counts there). Locked or screen
+  **for budgets too** (any audible tab counted there before). Locked or screen
   off is away, whatever plays.
 - **The same sound counts while another app is in use**: its site's time and
   budget run. Otherwise a video beside the work, on a second screen or
@@ -119,10 +120,10 @@ recorded apart, and put together when reading:
   a device understands; one that doesn't know away time gets stretches with
   it already cut out.
 - Space: the owner's ActivityWatch had 102 AFK records a day.
-- To settle while building, with a proposal for each in the comparison
-  ([points 2, 5, 6 and 7](../activitywatch-comparison.md#check-of-adr-0043-step-5)):
-  when away ends, which source writes the log, and what happens when the
-  device sleeps.
+- When away ends, which source writes the log, and what happens when the
+  device sleeps is settled in [0055](0055-away-log.md)
+  ([points 2, 5, 6 and 7](../activitywatch-comparison.md#check-of-adr-0043-step-5)
+  of the comparison).
 
 ### Who decides what is kept
 Every limit is a setting: `off`, a length (`90d`, `2y`) or `forever`.
@@ -259,8 +260,8 @@ Each is usable on its own:
    visits under a second; the hourly counters are gone since. The web page is
    next.
 5. The log of away time. Before the web page, which reads the same way. With
-   it the sound rule, for budgets too.
-   5b. Budgets hold the last minutes without input as not yet sure.
+   it the sound rule, for budgets too. Built ([0055](0055-away-log.md)).
+   5b. Budgets hold the last minutes without input as not yet sure. Built.
 6. Import from ActivityWatch, for the time before clockblock. Done once by
    hand for the owner on 2026-12-26; there is no importer in the repo. Time
    away was cut out, so those gaps have no reason. Its AFK events can still

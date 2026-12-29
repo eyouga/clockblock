@@ -4,6 +4,7 @@
 //! and the client core so that permission checks and rule precedence give the
 //! same answer everywhere. See `docs/` for the specification.
 
+pub mod away;
 pub mod bundle;
 pub mod category;
 pub mod change;

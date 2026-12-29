@@ -147,12 +147,20 @@ impl Engine {
                 .is_some_and(|a| a.detail.is_none() && a.max_detail != Keep::Off),
             sharing: limit != Keep::Off,
             deletions_waiting,
-            waiting: deletions_waiting || (limit != Keep::Off && self.store.any_unsent()?),
+            waiting: deletions_waiting
+                || (limit != Keep::Off
+                    && self.any_unsent(account.as_ref().is_some_and(|a| a.away))?),
             devices: devices.collect(),
             last_exchange_ms: self.store.meta(LAST_OK)?.and_then(|v| v.parse().ok()),
             last_error: self.store.meta(LAST_ERROR)?,
             account,
         })
+    }
+
+    /// Time away that goes on waits until someone is back: a phone on the
+    /// table has no news every few minutes.
+    fn any_unsent(&self, away: bool) -> Result<bool> {
+        Ok(self.store.any_unsent(away, self.recorder.away_row())?)
     }
 
     /// Time for an exchange: something to send or to get, none under way,
@@ -169,7 +177,7 @@ impl Engine {
         };
         Ok(status.version != self.history_after()?
             || !self.store.forgets()?.is_empty()
-            || (status.limit() != Keep::Off && self.store.any_unsent()?))
+            || (status.limit() != Keep::Off && self.any_unsent(status.away)?))
     }
 
     /// Asks for an exchange soon.
@@ -201,7 +209,7 @@ impl Engine {
         let mut stretches = match &status {
             // A choice first: it may be about these.
             Some(s) if s.limit() != Keep::Off && configure.is_none() => {
-                self.store.unsent_stretches(MAX_STRETCHES + 1)?
+                self.store.unsent_stretches(MAX_STRETCHES + 1, s.away)?
             }
             _ => Vec::new(),
         };
@@ -239,6 +247,7 @@ impl Engine {
                 stretches,
                 after: self.history_after()?,
                 since_ms: self.recorder.keep().cutoff_ms(now),
+                away: true,
             }),
         };
         self.history_clock.in_flight = true;
@@ -313,7 +322,7 @@ impl Engine {
         if !news.is_empty() {
             self.flush()?;
             // What goes on becomes a new stretch.
-            self.recorder.close();
+            self.recorder.forget(at, own, &news);
         }
         self.store.transaction(|s| {
             for (seq, _) in &out.forgets {

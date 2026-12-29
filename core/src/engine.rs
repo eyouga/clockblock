@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use clockblock_model::away::AwayReason;
 use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
 use clockblock_model::category::{self, Categories, Category, CategoryId};
 use clockblock_model::change::Direction;
@@ -34,20 +35,23 @@ use crate::store::{
 
 mod history;
 mod pauses;
+mod presence;
 mod progress;
 mod screentime;
+mod sound;
 mod sync;
 mod timeline;
 mod videos;
 pub use history::{Device, HISTORY_EVERY, HistoryOutgoing, HistoryReport, HistoryStatus};
 pub use pauses::{PassInfo, PauseTask, code_of};
 pub use progress::{ProgressApp, ProgressReport, Toward};
+pub use sound::{Playing, Rect, ScreenWindow, Screens};
 pub use sync::{
     Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
     clean_server_url,
 };
 pub use timeline::{
-    Block, Deletes, Deletion, Line, Shown, Timeline, TimelineChange, TimelineDevice,
+    AwayBlock, Block, Deletes, Deletion, Line, Shown, Timeline, TimelineChange, TimelineDevice,
     TimelineSettings, Whose,
 };
 
@@ -100,10 +104,11 @@ impl Default for EngineConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     /// Reports the foreground app (macOS helper, Android service).
+    #[default]
     App,
     /// Reports the active tab's domain (browser extension).
     Browser,
@@ -111,13 +116,26 @@ pub enum SourceKind {
 
 /// The current activity seen by one source. Sources report on every change
 /// and at least every few seconds; the targets count until the next report.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActivityReport {
     pub source: String,
     pub kind: SourceKind,
     pub state: ActivityState,
+    /// What is in front, also while nobody touches the device.
     #[serde(default)]
     pub targets: Vec<Shown>,
+    /// How long ago the last input was, from a source that knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
+    /// Nobody can be there, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<AwayReason>,
+    /// Tabs that play sound, those in `targets` too (ADR 0055).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playing: Vec<Playing>,
+    /// Where windows are, if asked ([`Engine::wants_windows`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screens: Option<Screens>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +146,8 @@ struct SourceState {
     targets: Vec<Target>,
     /// The same, as the timeline keeps it.
     shown: Vec<Shown>,
+    playing: Vec<Playing>,
+    windows: Vec<sound::BrowserWindow>,
     seen: MonotonicNanos,
 }
 
@@ -458,6 +478,8 @@ pub struct Explanation {
 struct WindowUsage {
     /// Counted on this device.
     own: Counter,
+    /// Not in `own` yet: nobody may have been there (ADR 0055).
+    held: Duration,
     /// The window's generation on the server: a reset starts a new one.
     generation: i64,
     /// What the server last said, if the budget is shared.
@@ -469,8 +491,12 @@ struct WindowUsage {
 
 impl WindowUsage {
     /// The time that counts: every device's as last heard, and this one's
-    /// since.
+    /// since, sure or not.
     fn used(&self) -> Duration {
+        self.sure() + self.held
+    }
+
+    fn sure(&self) -> Duration {
         match &self.shared {
             Some(s) => s.combined + self.own.used.saturating_sub(s.own),
             None => self.own.used,
@@ -478,7 +504,7 @@ impl WindowUsage {
     }
 
     fn elsewhere(&self) -> Duration {
-        self.used().saturating_sub(self.own.used)
+        self.sure().saturating_sub(self.own.used)
     }
 }
 
@@ -535,6 +561,9 @@ pub struct Engine {
     sync_clock: sync::SyncClock,
     history_clock: history::HistoryClock,
     recorder: timeline::Recorder,
+    presence: presence::Presence,
+    /// Time not yet sure to count, oldest first.
+    held: Vec<presence::Held>,
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -605,6 +634,8 @@ impl Engine {
             sync_clock: sync::SyncClock::default(),
             history_clock: history::HistoryClock::default(),
             recorder,
+            presence: presence::Presence::default(),
+            held: Vec::new(),
         };
         e.sync_clock = sync::SyncClock::resume(&e.store)?;
         e.convert_presets(now.wall.0)?;
@@ -681,6 +712,7 @@ impl Engine {
             .map(|r| {
                 let u = WindowUsage {
                     own: r.own,
+                    held: Duration::ZERO,
                     generation: r.generation,
                     shared: r.shared,
                     confirmed: false,
@@ -688,6 +720,7 @@ impl Engine {
                 ((r.lineage, r.day), u)
             })
             .collect();
+        self.reckon_held();
         self.forget_unshared();
         Ok(())
     }
@@ -706,13 +739,18 @@ impl Engine {
         }
     }
 
-    /// What sources that are active now show.
+    /// What someone uses now: what is in front, and what plays beside it.
     fn active_targets(&self, now: Timestamp) -> Vec<Target> {
+        if self.presence.away(self.sync_clock.server_ms(now)) {
+            return Vec::new();
+        }
+        let playing = self.seen_playing(now).sites;
         self.sources
             .values()
             .filter(|s| self.alive(s, now.mono))
-            .filter(|s| s.state.counts())
-            .flat_map(|s| s.targets.iter().cloned())
+            .flat_map(|s| s.targets.iter())
+            .chain(playing.iter().map(|(_, s)| &s.target))
+            .cloned()
             .collect()
     }
 
@@ -856,22 +894,24 @@ impl Engine {
         if elapsed.is_zero() {
             return;
         }
+        let at = self.sync_clock.server_ms(now);
+        self.time_passed(now, at, elapsed);
         self.record(now, elapsed);
         let active = self.active_targets(now);
-        if active.is_empty() {
-            return;
+        if !active.is_empty() {
+            let keys = self.with_ctx(now, |rs, ctx| {
+                rs.counting_rules(&active)
+                    .filter(|r| !counts_videos(r))
+                    .filter_map(|r| {
+                        let earns = matches!(r.def.spec, RuleSpec::Earning(_));
+                        Some(((r.counter(), rs.count_window(r, ctx)?), !earns))
+                    })
+                    .collect()
+            });
+            self.hold(at, elapsed, keys);
         }
-        let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
-            rs.counting_rules(&active)
-                .filter(|r| !counts_videos(r))
-                .filter_map(|r| rs.count_window(r, ctx).map(|w| (r.counter(), w)))
-                .collect()
-        });
-        let at = self.sync_clock.server_ms(now);
-        for k in keys {
-            self.usage.entry(k).or_default().own.count(at, elapsed);
-            self.dirty.insert(k);
-        }
+        self.settle_held(at);
+        self.settle_unheard(now);
     }
 
     /// Records a source's current activity. Returns whether the desired
@@ -881,35 +921,64 @@ impl Engine {
         self.account(now);
         // What was in front until now decides whether this is a new visit.
         self.end_visits(now);
+        let said = presence::Said::by(&r);
+        let (mut targets, mut playing) = (r.targets, r.playing);
+        if r.state == ActivityState::BackgroundMedia {
+            // From an extension that doesn't say what can be seen.
+            playing.extend(targets.drain(..).map(Playing::from));
+        }
         let mut videos = Vec::new();
-        let shown: Vec<Shown> = r
-            .targets
+        let shown: Vec<Shown> = targets
             .into_iter()
-            .map(|mut s| {
-                s.target = match &s.target {
-                    Target::Domain { host } => Target::domain(&self.section_of(host)),
-                    Target::App { platform_id } => Target::app(self.app_section_of(platform_id)),
-                };
-                if let Some(v) = s.video.take() {
-                    videos.push((s.target.clone(), v));
-                }
-                self.recorder.cleaned(s, &self.settings.browsers)
+            .map(|s| {
+                let (s, video) = self.taken(s);
+                videos.extend(video.map(|v| (s.target.clone(), v)));
+                s
             })
             .collect();
-        if r.state.counts() {
-            self.count_videos(now, videos);
-        }
+        let playing = playing
+            .into_iter()
+            .map(|p| {
+                let (s, video) = self.taken(p.shown);
+                let shown = Shown { video, ..s };
+                Playing { shown, ..p }
+            })
+            .collect();
+        let windows = r.screens.map(|s| s.browsers(&self.settings.browsers));
         self.sources.insert(
-            r.source,
+            r.source.clone(),
             SourceState {
                 kind: r.kind,
                 state: r.state,
                 targets: shown.iter().map(|s| s.target.clone()).collect(),
                 shown,
+                playing,
+                windows: windows.unwrap_or_default(),
                 seen: now.mono,
             },
         );
+        self.heard_of_someone(now, &r.source, said);
+        if !self.presence.away(self.sync_clock.server_ms(now)) {
+            let beside = self.seen_playing(now).sites;
+            videos.extend(
+                beside
+                    .iter()
+                    .filter_map(|(_, s)| Some((s.target.clone(), s.video.clone()?))),
+            );
+            self.count_videos(now, videos);
+        }
         self.recompute(now, false)
+    }
+
+    /// What a source shows, as rules and the timeline take it, and which
+    /// video it is.
+    fn taken(&self, mut s: Shown) -> (Shown, Option<String>) {
+        s.target = match &s.target {
+            Target::Domain { host } => Target::domain(&self.section_of(host)),
+            Target::App { platform_id } => Target::app(self.app_section_of(platform_id)),
+        };
+        let video = s.video.take();
+        (self.recorder.cleaned(s, &self.settings.browsers), video)
     }
 
     /// Advances time: usage, due changes, bypass expiry, desired state.
@@ -2035,6 +2104,7 @@ impl Engine {
         }
         let combined = self.combined_rules();
         let enrolled = self.enrolled()?;
+        self.drop_held(&keys.iter().map(|(_, l, w)| (*l, *w)).collect());
         for (_, l, w) in &keys {
             self.videos.remove(&(*l, *w));
             if *w == VISIT {
@@ -2067,6 +2137,8 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // Someone was there a moment ago: whoever stops it, mostly.
+        self.count_held(i64::MAX);
         let _ = self.flush();
     }
 }

@@ -82,7 +82,7 @@ usage_counters(user_id, lineage, window_day, device_id, used_ms, spans bigint[],
 usage_resets(user_id, lineage, window_day, generation, reset_at)   -- dev mode
 history_accounts(user_id, detail, titles, kept, shorten_at, version, epoch, updated_at)   -- ADR 0043
 history_logs(no, user_id, log, device_id, joined_rev, after_rev, seen_at)                 -- what one installation recorded
-history_stretches(log_no, id, start_ms, end_ms, offset_secs, kind, source, target, title, url, rev)
+history_stretches(log_no, id, start_ms, end_ms, offset_secs, kind, source, target, title, url, rev)   -- kind `away`: nobody there, the reason in target (ADR 0055)
 history_apps(user_id, platform_id, name)
 history_forgets(user_id, id, log, from_ms, to_ms, kind, target, titles_only, rev)         -- deletions some device hasn't heard of
 leases(id, device_id, rule_lineage_id, window_start, granted_seconds, used_seconds, expires_at)

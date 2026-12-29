@@ -53,6 +53,7 @@ fn spend(clock: &FakeClock, e: &mut Engine, what: &[(&str, Target)], secs: u64) 
                 kind: SourceKind::App,
                 state: ActivityState::Active,
                 targets: vec![Shown::from(target.clone())],
+                ..ActivityReport::default()
             })
             .unwrap();
         }
@@ -65,6 +66,7 @@ fn spend(clock: &FakeClock, e: &mut Engine, what: &[(&str, Target)], secs: u64) 
             kind: SourceKind::App,
             state: ActivityState::Afk,
             targets: vec![],
+            ..ActivityReport::default()
         })
         .unwrap();
     }
@@ -79,7 +81,7 @@ fn copy(id: i64, app: &str, from: i64, to: i64) -> Stretch {
         start_ms: nine + from * MIN,
         end_ms: nine + to * MIN,
         offset_secs: 3600,
-        target: Target::app(app),
+        what: Target::app(app).into(),
         name: Some(app.to_uppercase()),
         title: None,
         url: None,

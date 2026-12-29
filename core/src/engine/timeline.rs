@@ -1,15 +1,19 @@
 //! Detail: what was in front, from when to when, and the timeline made of
-//! it ([ADR 0043](../../../docs/adr/0043-history.md)).
+//! it ([ADR 0043](../../../docs/adr/0043-history.md)). Beside it, when nobody
+//! was there ([ADR 0055](../../../docs/adr/0055-away-log.md)): the two are
+//! only put together when reading.
 //!
 //! History only: nothing here feeds budgets or rules.
 
 use std::collections::HashSet;
 
-use clockblock_model::history::{Forget, Keep, LONGEST_MS, TITLE_CHARS, URL_CHARS};
+use clockblock_model::away::{AWAY_AFTER_MS, Away, RECORDED_AFTER_MS, absences};
+use clockblock_model::history::{Forget, Keep, LONGEST_MS, TITLE_CHARS, URL_CHARS, What};
+use clockblock_model::usage::Spans;
 use uuid::Uuid;
 
 use super::*;
-use crate::store::{LogNo, StretchRow, THIS};
+use crate::store::{LogNo, Span, StretchRow, THIS};
 
 /// Shorter than this is flicking past: not kept, and what surrounds it is
 /// one stretch. The two follow from one number, so stretches of one source
@@ -22,6 +26,8 @@ const GRACE_MS: i64 = 86_400_000;
 const PRUNE_EVERY_MS: i64 = 86_400_000;
 /// Sites whose whole address is kept, at most.
 const FULL_SITES: usize = 200;
+/// The longest time without input that can be set not to be away.
+const MOST_AWAY_AFTER_MS: i64 = 3_600_000;
 /// Titles listed for one block of the timeline.
 const LINES: usize = 50;
 const NAME_CHARS: usize = 100;
@@ -30,6 +36,7 @@ const KEEP: &str = "detail_keep";
 const TITLES: &str = "detail_titles";
 const FULL: &str = "detail_full_addresses";
 const PRUNE_AT: &str = "detail_prune_at";
+const AWAY_AFTER: &str = "away_after_ms";
 
 /// What a source shows: a target, and what its window or tab says.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -170,6 +177,12 @@ pub(super) struct Recorder {
     open: Vec<Open>,
     /// Ended, not yet written.
     closed: Vec<Open>,
+    /// Nobody is there.
+    away: Option<Open>,
+    /// Time away before this was deleted, or not wanted.
+    away_from: i64,
+    /// Without input for this long is away, when reading.
+    away_after: i64,
     keep: Keep,
     titles: bool,
     /// Sites whose address is kept whole.
@@ -184,6 +197,12 @@ impl Recorder {
         Ok(Recorder {
             open: Vec::new(),
             closed: Vec::new(),
+            away: None,
+            away_from: i64::MIN,
+            away_after: store
+                .meta(AWAY_AFTER)?
+                .and_then(|a| a.parse().ok())
+                .unwrap_or(AWAY_AFTER_MS),
             keep: store
                 .meta(KEEP)?
                 .and_then(|k| k.parse().ok())
@@ -247,7 +266,7 @@ impl Recorder {
         let going = self.open.iter_mut().find(|o| {
             let r = &o.row;
             r.source == source
-                && r.target == shown.target
+                && r.what.front() == Some(&shown.target)
                 && r.title == shown.title
                 && r.url == shown.url
                 && from >= r.start_ms
@@ -269,13 +288,66 @@ impl Recorder {
                     start_ms: from,
                     end_ms: to,
                     offset_secs: offset,
-                    target: shown.target.clone(),
+                    what: shown.target.clone().into(),
                     title: shown.title.clone(),
                     url: shown.url.clone(),
                 },
                 unwritten: true,
             }),
         }
+    }
+
+    /// Nobody was there, from when to when. Said again as it goes on, until
+    /// [`Recorder::back`].
+    pub(super) fn gone(&mut self, source: &str, (reason, since, to): Away, offset: i32) {
+        if self.keep == Keep::Off {
+            return;
+        }
+        let begins = |at: i64| Open {
+            id: None,
+            name: None,
+            row: StretchRow {
+                log: THIS,
+                source: source.to_owned(),
+                start_ms: at,
+                end_ms: at,
+                offset_secs: offset,
+                what: What::Away(reason),
+                title: None,
+                url: None,
+            },
+            unwritten: true,
+        };
+        let known = self.away.take();
+        let mut o = known.unwrap_or_else(|| begins(since.max(self.away_from)));
+        while to - o.row.start_ms > LONGEST_MS {
+            let next = begins(o.row.start_ms + LONGEST_MS);
+            o.row.end_ms = next.row.start_ms;
+            o.unwritten = true;
+            self.closed.push(std::mem::replace(&mut o, next));
+        }
+        if to > o.row.end_ms {
+            o.row.end_ms = to;
+            o.unwritten = true;
+        }
+        self.away = Some(o);
+    }
+
+    /// Someone is back, since `at` if that is known.
+    pub(super) fn back(&mut self, at: Option<i64>) {
+        if let (Some(at), Some(o)) = (at, &self.away) {
+            if let What::Away(reason) = o.row.what {
+                // It can have slept since the last word.
+                let source = o.row.source.clone();
+                self.gone(&source, (reason, o.row.start_ms, at), o.row.offset_secs);
+            }
+        }
+        self.closed.extend(self.away.take());
+    }
+
+    /// The row of the time away that goes on.
+    pub(super) fn away_row(&self) -> Option<i64> {
+        self.away.as_ref().and_then(|o| o.id)
     }
 
     /// Ends what has not been seen for a moment.
@@ -295,6 +367,7 @@ impl Recorder {
             .closed
             .iter_mut()
             .chain(&mut self.open)
+            .chain(&mut self.away)
             .filter(|o| o.unwritten && o.worth_keeping())
             .collect();
         if !due.is_empty() {
@@ -303,8 +376,8 @@ impl Recorder {
                     .map(|o| match o.id {
                         Some(id) => s.extend_stretch(id, o.row.end_ms).map(|()| id),
                         None => {
-                            if let (Target::App { platform_id }, Some(name)) =
-                                (&o.row.target, &o.name)
+                            if let (Some(Target::App { platform_id }), Some(name)) =
+                                (o.row.what.front(), &o.name)
                             {
                                 s.put_app_name(platform_id, name)?;
                             }
@@ -326,9 +399,47 @@ impl Recorder {
         self.keep
     }
 
-    /// What goes on becomes a new stretch.
-    pub(super) fn close(&mut self) {
+    /// What goes on becomes a new stretch, from `now`.
+    pub(super) fn close(&mut self, now: i64) {
         self.open.clear();
+        self.away = None;
+        self.away_from = now;
+    }
+
+    /// The same before `forgets`. Time away they leave alone stays one, as
+    /// how long it was decides whether it counts.
+    pub(super) fn forget(&mut self, now: i64, own: Uuid, forgets: &[&Forget]) {
+        self.open.clear();
+        let Some(r) = self.away.as_ref().map(|o| &o.row) else {
+            return;
+        };
+        let touching = forgets
+            .iter()
+            .filter(|f| f.touches(own, &r.what, r.start_ms, r.end_ms));
+        if let Some(to) = touching.map(|f| f.to_ms).max() {
+            self.away_from = if to < r.end_ms { r.end_ms } else { now };
+            self.away = None;
+        }
+    }
+
+    /// When nobody was at each device, going by its away stretches among
+    /// `rows`.
+    pub(super) fn absences<'a>(
+        &self,
+        rows: impl Iterator<Item = (Span, &'a What)>,
+    ) -> HashMap<LogNo, Vec<Away>> {
+        let mut away: HashMap<LogNo, Vec<Away>> = HashMap::new();
+        for (s, what) in rows {
+            if let What::Away(reason) = what {
+                away.entry(s.log)
+                    .or_default()
+                    .push((*reason, s.start, s.end));
+            }
+        }
+        for a in away.values_mut() {
+            *a = absences(std::mem::take(a), self.away_after);
+        }
+        away
     }
 
     /// Deletes what is over the limit, once a day and once a shortened
@@ -360,6 +471,9 @@ pub struct TimelineSettings {
     /// Sites whose address keeps what follows `?` and `#`: which video, not
     /// just that it was one.
     pub full_addresses: Vec<String>,
+    /// Without input for this long is away, for the past too. Budgets have
+    /// their own three minutes: a view must not loosen them.
+    pub away_after_secs: u64,
     /// Stretches kept, of every device, and when the first began.
     pub stretches: u64,
     pub since_ms: Option<i64>,
@@ -374,12 +488,24 @@ pub struct Deletes {
     pub stretches: u64,
 }
 
+fn clean_away_after(secs: u64) -> Result<i64> {
+    let ms = i64::try_from(secs).unwrap_or(i64::MAX).saturating_mul(1000);
+    if (RECORDED_AFTER_MS..=MOST_AWAY_AFTER_MS).contains(&ms) {
+        Ok(ms)
+    } else {
+        Err(EngineError::Timeline(format!(
+            "away after {secs}s: it can be a minute to an hour"
+        )))
+    }
+}
+
 /// What to change ([`Engine::set_timeline`]); `None` stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimelineChange {
     pub keep: Option<Keep>,
     pub titles: Option<bool>,
     pub full_addresses: Option<Vec<String>>,
+    pub away_after_secs: Option<u64>,
 }
 
 /// `https://www.YouTube.com/` → `www.youtube.com`; refuses what isn't a site,
@@ -403,6 +529,12 @@ fn clean_sites(sites: &[String]) -> Result<Vec<String>> {
         )));
     }
     Ok(clean.into_iter().collect())
+}
+
+/// When nobody was at each device, to take from what was in front of it.
+pub(super) fn spans_of(away: &HashMap<LogNo, Vec<Away>>) -> HashMap<LogNo, Spans> {
+    let spans = |a: &Vec<Away>| Spans::from(a.iter().map(|a| (a.1, a.2)).collect::<Vec<_>>());
+    away.iter().map(|(log, a)| (*log, spans(a))).collect()
 }
 
 /// Which devices something is about.
@@ -459,8 +591,20 @@ pub struct Timeline {
     /// Left out for being shorter than asked.
     pub short_blocks: usize,
     pub short_secs: u64,
+    /// When nobody was there, for one device: away from one of several is
+    /// often at another.
+    pub away: Vec<AwayBlock>,
     /// What the devices call the apps in `blocks`.
     pub names: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AwayBlock {
+    pub device: String,
+    pub reason: AwayReason,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub secs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -515,16 +659,16 @@ struct Draft {
 }
 
 impl Draft {
-    fn of(r: StretchRow) -> Self {
-        let ms = r.end_ms - r.start_ms;
+    /// The part of `r` from `start` to `end`.
+    fn of(r: &StretchRow, target: &Target, (start, end): (i64, i64)) -> Self {
         Draft {
             log: r.log,
-            source: r.source,
-            target: r.target,
-            start: r.start_ms,
-            end: r.end_ms,
-            ms,
-            texts: vec![((r.title, r.url), ms)],
+            source: r.source.clone(),
+            target: target.clone(),
+            start,
+            end,
+            ms: end - start,
+            texts: vec![((r.title.clone(), r.url.clone()), end - start)],
         }
     }
 
@@ -567,17 +711,23 @@ impl Draft {
     }
 }
 
-/// One block for the same thing in a row on one source of a device.
+/// One block for the same thing in a row on one source of a device. What
+/// goes on beside something else, a video that plays, stays one too.
 fn join(drafts: Vec<Draft>) -> Vec<Draft> {
     let mut out: Vec<Draft> = Vec::new();
     for d in drafts {
-        match out
+        let mut same_source = out
             .iter_mut()
             .rev()
-            .find(|o| o.log == d.log && o.source == d.source)
-        {
-            Some(o) if o.target == d.target && d.start - o.end <= JOIN_MS => o.absorb(d),
-            _ => out.push(d),
+            .filter(|o| o.log == d.log && o.source == d.source);
+        let last = same_source.next();
+        let found = match last {
+            Some(o) if o.target == d.target && d.start - o.end <= JOIN_MS => Some(o),
+            _ => same_source.find(|o| o.target == d.target && d.start - o.end < SHORTEST_MS),
+        };
+        match found {
+            Some(o) => o.absorb(d),
+            None => out.push(d),
         }
     }
     out
@@ -609,12 +759,22 @@ impl Engine {
         let at = self.sync_clock.server_ms(now);
         let from = at - elapsed.as_millis() as i64;
         let offset = (self.offset)(now.wall);
-        for (name, s) in &self.sources {
-            if !self.alive(s, now.mono) || !s.state.counts() {
-                continue;
+        // Also while nobody touches it: whether someone was there is decided
+        // when reading. Behind a lock there is nothing to see.
+        if !self.presence.hidden() {
+            let mut shown = Vec::new();
+            for (name, s) in &self.sources {
+                if self.alive(s, now.mono) {
+                    shown.extend(s.shown.iter().map(|x| (name.as_str(), x)));
+                }
             }
-            for shown in &s.shown {
-                self.recorder.see(name, shown, from, at, offset);
+            shown.extend(self.seen_playing(now).sites);
+            let shown: Vec<(String, Shown)> = shown
+                .into_iter()
+                .map(|(name, x)| (name.to_owned(), x.clone()))
+                .collect();
+            for (name, x) in &shown {
+                self.recorder.see(name, x, from, at, offset);
             }
         }
         self.recorder.settle(at);
@@ -641,6 +801,7 @@ impl Engine {
             keep: r.keep,
             titles: r.titles,
             full_addresses: r.full.clone(),
+            away_after_secs: secs_between(0, r.away_after),
             stretches: self.store.count_stretches()?,
             since_ms: self.store.first_stretch(None)?,
             deletes: (over > 0).then_some(Deletes {
@@ -657,13 +818,17 @@ impl Engine {
             Some(sites) => clean_sites(sites)?,
             None => self.recorder.full.clone(),
         };
+        let away_after = match change.away_after_secs {
+            Some(secs) => clean_away_after(secs)?,
+            None => self.recorder.away_after,
+        };
         self.flush()?;
         let now = self.clock.now();
         let at = self.sync_clock.server_ms(now);
         let r = &mut self.recorder;
         let new_keep = change.keep.unwrap_or(r.keep);
         let new_titles = change.titles.unwrap_or(r.titles);
-        if (new_keep, new_titles, &full) == (r.keep, r.titles, &r.full) {
+        if (new_keep, new_titles, &full, away_after) == (r.keep, r.titles, &r.full, r.away_after) {
             return Ok(());
         }
         let prune_at = if new_keep < r.keep {
@@ -676,6 +841,7 @@ impl Engine {
             s.set_meta(TITLES, if new_titles { "1" } else { "0" })?;
             s.set_meta(FULL, &json(&full))?;
             s.set_meta(PRUNE_AT, &prune_at.to_string())?;
+            s.set_meta(AWAY_AFTER, &away_after.to_string())?;
             s.audit(
                 now.wall.0,
                 "timeline_settings",
@@ -683,6 +849,7 @@ impl Engine {
                     "keep": new_keep,
                     "titles": new_titles,
                     "full_addresses": full,
+                    "away_after_secs": secs_between(0, away_after),
                 }),
             )
         })?;
@@ -691,7 +858,8 @@ impl Engine {
         r.titles = new_titles;
         r.full = full;
         r.prune_at = prune_at;
-        r.open.clear();
+        r.away_after = away_after;
+        r.close(at);
         // What is in front now follows at once, not with the next report.
         for shown in self.sources.values_mut().flat_map(|s| &mut s.shown) {
             shown.title = shown.title.take().filter(|_| new_titles);
@@ -709,8 +877,7 @@ impl Engine {
     /// the time they counted stay.
     pub fn delete_timeline(&mut self, what: &Deletion) -> Result<u64> {
         self.flush()?;
-        self.recorder.close();
-        let now = self.clock.now().wall.0;
+        let now = self.clock.now();
         let own = self.own_log()?;
         let f = Forget {
             id: Uuid::new_v4(),
@@ -725,11 +892,13 @@ impl Engine {
             target: what.target.clone(),
             titles_only: what.titles_only,
         };
+        let at = self.sync_clock.server_ms(now);
+        self.recorder.forget(at, own, &[&f]);
         let n = self.store.transaction(|s| {
             let n = s.forget(&f, own)?;
             // That something was deleted, not what.
             s.audit(
-                now,
+                now.wall.0,
                 "timeline_deleted",
                 &serde_json::json!({ "stretches": n, "titles_only": what.titles_only }),
             )?;
@@ -754,15 +923,27 @@ impl Engine {
     pub fn timeline(&mut self, day: i32, min_secs: u64, whose: Whose) -> Result<Timeline> {
         self.flush()?;
         let (start, end) = (self.day_start_ms(day), self.day_start_ms(day + 1));
-        let mut rows = self.store.stretches(start, end)?;
-        for r in &mut rows {
-            r.start_ms = r.start_ms.max(start);
-            r.end_ms = r.end_ms.min(end);
-        }
+        let rows = self.store.stretches(start, end)?;
+        let away = self.recorder.absences(rows.iter().map(|r| {
+            let (log, start, end) = (r.log, r.start_ms, r.end_ms);
+            (Span { log, start, end }, &r.what)
+        }));
+        let absent = spans_of(&away);
+        let nobody = Spans::default();
+        let mut parts: Vec<Draft> = rows
+            .iter()
+            .filter_map(|r| Some((r, r.what.front()?)))
+            .flat_map(|(r, target)| {
+                let absent = absent.get(&r.log).unwrap_or(&nobody);
+                let there = absent.outside(r.start_ms.max(start), r.end_ms.min(end));
+                there.into_iter().map(move |t| Draft::of(r, target, t))
+            })
+            .collect();
+        parts.sort_by_key(|d| d.start);
         let log = self.log_of(whose)?;
         let time = |log: Option<LogNo>| {
-            let rows = rows.iter().filter(|r| log.is_none_or(|l| l == r.log));
-            secs_between(0, union_ms(rows.map(|r| (r.start_ms, r.end_ms))))
+            let parts = parts.iter().filter(|d| log.is_none_or(|l| l == d.log));
+            secs_between(0, union_ms(parts.map(|d| (d.start, d.end))))
         };
         let devices = self.devices(|log| time(Some(log)))?;
         let ids: HashMap<LogNo, String> = std::iter::once(THIS)
@@ -770,13 +951,13 @@ impl Engine {
             .zip(devices.iter().map(|d| d.id.clone()))
             .collect();
         let secs = time(log);
-        rows.retain(|r| log.is_none_or(|l| l == r.log));
-        let sites: Vec<(LogNo, i64, i64)> = rows
+        parts.retain(|d| log.is_none_or(|l| l == d.log));
+        let sites: Vec<(LogNo, i64, i64)> = parts
             .iter()
-            .filter(|r| matches!(r.target, Target::Domain { .. }))
-            .map(|r| (r.log, r.start_ms, r.end_ms))
+            .filter(|d| matches!(d.target, Target::Domain { .. }))
+            .map(|d| (d.log, d.start, d.end))
             .collect();
-        let (long, short): (Vec<_>, Vec<_>) = join(rows.into_iter().map(Draft::of).collect())
+        let (long, short): (Vec<_>, Vec<_>) = join(parts)
             .into_iter()
             .partition(|d| secs_between(0, d.ms) >= min_secs);
         let blocks: Vec<Block> = join(long)
@@ -794,6 +975,27 @@ impl Engine {
                 d.finish(device, covered)
             })
             .collect();
+        let one = log.or((devices.len() == 1).then_some(THIS));
+        let mut gone: Vec<AwayBlock> = Vec::new();
+        for (reason, from, to) in one.and_then(|l| away.get(&l)).into_iter().flatten() {
+            let (from, to) = (*from.max(&start), *to.min(&end));
+            match gone.last_mut() {
+                // Nothing was done in between.
+                Some(b) if b.reason == *reason && from - b.end_ms < SHORTEST_MS => b.end_ms = to,
+                _ => gone.push(AwayBlock {
+                    device: one.and_then(|l| ids.get(&l).cloned()).unwrap_or_default(),
+                    reason: *reason,
+                    start_ms: from,
+                    end_ms: to,
+                    secs: 0,
+                }),
+            }
+        }
+        for b in &mut gone {
+            // It begins just after an input.
+            b.secs = secs_between(b.start_ms, b.end_ms + 500);
+        }
+        gone.retain(|b| b.secs >= min_secs.max(1));
         let names = self.names_of(blocks.iter().map(|b| &b.target))?;
         Ok(Timeline {
             today: self.today(),
@@ -807,6 +1009,7 @@ impl Engine {
             blocks,
             short_blocks: short.len(),
             short_secs: short.iter().map(|d| secs_between(0, d.ms)).sum(),
+            away: gone,
             names,
         })
     }

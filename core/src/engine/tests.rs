@@ -73,6 +73,7 @@ impl T {
             kind,
             state: ActivityState::Active,
             targets: targets.iter().cloned().map(Shown::from).collect(),
+            ..ActivityReport::default()
         };
         self.engine.report_activity(report.clone()).unwrap();
         for i in 0..d.as_secs() {
@@ -129,6 +130,7 @@ fn afk_and_stale_sources_do_not_count() {
             kind: SourceKind::App,
             state: ActivityState::Afk,
             targets: vec![Target::app("com.hnc.Discord").into()],
+            ..ActivityReport::default()
         })
         .unwrap();
     for _ in 0..120 {
@@ -141,6 +143,7 @@ fn afk_and_stale_sources_do_not_count() {
             kind: SourceKind::App,
             state: ActivityState::Active,
             targets: vec![Target::app("com.hnc.Discord").into()],
+            ..ActivityReport::default()
         })
         .unwrap();
     // No heartbeat: only the source timeout (20 s) is charged.
@@ -407,6 +410,7 @@ fn budget_notices_fire_once_per_step() {
         kind: SourceKind::Browser,
         state: ActivityState::Active,
         targets: vec![bsky().into()],
+        ..ActivityReport::default()
     };
     for _ in 0..(31 * 60) {
         t.clock.advance(Duration::from_secs(1));
@@ -1073,6 +1077,7 @@ fn useful_time_opens_a_used_up_budget_again() {
             kind: SourceKind::Browser,
             state: ActivityState::Active,
             targets: vec![],
+            ..ActivityReport::default()
         })
         .unwrap();
 
@@ -1091,6 +1096,7 @@ fn useful_time_opens_a_used_up_budget_again() {
                 kind: SourceKind::App,
                 state: ActivityState::Active,
                 targets: vec![anki.clone().into()],
+                ..ActivityReport::default()
             })
             .unwrap();
     };
@@ -1316,6 +1322,7 @@ impl T {
                     kind: SourceKind::App,
                     state: ActivityState::Active,
                     targets: vec![shown.clone()],
+                    ..ActivityReport::default()
                 })
                 .unwrap();
             self.engine.tick().unwrap();
@@ -1416,6 +1423,7 @@ fn a_visit_ends_without_a_tick() {
                 kind: SourceKind::App,
                 state: ActivityState::Active,
                 targets: vec![shown],
+                ..ActivityReport::default()
             })
             .unwrap();
         let level = t.shorts().1;

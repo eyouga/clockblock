@@ -71,7 +71,7 @@ Read in this order:
 | [0040](adr/0040-container-image.md) | Container image: one static binary, built with Nix (proposed) |
 | [0041](adr/0041-web-sign-in-and-hardening.md) | Web sign-in by the OIDC standards, sessions, limits, `check` (proposed) |
 | [0042](adr/0042-combined-budgets.md) | Combined budgets: counters with spans, exchanged on every sync (proposed) |
-| [0043](adr/0043-history.md) | History: a detailed record, kept for as long as the admin and the user say (proposed; built but for the away log and the web page) |
+| [0043](adr/0043-history.md) | History: a detailed record, kept for as long as the admin and the user say (proposed; built but for the web page) |
 | [0044](adr/0044-alpha-releases.md) | Alpha releases: the Mac app, the APK and the extension as GitHub pre-releases (proposed) |
 | [0045](adr/0045-parts-of-android-apps.md) | Parts of Android apps: Reels, Shorts, videos from friends (Shorts built) |
 | [0046](adr/0046-earned-time-progress-api.md) | Earned time, and an API for other apps to report progress (earning by time and by Anki cards is built) |
@@ -82,3 +82,4 @@ Read in this order:
 | [0051](adr/0051-budgets-per-hour.md) | Budgets per hour |
 | [0052](adr/0052-focus-quiet-and-gray.md) | During focus: Do Not Disturb, and black and white |
 | [0053](adr/0053-kept-time.md) | Kept time follows from the counters |
+| [0055](adr/0055-away-log.md) | Time away: when it begins and ends, sound that can be seen, and budgets that wait until they are sure (proposed) |

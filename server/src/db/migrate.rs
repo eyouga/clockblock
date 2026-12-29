@@ -66,6 +66,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "hours",
         sql: include_str!("../../migrations/0009_hours.sql"),
     },
+    Migration {
+        version: 10,
+        name: "away",
+        sql: include_str!("../../migrations/0010_away.sql"),
+    },
 ];
 
 /// Held while migrating, so two servers (or a server and a migration job)
