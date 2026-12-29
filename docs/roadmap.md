@@ -101,6 +101,12 @@ Scope:
 - Enrolling a standalone device keeps and uploads its personal rules.
 - Core: sync, leases, offline allowance; UnifiedPush on Android.
 
+## Next: iOS (owner, 2026-12-29)
+Before the rest of M4: first find out what Apple lets an app see and block
+(entitlement, threshold reporting) and write it down as a plan, then a
+prototype, then the client on the shared core. The APNs relay comes with push.
+After it, categories with a simpler editor.
+
 ## M5 — Web UI and Linux
 - Web UI: rule editor with templates and presets, circles with presets,
   grants and "why can X do this", devices, explain, enforceability, pending
@@ -113,7 +119,6 @@ Scope:
   package, docs for self-hosters.
 
 ## Later
-- iOS prototype (entitlement + threshold reporting) → iOS client + APNs relay.
 - Windows.
 - Android Device Admin/Owner hardening; domains on Android.
 - Parts of Android apps ([ADR 0045](adr/0045-parts-of-android-apps.md)):

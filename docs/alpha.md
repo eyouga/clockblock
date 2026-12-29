@@ -33,7 +33,8 @@ Regular Firefox refuses unsigned extensions.
 Install `clockblock-…-android.apk`, open Clockblock and follow the card on
 *Today* to turn on its accessibility service. On Android 13 and newer, first
 choose *Allow restricted settings* in the app's info screen. The service sees
-which app is in front, never what is on screen.
+which app is in front, never what is on screen. A second one, *Clockblock:
+parts of apps*, is only for rules about a part of an app, such as Shorts.
 
 ### Check your download
 `shasum -a 256 -c SHA256SUMS --ignore-missing`, in the folder you downloaded to.

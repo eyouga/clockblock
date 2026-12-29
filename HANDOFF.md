@@ -5,7 +5,9 @@
 ADR 0028 switched to **local first**. Usable standalone clients exist on
 macOS (with the Zen/Firefox extension) and Android, and the owner runs them
 daily. Public since 2026-12-25 at <https://github.com/eyouga/clockblock>, with
-no license yet (Q1). `main` is behind `server-skeleton`, where M4 is.
+no license yet (Q1). M4 and everything after it come in with the first pull
+request, from `server-skeleton`; once it is merged, new work starts on a new
+branch from `main`.
 
 Since the first clients: test blocks (ADR 0034), categories with includes,
 exceptions, site sections and premade templates (ADR 0035, one file per
