@@ -891,6 +891,43 @@ fn stored_presets_become_copies_on_open() {
 }
 
 #[test]
+fn a_budget_per_hour_starts_over_every_hour() {
+    let mut t = T::with(&BUNDLE.replace("limit: 30m", "limit: 10m\n      window: hour"));
+    let site = [Target::domain("bsky.app")];
+    let used = |t: &T| {
+        let b = &t.engine.status().budgets[0];
+        (b.used_secs / 60, b.resets_in_secs / 60)
+    };
+    t.spend(MIN * 10, SourceKind::Browser, &site);
+    assert_eq!(used(&t), (10, 50));
+    let at = |t: &T| t.engine.explain(&site[0]).level;
+    assert_eq!(at(&t), Level::Block);
+
+    // Kept over a restart, and gone with the hour.
+    t.engine.flush().unwrap();
+    let store = std::mem::replace(&mut t.engine.store, Store::in_memory().unwrap());
+    t.engine = open(store, &t.clock);
+    assert_eq!(used(&t).0, 10);
+    t.clock.advance(MIN * 50);
+    t.engine.tick().unwrap();
+    assert_eq!(used(&t), (0, 60));
+    assert_eq!(at(&t), Level::Allow);
+
+    // Days later the hours are deleted.
+    t.spend(MIN, SourceKind::Browser, &site);
+    t.engine.flush().unwrap();
+    let rows = |t: &T| t.engine.store.usage(i32::MIN).unwrap().len();
+    assert_eq!(rows(&t), 2);
+    t.clock.advance(MIN * 60 * 24 * 10);
+    t.engine.load_usage(t.engine.now()).unwrap();
+    assert_eq!(rows(&t), 0);
+
+    // An hour an hour is no limit.
+    let none = BUNDLE.replace("limit: 30m", "limit: 1h\n      window: hour");
+    assert!(T::new().engine.apply_bundle(&none).is_err());
+}
+
+#[test]
 #[cfg_attr(
     not(any(debug_assertions, feature = "dev-mode")),
     ignore = "this build has no dev mode"

@@ -559,6 +559,14 @@ components:
         window_day:
           type: integer
           description: The local day the window starts on, as days since 1970-01-01.
+        window_hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+          description: |
+            For a budget per hour, the hour of that day
+            ([ADR 0051](../docs/adr/0051-budgets-per-hour.md)). Left out for
+            windows of a day or a week.
     Outcome:
       type: object
       required: [id, status]

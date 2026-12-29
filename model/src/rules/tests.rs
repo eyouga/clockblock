@@ -84,7 +84,7 @@ impl World {
 
     fn use_for(&self, rule: usize, minutes: u64) {
         let lineage = self.rs.rules[rule].lineage;
-        let ctx_day = Window::Day.start_day(&self.now, TimeOfDay::from_hm(4, 0));
+        let ctx_day = Window::Day.start(&self.now, TimeOfDay::from_hm(4, 0));
         self.usage
             .borrow_mut()
             .insert((lineage, ctx_day), Duration::from_secs(minutes * 60));

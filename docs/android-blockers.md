@@ -19,7 +19,7 @@ them too. Only detecting and covering parts of a screen is Android code.
 | Keep videos friends send | Curbox, Scrolless | an exclusion below Reels | ADR 0045 |
 | Limit by number of videos, "just this one" | Curbox, Nudge | a budget in videos: built | [ADR 0047](adr/0047-budgets-by-number-of-videos.md) |
 | Hide part of a screen: a feed, a tab, stories | Curbox, Nudge (Reels tab) | a blocked part that shares its screen is covered, the rest stays usable: built for YouTube's feed and buttons | [ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md) |
-| So much per hour, not per day | Scrolless | a budget with a shorter window; windows are named by their day today, so this changes the counters and sync | [budgets.md](budgets.md) |
+| So much per hour, not per day | Scrolless | `window: hour`: built | [ADR 0051](adr/0051-budgets-per-hour.md) |
 | Harder ways back in: hold, type a sentence, maths, QR code, NFC tag, ask a friend | Curbox, Nudge | kinds of `friction`: a sentence and codes are built. "Ask a friend" fits circles | [ADR 0048](adr/0048-harder-pauses.md) |
 | See yourself while waiting | Nudge | [below](#the-camera): built | [ADR 0048](adr/0048-harder-pauses.md) |
 | Other apps report progress | Curbox | [below](#other-apps-an-api), with earned time | |

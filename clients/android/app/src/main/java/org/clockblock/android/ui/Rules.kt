@@ -177,6 +177,7 @@ private fun ruleSummary(m: ControlCenter, r: JsonElement): String {
             val limit = spec["limit"].str ?: ""
             val amount = if (videosOf(limit) != null) limit else humanDuration(parseDuration(limit) ?: 0)
             val per = when (spec["window"].str) {
+                "hour" -> "an hour"
                 "week" -> "a week"
                 "visit" -> "each time you open it"
                 else -> "a day"
@@ -327,9 +328,14 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
                 IconButton({ set(videos + 1) }) { Icon(Icons.Outlined.Add, "More") }
             }
         }
-        val windows = listOf("day" to "Per day", "week" to "Per week") +
-            if (videos == null) emptyList() else listOf("visit" to "Per visit")
-        Segmented(spec.text("window", "day"), windows) { spec.setText("window", it) }
+        val windows = listOf("hour" to "Hour", "day" to "Day", "week" to "Week") +
+            if (videos == null) emptyList() else listOf("visit" to "Visit")
+        Secondary("Each")
+        Segmented(spec.text("window", "day"), windows) {
+            // An hour an hour limits nothing.
+            val less = it == "hour" && videos == null && spec.seconds("limit", 3600) >= 3600
+            spec.set(spec.value.with("window", JsonPrimitive(it)).let { s -> if (less) s.with("limit", JsonPrimitive("10m")) else s })
+        }
         if (spec.text("window", "day") == "visit") {
             Secondary("Starts over each time you open it. Going on to a video too many closes it for five minutes.")
         }

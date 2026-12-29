@@ -123,7 +123,8 @@ Scope:
   ([ADR 0048](adr/0048-harder-pauses.md)): built. Hiding YouTube's home feed and
   the button to Shorts ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)):
   built. A counter, reminders, a widget and apps to open instead
-  ([ADR 0050](adr/0050-extras-of-the-phone.md)): built. What else we take from other blockers, in order:
+  ([ADR 0050](adr/0050-extras-of-the-phone.md)): built. Budgets per hour
+  ([ADR 0051](adr/0051-budgets-per-hour.md)): built. What else we take from other blockers, in order:
   [android-blockers.md](android-blockers.md#order).
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.

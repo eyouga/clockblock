@@ -892,7 +892,7 @@ impl Engine {
     /// (ADR 0043, step 4).
     fn count_hourly(&mut self, now: Timestamp, active: &[Target], elapsed: Duration) {
         let local = self.local(now);
-        let day = Window::Day.start_day(&local, self.settings.day_start);
+        let day = Window::Day.start(&local, self.settings.day_start);
         let hour = (local.secs / 3600) as u8;
         let items: BTreeSet<ScreenItem> = active
             .iter()
@@ -1029,7 +1029,7 @@ impl Engine {
     /// The logical day it was at `ms`.
     fn day_at(&self, ms: i64) -> i32 {
         let local = LocalDateTime::from_unix_millis(ms, (self.offset)(UnixMillis(ms)));
-        Window::Day.start_day(&local, self.settings.day_start)
+        Window::Day.start(&local, self.settings.day_start)
     }
 
     fn seed_budget_levels(&mut self, now: Timestamp) {

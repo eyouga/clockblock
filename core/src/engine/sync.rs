@@ -14,7 +14,7 @@ use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
 use clockblock_model::category::{Categories, Category, CategoryId};
 use clockblock_model::change::Direction;
 use clockblock_model::ids::LineageId;
-use clockblock_model::localtime::Window;
+use clockblock_model::localtime::{Window, window_parts, window_start};
 use clockblock_model::rules::{Rule, RuleDef, RuleSpec};
 use clockblock_model::scope::{self, Desired, ItemKind, Scope};
 use clockblock_model::time::Timestamp;
@@ -220,10 +220,22 @@ struct Answer {
     history: Value,
 }
 
+/// A budget window as the server names it.
+fn window_json((lineage, start): &WindowKey) -> Value {
+    let (day, hour) = window_parts(*start);
+    let mut v = json!({ "lineage": lineage.0, "window_day": day });
+    if let Some(h) = hour {
+        v["window_hour"] = json!(h);
+    }
+    v
+}
+
 #[derive(Debug, Deserialize)]
 struct UsageAnswer {
     lineage: Uuid,
     window_day: i32,
+    #[serde(default)]
+    window_hour: Option<u8>,
     generation: i64,
     used_ms: u64,
     combined_ms: u64,
@@ -507,7 +519,7 @@ impl Engine {
         if !resets.is_empty() {
             body["reset_usage"] = resets
                 .iter()
-                .map(|(_, l, day)| json!({ "lineage": l.0, "window_day": day }))
+                .map(|(_, l, w)| window_json(&(*l, *w)))
                 .collect();
         }
         self.sync_clock.in_flight = true;
@@ -564,11 +576,11 @@ impl Engine {
             .usage
             .iter()
             .filter(|(k, _)| !open.contains(k))
-            .filter(|((l, day), _)| combined.contains(l) && *day >= from)
+            .filter(|((l, w), _)| combined.contains(l) && window_parts(*w).0 >= from)
             .filter(|(_, u)| ms(u.own.used) > u.shared.map_or(0, |s| ms(s.own)))
             .map(|(k, _)| *k)
             .collect();
-        closed.sort_unstable_by_key(|(l, day)| (std::cmp::Reverse(*day), *l));
+        closed.sort_unstable_by_key(|(l, w)| (std::cmp::Reverse(window_parts(*w)), *l));
         // The server refuses a sync that is too large, and it would be as
         // large the next time: what doesn't fit goes with that one.
         let keys: Vec<WindowKey> = open.into_iter().chain(closed).take(MAX_WINDOWS).collect();
@@ -578,8 +590,9 @@ impl Engine {
         for k in keys {
             let u = self.usage.get(&k).cloned().unwrap_or_default();
             let used = ms(u.own.used);
-            let mut e = json!({ "lineage": k.0.0, "window_day": k.1,
-                                "generation": u.generation, "used_ms": used });
+            let mut e = window_json(&k);
+            e["generation"] = json!(u.generation);
+            e["used_ms"] = json!(used);
             if !u.confirmed || u.shared.is_none_or(|s| ms(s.own) != used) {
                 let Some(left) = room.checked_sub(u.own.spans.len()) else {
                     continue;
@@ -597,7 +610,10 @@ impl Engine {
     fn take_usage(&mut self, out: &Outgoing, answers: &[UsageAnswer]) {
         let ms = Duration::from_millis;
         for a in answers {
-            let k = (LineageId(a.lineage), a.window_day);
+            let k = (
+                LineageId(a.lineage),
+                window_start(a.window_day, a.window_hour),
+            );
             let Some(sent) = out.usage.get(&k) else {
                 continue;
             };

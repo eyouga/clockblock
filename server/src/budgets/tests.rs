@@ -111,6 +111,13 @@ async fn what_can_not_be_true_is_left_out() {
         with("window_day", json!(t.today + 3)),
         with("window_day", json!(t.today - KEEP_DAYS - 1)),
         with("window_day", json!(i32::MIN)),
+        with("window_hour", json!(24)),
+        // An hour of tomorrow.
+        {
+            let mut u = with("window_day", json!(t.today + 1));
+            u["window_hour"] = json!(23);
+            u
+        },
         // More than has passed since the window started.
         with("used_ms", json!(48 * 60 * MIN)),
         with("used_ms", json!(u64::MAX)),
@@ -174,6 +181,42 @@ async fn a_reset_drops_what_every_device_counted() {
     let mut after = t.usage(2, &[(2, 0)]);
     after["generation"] = json!(1);
     assert_eq!(told(&t.send(t.phone, after).await), (2, 2, 1));
+}
+
+#[tokio::test]
+async fn hours_are_counted_apart() {
+    let mut t = two().await;
+    let at = |hour: u8, used: i64| {
+        let mut u = t.usage(used, &[(used, 0)]);
+        u["window_day"] = json!(t.today - 1);
+        u["window_hour"] = json!(hour);
+        u
+    };
+    let (nine, ten, day) = (at(9, 5), at(10, 7), t.usage(12, &[(12, 0)]));
+    let r =
+        t.w.ok(t.mac, json!({ "usage": [nine.clone(), ten, day.clone()] }))
+            .await;
+    let got: Vec<_> = r
+        .usage
+        .iter()
+        .map(|u| (u.window.window_hour, u.combined_ms / MIN as u64))
+        .collect();
+    assert_eq!(got, [(Some(9), 5), (Some(10), 7), (None, 12)]);
+    // The phone's nine o'clock adds to the Mac's, and to nothing else.
+    let mut u = at(9, 3);
+    u["spans"] = json!([]);
+    assert_eq!(told(&t.send(t.phone, u).await), (3, 8, 0));
+
+    // A reset is of one hour too.
+    t.w.allow_dev = true;
+    let reset = json!({ "dev_mode": true, "usage": [nine, day], "reset_usage": [
+        { "lineage": t.social, "window_day": t.today - 1, "window_hour": 9 } ] });
+    let r = t.w.ok(t.mac, reset).await;
+    assert_eq!((r.usage[0].generation, r.usage[0].combined_ms), (1, 0));
+    assert_eq!(
+        (r.usage[1].generation, r.usage[1].combined_ms),
+        (0, 12 * MIN as u64)
+    );
 }
 
 #[tokio::test]

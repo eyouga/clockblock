@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use clockblock_model::ids::LineageId;
+use clockblock_model::localtime::{FIRST_HOUR, window_start};
 use clockblock_model::usage::{Counter, Spans};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -892,13 +893,16 @@ impl Store {
 
     // ---- usage ------------------------------------------------------------------
 
+    /// Windows that started on `since_day` or later, those of an hour too
+    /// (their numbers lie above every day's, [`FIRST_HOUR`]).
     pub fn usage(&self, since_day: i32) -> Result<Vec<UsageRow>> {
         let mut st = self.conn.prepare(
             "SELECT lineage, window_day, ms, spans, generation, combined_ms, combined_own_ms
-             FROM usage WHERE window_day >= ?1",
+             FROM usage WHERE window_day >= ?1 AND window_day < ?2 OR window_day >= ?3",
         )?;
         let ms = |v: i64| Duration::from_millis(v.max(0) as u64);
-        let rows = st.query_map([since_day], |r| {
+        let hours = window_start(since_day, Some(0)).max(FIRST_HOUR);
+        let rows = st.query_map([since_day, FIRST_HOUR, hours], |r| {
             let lineage: String = r.get(0)?;
             let spans: String = r.get(3)?;
             let combined: Option<i64> = r.get(5)?;
@@ -921,8 +925,12 @@ impl Store {
     }
 
     /// Forgets when time was counted in windows before `day`: only the sum is
-    /// of use by then.
+    /// of use by then. Hours are too many to keep.
     pub fn forget_spans(&self, day: i32) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM usage WHERE window_day >= ?1 AND window_day < ?2",
+            [FIRST_HOUR, window_start(day, Some(0))],
+        )?;
         self.conn.execute(
             "UPDATE usage SET spans = '[]' WHERE window_day < ?1 AND spans != '[]'",
             [day],

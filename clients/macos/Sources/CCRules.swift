@@ -104,7 +104,7 @@ struct RuleRow: View {
         case "budget":
             let limit = spec["limit"].string ?? ""
             let amount = videosOf(limit) != nil ? limit : humanDuration(parseDuration(limit) ?? 0)
-            let per = ["week": "a week", "visit": "each time you open it"][spec["window"].string ?? "day"] ?? "a day"
+            let per = ["hour": "an hour", "week": "a week", "visit": "each time you open it"][spec["window"].string ?? "day"] ?? "a day"
             return "\(amount) \(per) · \(what)"
         case "schedule": return "\(levelText(spec["level"].isNull ? "block" : spec["level"])) at set times · \(what)"
         case "focus": return "only \(what)"
@@ -200,13 +200,21 @@ struct BudgetFields: View {
                 set: { if videos != nil { spec["limit"] = .string($0 == 1 ? "1 video" : "\($0) videos") } })
     }
 
+    private var window: Binding<String> {
+        Binding(get: { spec["window"].string ?? "day" }, set: {
+            spec["window"] = .string($0)
+            // An hour an hour limits nothing.
+            if $0 == "hour", videos == nil, seconds.wrappedValue >= 3600 { spec["limit"] = .string("10m") }
+        })
+    }
+
     private var countsVideos: Binding<Bool> {
         Binding(get: { videos != nil }, set: { on in
             guard on != (videos != nil) else { return }
             spec["limit"] = .string(on ? "10 videos" : "1h")
             // Its steps may count minutes.
             if on, spec["levels"].string == nil { spec["levels"] = .string("default") }
-            if !on, spec["window"].string == "visit" { spec["window"] = .string("day") }
+            if !on { spec["window"] = .string("day") }
         })
     }
 
@@ -228,7 +236,8 @@ struct BudgetFields: View {
             } else {
                 CountStepper(title: "Allowed", unit: videos == 1 ? "video" : "videos", step: 1, count: count)
             }
-            Picker("Per", selection: $spec.text("window", default: "day")) {
+            Picker("Per", selection: window) {
+                Text("Hour").tag("hour")
                 Text("Day").tag("day")
                 Text("Week").tag("week")
                 if videos != nil { Text("Visit").tag("visit") }

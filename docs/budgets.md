@@ -37,7 +37,8 @@ has the whole limit.
   CRDT with intervals). Order of delivery and duplicates do not matter.
 - Combined = sum over devices, less what spans overlap between devices. It is
   never below one device's time, nor above the sum.
-- A window is named by the local day it starts on. Counters are kept for 16
+- A window is named by the local day it starts on, one of an hour by its day
+  and hour ([ADR 0051](adr/0051-budgets-per-hour.md)). Counters are kept for 16
   days.
 - Spans are on the server's clock, so devices with wrong clocks still agree
   on what was at the same time.

@@ -53,6 +53,10 @@ pub(in crate::engine) struct T {
 
 impl T {
     pub(in crate::engine) fn new() -> Self {
+        T::with(BUNDLE)
+    }
+
+    fn with(bundle: &str) -> Self {
         let clock = Arc::new(FakeClock::new(UnixMillis(START)));
         let c: Arc<dyn Clock> = clock.clone();
         let mut engine = Engine::open(
@@ -62,7 +66,7 @@ impl T {
             EngineConfig::default(),
         )
         .unwrap();
-        engine.apply_bundle(BUNDLE).unwrap();
+        engine.apply_bundle(bundle).unwrap();
         T { clock, engine }
     }
 
@@ -85,7 +89,11 @@ impl T {
 
     /// Enrolled, joined at version 1, with the scope as it is here.
     pub(in crate::engine) fn joined() -> Self {
-        let mut t = T::new();
+        T::joined_with(BUNDLE)
+    }
+
+    fn joined_with(bundle: &str) -> Self {
+        let mut t = T::with(bundle);
         t.enroll();
         let out = t.engine.sync_request().unwrap().unwrap();
         let join = &out.body["join"];
@@ -395,11 +403,14 @@ impl T {
         let out = self.engine.sync_request().unwrap().unwrap();
         let sent = out.body["usage"][0].clone();
         let own = sent["used_ms"].as_u64().unwrap();
+        let mut told = json!({ "lineage": sent["lineage"], "window_day": sent["window_day"],
+                               "generation": sent["generation"], "used_ms": own,
+                               "combined_ms": total(own / 60_000) * 60_000 });
+        if let Some(h) = sent.get("window_hour") {
+            told["window_hour"] = h.clone();
+        }
         let answer = json!({ "version": 1, "scope": null,
-            "server_time_ms": self.clock.now().wall.0,
-            "usage": [ { "lineage": sent["lineage"], "window_day": sent["window_day"],
-                         "generation": sent["generation"], "used_ms": own,
-                         "combined_ms": total(own / 60_000) * 60_000 } ] });
+            "server_time_ms": self.clock.now().wall.0, "usage": [told] });
         let r = self.answer(&out, 200, answer);
         assert_eq!(r.outcome, SyncOutcome::Synced);
         sent
@@ -622,6 +633,21 @@ fn spans_follow_the_servers_clock() {
     assert_eq!(c.server_ms(at(10_000 - 3_600_000, 5)), 25_000);
     // Slept for an hour: monotonic time stopped.
     assert_eq!(c.server_ms(at(10_000 + 3_600_000, 5)), 3_620_000);
+}
+
+#[test]
+fn an_hour_is_shared_by_its_day_and_hour() {
+    let mut t = T::joined_with(&BUNDLE.replace("limit: 30m", "limit: 10m, window: hour"));
+    t.spend(180);
+    let sent = t.hear(|own| own + 5);
+    assert_eq!(sent["window_hour"], 10);
+    assert_eq!(sent["window_day"], t.engine.today());
+    assert_eq!(t.used(), (8, 5));
+    // The next hour is its own.
+    t.clock.advance(Duration::from_secs(3600));
+    t.engine.tick().unwrap();
+    assert_eq!(t.used(), (0, 0));
+    assert_eq!(t.hear(|own| own)["window_hour"], 11);
 }
 
 #[test]

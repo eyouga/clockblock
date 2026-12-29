@@ -420,6 +420,7 @@ pub struct EarningSpec {
     pub at_most: Duration,
 }
 
+const HOUR: Duration = Duration::from_secs(3600);
 /// The shortest `every`, `gives` and `at_most`.
 const EARNING_MIN: Duration = Duration::from_secs(60);
 /// The longest `at_most`: a week.
@@ -611,6 +612,11 @@ impl RuleDef {
                     Measure::Time(_) if b.window == Window::Visit => {
                         return Err(format!(
                             "rule {id}: `window: visit` counts videos, not time"
+                        ));
+                    }
+                    Measure::Time(d) if b.window == Window::Hour && d >= HOUR => {
+                        return Err(format!(
+                            "rule {id}: `window: hour` needs a limit under an hour"
                         ));
                     }
                     Measure::Videos(0) => {
@@ -817,7 +823,7 @@ impl Ruleset {
             return None;
         };
         let day_start = b.day_start.unwrap_or(ctx.day_start);
-        let window = b.window.start_day(&ctx.now, day_start);
+        let window = b.window.start(&ctx.now, day_start);
         let used = (ctx.usage)(rule.counter(), window);
         let earned = self
             .earning_for(&rule.def.id)
@@ -868,7 +874,7 @@ impl Ruleset {
         })
     }
 
-    /// Start day of the window a rule counts time in now, to key its counter:
+    /// The window a rule counts time in now ([`Window::start`]), to key its counter:
     /// a budget's own, or for an earning rule its budget's.
     pub fn count_window(&self, rule: &Rule, ctx: &EvalContext) -> Option<i32> {
         let b = match &rule.def.spec {
@@ -878,7 +884,7 @@ impl Ruleset {
         };
         Some(
             b.window
-                .start_day(&ctx.now, b.day_start.unwrap_or(ctx.day_start)),
+                .start(&ctx.now, b.day_start.unwrap_or(ctx.day_start)),
         )
     }
 

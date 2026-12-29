@@ -36,6 +36,20 @@ pub struct WindowKey {
     pub lineage: Uuid,
     /// The local day the window starts on, as days since 1970-01-01.
     pub window_day: i32,
+    /// For a window of an hour, the hour it starts at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_hour: Option<u8>,
+}
+
+impl WindowKey {
+    fn sound(&self) -> bool {
+        self.window_hour.is_none_or(|h| h < 24)
+    }
+
+    /// `window_hour` as the database has it.
+    fn sql_hour(&self) -> i16 {
+        self.window_hour.map_or(-1, i16::from)
+    }
 }
 
 /// A device's counter for one window.
@@ -85,11 +99,12 @@ fn unflat(v: &[i64]) -> Spans {
 /// lately, and no more time than has passed since it started.
 fn plausible(e: &SentUsage, now: UnixMillis) -> Option<Counter> {
     let today = now.0.div_euclid(DAY_MS) as i32;
-    if !(today - KEEP_DAYS..=today + 1).contains(&e.window.window_day) {
+    if !(today - KEEP_DAYS..=today + 1).contains(&e.window.window_day) || !e.window.sound() {
         return None;
     }
     // Local days start up to 14 hours before the UTC day.
-    let start = i64::from(e.window.window_day) * DAY_MS - 14 * 3_600_000;
+    let hour = i64::from(e.window.window_hour.unwrap_or(0));
+    let start = i64::from(e.window.window_day) * DAY_MS + (hour - 14) * 3_600_000;
     let used = Duration::from_millis(e.used_ms);
     if used > Duration::from_millis((now.0 + CLOCK_SLACK_MS - start).max(0) as u64) {
         return None;
@@ -136,7 +151,10 @@ pub async fn exchange(
         .flatten()
         .collect();
     if dev {
-        for w in resets.iter().filter(|w| known.contains(&w.lineage)) {
+        for w in resets
+            .iter()
+            .filter(|w| w.sound() && known.contains(&w.lineage))
+        {
             reset(db, now, who, *w).await?;
         }
     }
@@ -146,36 +164,39 @@ pub async fn exchange(
         .collect();
     let lineages: Vec<Uuid> = sent.iter().map(|e| e.window.lineage).collect();
     let days: Vec<i32> = sent.iter().map(|e| e.window.window_day).collect();
+    let hours: Vec<i16> = sent.iter().map(|e| e.window.sql_hour()).collect();
     let key = |r: &tokio_postgres::Row| WindowKey {
         lineage: r.get(0),
         window_day: r.get(1),
+        window_hour: u8::try_from(r.get::<_, i16>(2)).ok(),
     };
     let generations: HashMap<WindowKey, i64> = db
         .query(
-            "SELECT lineage, window_day, generation FROM usage_resets \
-             WHERE user_id = $1 AND (lineage, window_day) IN \
-             (SELECT * FROM unnest($2::uuid[], $3::integer[]))",
-            &[&who.user.0, &lineages, &days],
+            "SELECT lineage, window_day, window_hour, generation FROM usage_resets \
+             WHERE user_id = $1 AND (lineage, window_day, window_hour) IN \
+             (SELECT * FROM unnest($2::uuid[], $3::integer[], $4::smallint[]))",
+            &[&who.user.0, &lineages, &days, &hours],
         )
         .await?
         .iter()
-        .map(|r| (key(r), r.get(2)))
+        .map(|r| (key(r), r.get(3)))
         .collect();
     let mut held: HashMap<WindowKey, BTreeMap<Uuid, Counter>> = HashMap::new();
     for r in db
         .query(
-            "SELECT lineage, window_day, device_id, used_ms, spans FROM usage_counters \
-             WHERE user_id = $1 AND (lineage, window_day) IN \
-             (SELECT * FROM unnest($2::uuid[], $3::integer[]))",
-            &[&who.user.0, &lineages, &days],
+            "SELECT lineage, window_day, window_hour, device_id, used_ms, spans \
+             FROM usage_counters \
+             WHERE user_id = $1 AND (lineage, window_day, window_hour) IN \
+             (SELECT * FROM unnest($2::uuid[], $3::integer[], $4::smallint[]))",
+            &[&who.user.0, &lineages, &days, &hours],
         )
         .await?
     {
         let counter = Counter {
-            used: Duration::from_millis(r.get::<_, i64>(3).max(0) as u64),
-            spans: unflat(&r.get::<_, Vec<i64>>(4)),
+            used: Duration::from_millis(r.get::<_, i64>(4).max(0) as u64),
+            spans: unflat(&r.get::<_, Vec<i64>>(5)),
         };
-        held.entry(key(&r)).or_default().insert(r.get(2), counter);
+        held.entry(key(&r)).or_default().insert(r.get(3), counter);
     }
 
     let mut totals = Vec::with_capacity(sent.len());
@@ -183,7 +204,7 @@ pub async fn exchange(
     for e in sent {
         let Some(counter) = plausible(e, now) else {
             tracing::warn!(device = %who.device.0, window_day = e.window.window_day,
-                used_ms = e.used_ms, "a device's counter can't be true: left out");
+                window_hour = e.window.window_hour, used_ms = e.used_ms, "a device's counter can't be true: left out");
             continue;
         };
         let generation = generations.get(&e.window).copied().unwrap_or(0);
@@ -220,14 +241,15 @@ async fn store(
     c: &Counter,
 ) -> Result<(), DbError> {
     db.execute(
-        "INSERT INTO usage_counters (user_id, lineage, window_day, device_id, used_ms, spans, \
-         updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         ON CONFLICT (user_id, lineage, window_day, device_id) DO UPDATE \
+        "INSERT INTO usage_counters (user_id, lineage, window_day, window_hour, device_id, \
+         used_ms, spans, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT (user_id, lineage, window_day, window_hour, device_id) DO UPDATE \
          SET used_ms = EXCLUDED.used_ms, spans = EXCLUDED.spans, updated_at = EXCLUDED.updated_at",
         &[
             &who.user.0,
             &w.lineage,
             &w.window_day,
+            &w.sql_hour(),
             &who.device.0,
             &(ms(c.used) as i64),
             &flat(&c.spans),
@@ -246,15 +268,23 @@ async fn reset(
     w: WindowKey,
 ) -> Result<(), DbError> {
     db.execute(
-        "DELETE FROM usage_counters WHERE user_id = $1 AND lineage = $2 AND window_day = $3",
-        &[&who.user.0, &w.lineage, &w.window_day],
+        "DELETE FROM usage_counters WHERE user_id = $1 AND lineage = $2 AND window_day = $3 \
+         AND window_hour = $4",
+        &[&who.user.0, &w.lineage, &w.window_day, &w.sql_hour()],
     )
     .await?;
     db.execute(
-        "INSERT INTO usage_resets (user_id, lineage, window_day, generation, reset_at) \
-         VALUES ($1, $2, $3, 1, $4) ON CONFLICT (user_id, lineage, window_day) DO UPDATE \
+        "INSERT INTO usage_resets (user_id, lineage, window_day, window_hour, generation, \
+         reset_at) VALUES ($1, $2, $3, $4, 1, $5) \
+         ON CONFLICT (user_id, lineage, window_day, window_hour) DO UPDATE \
          SET generation = usage_resets.generation + 1, reset_at = EXCLUDED.reset_at",
-        &[&who.user.0, &w.lineage, &w.window_day, &sql_time(now)],
+        &[
+            &who.user.0,
+            &w.lineage,
+            &w.window_day,
+            &w.sql_hour(),
+            &sql_time(now),
+        ],
     )
     .await?;
     audit::record(
@@ -266,7 +296,7 @@ async fn reset(
         },
         "usage.reset",
         ("rule_lineage", Some(w.lineage)),
-        json!({ "window_day": w.window_day, "dev_mode": true }),
+        json!({ "window_day": w.window_day, "window_hour": w.window_hour, "dev_mode": true }),
     )
     .await
 }
