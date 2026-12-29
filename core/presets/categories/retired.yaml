@@ -29,3 +29,10 @@
     - { kind: app_id, pattern: com.amazon.avod.thirdpartyclient }
     - { kind: app_id, pattern: com.disney.disneyplus }
     - { kind: app_id, pattern: com.canal.android.canal }
+
+- preset: clockblock/youtube-shorts@1
+  group: YouTube
+  name: YouTube Shorts
+  description: Shorts on youtube.com. In the Android app, Shorts are not told apart yet.
+  matchers:
+    - { kind: domain, pattern: youtube.com/shorts }

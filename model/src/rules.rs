@@ -11,17 +11,18 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::category::{self, Categories, CategoryId, domain_matches};
+use crate::category::{self, Categories, CategoryId, app_matches, domain_matches};
 use crate::duration_text;
 use crate::ids::LineageId;
 use crate::level::{FrictionKind, Level, strictest};
 use crate::localtime::{LocalDateTime, TimeOfDay, TimeRange, Window, any_contains};
 use crate::precedence::{BaseOutcome, Decision, ExceptionOutcome, resolve};
-use crate::target::{Target, normalize_site, split_site};
+use crate::target::{Target, normalize_app, normalize_site, split_site};
 
 /// What a rule points at. In bundles: `{category: social}`, `{app: com.x}`,
 /// `{domain: youtube.com}` (domains include their subdomains and may carry
-/// a path section: `{domain: instagram.com/direct}`).
+/// a path section: `{domain: instagram.com/direct}`; so may an Android app:
+/// `{app: com.instagram.android/reels}`).
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -36,7 +37,7 @@ impl TargetRef {
     pub fn matches(&self, t: &Target, cats: &Categories) -> bool {
         match (self, t) {
             (TargetRef::Category(id), _) => category::matches(cats, id, t),
-            (TargetRef::App(a), Target::App { platform_id }) => a.eq_ignore_ascii_case(platform_id),
+            (TargetRef::App(a), Target::App { platform_id }) => app_matches(a, platform_id),
             (TargetRef::Domain(d), Target::Domain { host }) => domain_matches(d, host),
             _ => false,
         }
@@ -46,7 +47,7 @@ impl TargetRef {
     pub fn expand(&self, cats: &Categories) -> Vec<Target> {
         match self {
             TargetRef::Category(id) => category::targets(cats, id).into_iter().collect(),
-            TargetRef::App(a) => vec![Target::app(a.trim())],
+            TargetRef::App(a) => vec![Target::app(a.as_str())],
             TargetRef::Domain(d) => vec![Target::domain(d)],
         }
     }
@@ -417,7 +418,7 @@ impl RuleDef {
         for t in self.spec.target_refs() {
             let empty = match t {
                 TargetRef::Category(c) => c.0.is_empty(),
-                TargetRef::App(a) => a.trim().is_empty(),
+                TargetRef::App(a) => split_site(&normalize_app(a)).0.is_empty(),
                 TargetRef::Domain(d) => split_site(&normalize_site(d)).0.is_empty(),
             };
             if empty {

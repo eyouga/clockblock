@@ -8,12 +8,13 @@
     - { kind: app_id, pattern: com.google.android.youtube }
     - { kind: app_id, pattern: app.revanced.android.youtube }
 
-- preset: clockblock/youtube-shorts@1
+- preset: clockblock/youtube-shorts@2
   group: YouTube
   name: YouTube Shorts
-  description: Shorts on youtube.com. In the Android app, Shorts are not told apart yet.
+  description: Shorts on youtube.com, and in the Android app once "Parts of apps" is on.
   matchers:
     - { kind: domain, pattern: youtube.com/shorts }
+    - { kind: app_id, pattern: com.google.android.youtube/shorts }
 
 - preset: clockblock/youtube-music@1
   group: YouTube

@@ -38,6 +38,9 @@ up a change. Nothing else needs editing.
   - macOS: `osascript -e 'id of app "Discord"'` → `com.hnc.Discord`
   - Android: the `id=` in the app's Play Store or F-Droid link, or
     `adb shell pm list packages | grep -i discord`
+  - A part of an Android app: `com.google.android.youtube/shorts`. Only names
+    the app can recognise work
+    ([ADR 0045](../../../docs/adr/0045-parts-of-android-apps.md)).
 - `description`: say what it covers, in a sentence. Quote it if it contains
   `: ` (YAML would read a mapping).
 - A section that cannot be told apart in an app says so ("The Android app

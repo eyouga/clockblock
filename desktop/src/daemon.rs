@@ -420,7 +420,7 @@ mod tests {
             json!({ "targets": [{ "domain": "www.youtube.com/shorts/x" }, { "category": "video" }] }),
         );
         assert_eq!(suggested[0]["preset"], "clockblock/youtube@1");
-        assert_eq!(suggested[1]["preset"], "clockblock/youtube-shorts@1");
+        assert_eq!(suggested[1]["preset"], "clockblock/youtube-shorts@2");
 
         let st = rpc(&s, "screentime.get", json!({}));
         assert_eq!(st["days"].as_array().unwrap().len(), 1);

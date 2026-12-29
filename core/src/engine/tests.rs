@@ -740,6 +740,99 @@ fn sections_are_told_apart_and_reported_without_the_page() {
     assert_eq!(st.domains[0].categories, ["instagram", "messages"]);
 }
 
+/// Reels, but for what friends send, get 10 minutes; Instagram two hours.
+const PARTS: &str = r#"
+format: clockblock.bundle/v1
+categories:
+  - id: reels
+    name: Reels
+    matchers:
+      - { kind: app_id, pattern: com.instagram.android/reels }
+      - { kind: domain, pattern: instagram.com/reels }
+    excludes:
+      - { kind: app_id, pattern: com.instagram.android/reels/from-friends }
+rules:
+  - id: reels
+    type: budget
+    spec: { targets: [ { category: reels } ], limit: 10m, levels: strict }
+  - id: instagram
+    type: budget
+    spec: { targets: [ { app: com.instagram.android } ], limit: 2h, levels: strict }
+"#;
+
+#[test]
+fn parts_of_an_app_have_their_own_rules() {
+    let mut t = T::with(PARTS);
+    let app = Target::app("com.instagram.android");
+    let reels = Target::app("com.instagram.android/reels");
+    let friends = Target::app("com.instagram.android/reels/from-friends");
+    let state = t.engine.desired_state();
+    assert_eq!(
+        state.app_sections,
+        [
+            "com.instagram.android/reels",
+            "com.instagram.android/reels/from-friends"
+        ]
+    );
+    assert_eq!(state.sections, ["instagram.com/reels"]);
+
+    // What friends send counts for the app, not for Reels.
+    t.spend(8 * MIN, SourceKind::App, std::slice::from_ref(&friends));
+    t.spend(10 * MIN, SourceKind::App, std::slice::from_ref(&reels));
+    let used: Vec<u64> = (t.engine.status().budgets.iter())
+        .map(|b| b.used_secs)
+        .collect();
+    assert_eq!(used, [600, 18 * 60]);
+    assert_eq!(t.level(&reels), Level::Block);
+    assert_eq!(t.level(&friends), Level::Allow);
+    assert_eq!(t.level(&app), Level::Allow);
+
+    // Used up as a whole, no part of it is left.
+    t.spend(102 * MIN, SourceKind::App, std::slice::from_ref(&app));
+    for x in [&app, &reels, &friends] {
+        assert_eq!(t.level(x), Level::Block, "{x:?}");
+    }
+}
+
+#[test]
+fn only_parts_that_a_rule_names_are_recorded() {
+    let mut t = T::with(PARTS);
+    for seen in ["reels/AbC", "stories", "reels/from-friends/42"] {
+        let seen = Target::app(format!("com.instagram.android/{seen}"));
+        t.spend(MIN, SourceKind::App, &[seen]);
+    }
+    let today = t.engine.today();
+    let st = t.engine.screen_time(today, today, Whose::This).unwrap();
+    let mut apps: Vec<(&Target, u64)> = st.apps.iter().map(|a| (&a.target, a.secs)).collect();
+    apps.sort();
+    assert_eq!(
+        apps,
+        [
+            (&Target::app("com.instagram.android"), 60),
+            (&Target::app("com.instagram.android/reels"), 60),
+            (&Target::app("com.instagram.android/reels/from-friends"), 60),
+        ]
+    );
+}
+
+#[test]
+fn bypasses_and_tests_cover_the_parts_of_an_app() {
+    let mut t = T::with(PARTS);
+    let app = Target::app("com.instagram.android");
+    let reels = Target::app("com.instagram.android/reels");
+    t.spend(10 * MIN, SourceKind::App, std::slice::from_ref(&reels));
+    t.engine
+        .start_bypass("a friend is waiting", None, Some(vec![app.clone()]))
+        .unwrap();
+    assert!(t.engine.desired_state().bypassed(&reels));
+    t.engine.end_bypass().unwrap();
+    t.engine
+        .start_test(vec![app.clone()], Level::Block, None)
+        .unwrap();
+    let friends = Target::app("com.instagram.android/reels/from-friends");
+    assert_eq!(t.level(&friends), Level::Block);
+}
+
 #[test]
 fn an_allowed_subdomain_keeps_its_entry() {
     let mut t = T::with(

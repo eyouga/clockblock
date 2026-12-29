@@ -118,6 +118,7 @@ pub struct DesiredState {
                                           // below; the most specific entry wins (host, then path)
     pub sections: Vec<String>,            // sites with a path the rules name: sources report the host plus
                                           // the longest one covering the page, never the page (ADR 0035)
+    pub app_sections: Vec<String>,        // the same for apps (com.google.android.youtube/shorts, ADR 0045)
     pub bypass: Option<ActiveBypass>,     // active emergency bypass overrides blocks
 }
 

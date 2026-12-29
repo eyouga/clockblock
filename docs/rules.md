@@ -7,7 +7,7 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
 
 | Matcher kind | Example | Platforms |
 |---|---|---|
-| `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically` | Android, iOS (tokens, see platforms.md), macOS bundle id |
+| `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically`, optionally with a part: `com.google.android.youtube/shorts` | Android (parts), iOS (tokens, see platforms.md), macOS bundle id |
 | `exe` / `desktop_file` | `steam`, `org.kde.dolphin.desktop` | Linux, macOS, Windows |
 | `domain` | `youtube.com` (always includes subdomains; `exact` later), optionally with a path: `instagram.com/direct` | Browser (paths), Android, DNS |
 | `title_regex` | `(?i)youtube` | Desktop (if titles collected) |
@@ -23,7 +23,11 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
   only the host plus the longest section the rules name; the page itself
   goes to the timeline, not to rules
   ([ADR 0043](adr/0043-history.md)).
-  Android apps count as a whole for now.
+- **Parts of Android apps** ([ADR 0045](adr/0045-parts-of-android-apps.md)):
+  an app id with a section (`com.google.android.youtube/shorts`) covers that
+  part and what is below it; an app without one covers all its parts. The most
+  specific entry wins, as for sites. Like a site's, only parts that a rule or
+  category names are looked for and recorded.
 - **Includes and excludes**: a category can include other categories
   (`includes: [instagram, x]`) and leave matchers out
   (`excludes: [{kind: domain, pattern: instagram.com/direct}]`). It matches

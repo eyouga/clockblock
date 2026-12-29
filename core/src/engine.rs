@@ -23,7 +23,7 @@ use clockblock_model::rules::{
     EvalContext, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, RuleSpec, Ruleset,
 };
 use clockblock_model::scope::{self, Desired, Plan, Scope};
-use clockblock_model::target::{normalize_site, site_specificity, split_site};
+use clockblock_model::target::{normalize_app, normalize_site, split_site};
 use clockblock_model::time::{Clock, MonotonicNanos, Timestamp, UnixMillis};
 use clockblock_model::usage::Counter;
 
@@ -319,15 +319,7 @@ impl TestBlock {
     /// Matches like desired-state entries: apps by id (any case), domains
     /// with their subdomains.
     fn covers(&self, observed: &Target) -> bool {
-        self.targets.iter().any(|t| match (t, observed) {
-            (Target::App { platform_id: a }, Target::App { platform_id: b }) => {
-                a.eq_ignore_ascii_case(b)
-            }
-            (Target::Domain { host: p }, Target::Domain { host }) => {
-                clockblock_model::category::domain_matches(p, host)
-            }
-            _ => false,
-        })
+        self.targets.iter().any(|t| t.covers(observed))
     }
 }
 
@@ -698,6 +690,23 @@ impl Engine {
             .map_or_else(|| host.to_owned(), |p| format!("{host}{p}"))
     }
 
+    /// The same for an app: the longest section a rule or category names, or
+    /// the app alone (ADR 0045).
+    fn app_section_of(&self, id: &str) -> String {
+        let id = normalize_app(id);
+        let (app, section) = split_site(&id);
+        if section.is_none() {
+            return id;
+        }
+        self.state
+            .app_sections
+            .iter()
+            .filter(|s| category::app_matches(s, &id))
+            .filter_map(|s| split_site(s).1)
+            .max_by_key(|p| p.len())
+            .map_or_else(|| app.to_owned(), |p| format!("{app}{p}"))
+    }
+
     fn alive(&self, s: &SourceState, now: MonotonicNanos) -> bool {
         now.saturating_since(s.seen) <= self.config.source_timeout
     }
@@ -735,7 +744,10 @@ impl Engine {
                 .unwrap_or_default()
         };
         let focus_exempt = |t: &Target| match t {
-            Target::App { platform_id } => exempt.contains(&platform_id.to_ascii_lowercase()),
+            // An app is left alone with its sections.
+            Target::App { platform_id } => {
+                exempt.contains(&split_site(platform_id).0.to_ascii_lowercase())
+            }
             Target::Domain { .. } => false,
         };
         let ctx = EvalContext {
@@ -807,9 +819,10 @@ impl Engine {
             .targets
             .into_iter()
             .map(|mut s| {
-                if let Target::Domain { host } = &s.target {
-                    s.target = Target::domain(&self.section_of(host));
-                }
+                s.target = match &s.target {
+                    Target::Domain { host } => Target::domain(&self.section_of(host)),
+                    Target::App { platform_id } => Target::app(self.app_section_of(platform_id)),
+                };
                 self.recorder.cleaned(s, &self.settings.browsers)
             })
             .collect();
@@ -996,34 +1009,40 @@ impl Engine {
             .as_ref()
             .filter(|t| t.until.mono > now.mono)
             .map(|t| (t.targets.clone(), t.level.clone()));
-        let (default, entries, sections) = self.with_ctx(now, |rs, ctx| {
+        let (default, entries, [sections, app_sections]) = self.with_ctx(now, |rs, ctx| {
             let default = rs.default_level(ctx);
             let mut candidates = rs.named_targets();
             candidates.extend(exempt.iter().map(|a| Target::app(a.as_str())));
             if let Some((targets, _)) = &test {
                 candidates.extend(targets.iter().cloned());
             }
-            // Every site with a path that a category or rule names.
-            let sections: Vec<String> = rs
+            // Every site and app with a section that a category or rule names.
+            let mut sections = [BTreeSet::new(), BTreeSet::new()];
+            for t in rs
                 .categories
                 .values()
                 .flat_map(|c| c.matchers.iter().chain(&c.excludes))
                 .map(|m| m.to_target())
                 .chain(candidates.iter().cloned())
-                .filter_map(|t| match t {
-                    Target::Domain { host } if host.contains('/') => Some(host),
-                    _ => None,
-                })
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            {
+                match t {
+                    Target::Domain { host } if host.contains('/') => sections[0].insert(host),
+                    Target::App { platform_id } if platform_id.contains('/') => {
+                        sections[1].insert(platform_id)
+                    }
+                    _ => false,
+                };
+            }
+            let sections = sections.map(|s| s.into_iter().collect::<Vec<String>>());
             let mut evaluated: Vec<Entry> = candidates
                 .into_iter()
                 .map(|t| {
                     let mut level = rs.evaluate(&t, ctx).decision.level;
                     // A test only ever adds strictness.
                     if let Some((targets, test_level)) = &test {
-                        if targets.contains(&t) && test_level.is_stricter_than(&level) {
+                        if targets.iter().any(|x| x.covers(&t))
+                            && test_level.is_stricter_than(&level)
+                        {
                             level = test_level.clone();
                         }
                     }
@@ -1034,17 +1053,11 @@ impl Engine {
             // without it: from the most specific less specific entry, or the
             // default (`music.youtube.com` allowed under a blocked
             // `youtube.com` needs its entry even though it is the default).
-            evaluated.sort_by_key(|e| match &e.target {
-                Target::Domain { host } => site_specificity(host),
-                Target::App { .. } => (0, 0),
-            });
+            evaluated.sort_by_key(|e| e.target.specificity());
             let mut entries: Vec<Entry> = Vec::new();
             for e in evaluated {
-                let implied = match &e.target {
-                    Target::Domain { host } => most_specific(&entries, host)
-                        .map_or_else(|| default.clone(), |o| o.level.clone()),
-                    Target::App { .. } => default.clone(),
-                };
+                let implied = most_specific(&entries, &e.target)
+                    .map_or_else(|| default.clone(), |o| o.level.clone());
                 if e.level != implied {
                     entries.push(e);
                 }
@@ -1056,6 +1069,7 @@ impl Engine {
         let same = self.state.default == default
             && self.state.entries == entries
             && self.state.sections == sections
+            && self.state.app_sections == app_sections
             && self
                 .state
                 .bypass
@@ -1071,6 +1085,7 @@ impl Engine {
             default,
             entries,
             sections,
+            app_sections,
             bypass,
         };
         self.store

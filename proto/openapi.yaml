@@ -708,7 +708,7 @@ components:
         kind:
           enum: [app, domain]
         platform_id:
-          description: With `app`.
+          description: With `app`; an app, or `app/section` for a part of one.
           type: string
         host:
           description: With `domain`; a site, `host` or `host/section`.
