@@ -604,6 +604,9 @@ impl RuleDef {
                 if b.levels.steps().is_empty() {
                     return Err(format!("rule {id}: escalation needs at least one step"));
                 }
+                for s in b.levels.steps().iter() {
+                    s.level.validate().map_err(|e| format!("rule {id}: {e}"))?;
+                }
                 match b.limit {
                     Measure::Time(_) if b.window == Window::Visit => {
                         return Err(format!(
@@ -629,6 +632,7 @@ impl RuleDef {
                 if *level == Level::Allow {
                     return Err(format!("rule {id}: level `allow` would do nothing"));
                 }
+                level.validate().map_err(|e| format!("rule {id}: {e}"))?;
             }
             RuleSpec::Exception(_) => {}
             RuleSpec::Earning(e) => {

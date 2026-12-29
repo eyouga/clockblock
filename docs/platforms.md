@@ -49,6 +49,8 @@ Scope and order: [ADR 0020](adr/0020-platform-scope.md).
   accessibility service, off by default, recognises them by the names and sizes
   of views (`Parts.kt`). Names change with updates of the app. It also counts
   videos, by scroll distances ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)).
+- **Camera** ([ADR 0048](adr/0048-harder-pauses.md)): CameraX and ZXing, for
+  codes and for seeing yourself during a pause. Optional.
 - **Push:** native WebSocket on enforced devices; UnifiedPush for others.
 - Maintainer runs LineageOS (degoogled) — F-Droid build is primary.
 

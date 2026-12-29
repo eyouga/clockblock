@@ -3,12 +3,15 @@
 
 package org.clockblock.android
 
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,37 +19,49 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import org.clockblock.android.ui.BypassDialog
+import org.clockblock.android.ui.Camera
 import org.clockblock.android.ui.ClockblockTheme
+import org.clockblock.android.ui.Mirror
+import org.clockblock.android.ui.Scanner
 
 class BlockActivity : ComponentActivity() {
     private var app by mutableStateOf("")
     private var mode by mutableStateOf(BLOCK)
-    private var seconds by mutableIntStateOf(0)
-    private var levelKey = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,7 +69,7 @@ class BlockActivity : ComponentActivity() {
         read(intent)
         setContent {
             ClockblockTheme {
-                BlockScreen(app, mode, seconds, ::goHome, ::continueToApp, ::bypassed)
+                BlockScreen(app, mode, ::goHome, ::launchApp)
             }
         }
     }
@@ -77,8 +92,6 @@ class BlockActivity : ComponentActivity() {
     private fun read(i: Intent) {
         app = i.getStringExtra(EXTRA_APP) ?: ""
         mode = i.getStringExtra(EXTRA_MODE) ?: BLOCK
-        seconds = i.getIntExtra(EXTRA_SECONDS, 0)
-        levelKey = i.getStringExtra(EXTRA_LEVEL) ?: ""
     }
 
     private fun goHome() {
@@ -93,25 +106,16 @@ class BlockActivity : ComponentActivity() {
         finish()
     }
 
-    private fun continueToApp() {
-        Enforcement.passed[app] = levelKey
-        launchApp()
-    }
-
-    private fun bypassed() = launchApp()
-
     companion object {
         const val EXTRA_APP = "app"
         const val EXTRA_MODE = "mode"
-        const val EXTRA_SECONDS = "seconds"
-        const val EXTRA_LEVEL = "level"
         const val BLOCK = "block"
         const val PAUSE = "pause"
     }
 }
 
 /** "Video, 1 h a day: 1 h of 1 h used. Resets in 7 h." from `explain`. */
-fun explainText(e: kotlinx.serialization.json.JsonElement): String {
+fun explainText(e: JsonElement): String {
     val lines = e["because"].arr.map { b ->
         val name = b["name"].str ?: "A rule"
         val d = b["detail"]
@@ -138,47 +142,45 @@ fun explainText(e: kotlinx.serialization.json.JsonElement): String {
 }
 
 @Composable
-private fun BlockScreen(
-    app: String,
-    mode: String,
-    seconds: Int,
-    goHome: () -> Unit,
-    continueToApp: () -> Unit,
-    bypassed: () -> Unit,
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+private fun BlockScreen(app: String, mode: String, goHome: () -> Unit, openApp: () -> Unit) {
+    val context = LocalContext.current
     val host = remember { ClockblockApp.of(context).host }
-    var why by remember(app) { mutableStateOf("") }
-    var left by remember(app, mode) { mutableIntStateOf(maxOf(seconds, 1)) }
+    var why by remember(app, mode) { mutableStateOf("") }
+    var task by remember(app, mode) { mutableStateOf<JsonElement?>(null) }
     var bypass by remember { mutableStateOf(false) }
     val name = AppCatalog.name(app)
     val pause = mode == BlockActivity.PAUSE
 
     BackHandler { goHome() }
-    LaunchedEffect(app) {
-        why = withContext(Dispatchers.IO) {
+    LaunchedEffect(app, mode) {
+        val e = withContext(Dispatchers.IO) {
             try {
-                explainText(host.call("explain", jobj("target" to jobj("kind" to "app", "platform_id" to app))))
+                host.call("explain", jobj("target" to jobj("kind" to "app", "platform_id" to app)))
             } catch (_: Exception) {
-                "Limited by your clockblock rules."
+                null
             }
         }
+        why = e?.let(::explainText) ?: "Limited by your clockblock rules."
+        // It may have been lifted meanwhile: then there is nothing to do.
+        task = e?.get("pause")?.takeUnless { it.isNull } ?: jobj("kind" to "wait", "secs" to 0)
     }
-    if (pause) {
-        LaunchedEffect(app, seconds) {
-            while (left > 0) {
-                delay(1000)
-                left -= 1
-            }
-        }
+    val scans = pause && task["kind"].str == "scan"
+    var mirror by remember(mode) {
+        val on = Camera.prefs(context).getBoolean(if (pause) Camera.WHILE_WAITING else Camera.WHEN_BLOCKED, false)
+        mutableStateOf(on && Camera.allowed(context))
     }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(
-            Modifier.safeDrawingPadding().padding(28.dp).fillMaxSize(),
+            Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(28.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AppCatalog.icon(app)?.let { Image(it, null, Modifier.size(72.dp)) }
+            // One camera at a time, and the code needs it.
+            if (mirror && !scans && (task != null || !pause)) {
+                Mirror(Modifier.size(260.dp).clip(CircleShape)) { mirror = false }
+            } else {
+                AppCatalog.icon(app)?.let { Image(it, null, Modifier.size(72.dp)) }
+            }
             Spacer(Modifier.height(20.dp))
             Text(
                 if (pause) "Pause before $name" else "$name is blocked",
@@ -195,9 +197,7 @@ private fun BlockScreen(
             Spacer(Modifier.height(32.dp))
             Button(goHome, Modifier.fillMaxWidth()) { Text(if (pause) "Not now" else "Go to the home screen") }
             if (pause) {
-                OutlinedButton(continueToApp, Modifier.fillMaxWidth(), enabled = left <= 0) {
-                    Text(if (left > 0) "Continue ($left)" else "Continue to $name")
-                }
+                task?.let { PauseTask(it, app, name, openApp) }
             } else {
                 TextButton({ bypass = true }) { Text("Emergency bypass…") }
             }
@@ -210,10 +210,94 @@ private fun BlockScreen(
             onDismiss = { bypass = false },
             onStarted = {
                 bypass = false
-                bypassed()
+                openApp()
             },
             start = { params -> withContext(Dispatchers.IO) { host.call("bypass.start", params) } },
             settings = { withContext(Dispatchers.IO) { host.call("bundle.get")["current"]["settings"]["bypass"] } },
         )
+    }
+}
+
+/** What a pause asks for before going on; the core says whether it is right (ADR 0048). */
+@Composable
+private fun PauseTask(task: JsonElement, app: String, name: String, openApp: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var error by remember(task) { mutableStateOf("") }
+    val pass = { answer: String? ->
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val target = jobj("kind" to "app", "platform_id" to app)
+                    ClockblockApp.of(context).host.call("pause.pass", jobj("target" to target, "answer" to answer))
+                }
+                openApp()
+            } catch (e: Exception) {
+                error = e.message ?: "It didn't work."
+            }
+        }
+    }
+    val secs = task["secs"].long ?: 0
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        when (task["kind"].str) {
+            "phrase" -> {
+                val phrase = task["text"].str ?: ""
+                var typed by remember(task) { mutableStateOf("") }
+                Spacer(Modifier.height(12.dp))
+                Text("To go on, type:", style = MaterialTheme.typography.bodyMedium)
+                Text("“$phrase”", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                OutlinedTextField(
+                    typed,
+                    // Typed, not pasted: keyboards add a word at a time.
+                    {
+                        if (it.length - typed.length <= LONGEST_WORD) typed = it
+                        error = ""
+                    },
+                    Modifier.fillMaxWidth(),
+                    isError = error.isNotEmpty(),
+                    supportingText = if (error.isEmpty()) null else ({ Text(error) }),
+                )
+                OutlinedButton({ pass(typed) }, Modifier.fillMaxWidth(), enabled = typed.isNotBlank()) { Text("Continue to $name") }
+            }
+            "scan" -> {
+                var waits by remember(task) { mutableStateOf(!Camera.here(context)) }
+                var allowed by remember { mutableStateOf(Camera.allowed(context)) }
+                val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                    allowed = it
+                    if (!it) waits = true
+                }
+                if (waits) {
+                    Wait(secs, name) { pass(null) }
+                } else {
+                    val label = task["label"].str?.takeIf { it.isNotBlank() }
+                    Spacer(Modifier.height(12.dp))
+                    Text(if (label != null) "To go on, scan: $label" else "To go on, scan your code.", style = MaterialTheme.typography.titleMedium)
+                    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                    if (allowed) {
+                        Scanner(Modifier.fillMaxWidth().height(280.dp).clip(RoundedCornerShape(16.dp)), { waits = true }) { pass(it) }
+                    } else {
+                        OutlinedButton({ ask.launch(Manifest.permission.CAMERA) }, Modifier.fillMaxWidth()) { Text("Allow the camera") }
+                    }
+                    TextButton({ waits = true }) { Text("Can't scan it? Wait ${humanDuration(secs)}") }
+                }
+            }
+            else -> Wait(secs, name) { pass(null) }
+        }
+    }
+}
+
+private const val LONGEST_WORD = 20
+
+@Composable
+private fun Wait(secs: Long, name: String, done: () -> Unit) {
+    var left by remember(secs) { mutableLongStateOf(secs) }
+    LaunchedEffect(secs) {
+        while (left > 0) {
+            delay(1000)
+            left -= 1
+        }
+    }
+    OutlinedButton(done, Modifier.fillMaxWidth(), enabled = left <= 0) {
+        Text(if (left > 0) "Continue ($left)" else "Continue to $name")
     }
 }

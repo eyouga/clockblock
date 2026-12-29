@@ -311,7 +311,10 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
         Segmented(if (videos == null) "time" else "videos", listOf("time" to "Time", "videos" to "Number of videos")) {
             when {
                 it == "time" && videos != null -> spec.set(spec.value.with("limit", JsonPrimitive("1h")).with("window", JsonPrimitive("day")))
-                it == "videos" && videos == null -> spec.setText("limit", "10 videos")
+                // Its steps may count minutes.
+                it == "videos" && videos == null -> spec.set(
+                    spec.value.with("limit", JsonPrimitive("10 videos")).with("levels", JsonPrimitive(spec.value["levels"].str ?: "default")),
+                )
             }
         }
         if (videos == null) {
@@ -331,8 +334,9 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
             Secondary("Starts over each time you open it. Going on to a video too many closes it for five minutes.")
         }
         val levels = spec.value["levels"]
-        if (levels.str != null || levels.isNull) {
-            val p = levels.str ?: "default"
+        val pause = pauseOf(levels)
+        if (levels.str != null || pause != null) {
+            val p = if (pause != null) "default" else levels.str ?: "default"
             Choice(
                 if (videos == null) "When time runs out" else "After the last video", if (videos != null && p == "strict") "default" else p,
                 listOfNotNull(
@@ -340,14 +344,17 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
                     if (videos == null) "default" to "Default: warn, pause, then block" else "default" to "Default: block the next one",
                     if (videos == null) "strict" to "Strict: block at the limit" else null,
                 ),
-            ) { spec.setText("levels", it) }
-            if (videos == null) Secondary(
-                when (p) {
-                    "gentle" -> "A warning at 80 % and at 100 %, nothing is blocked."
-                    "strict" -> "A warning at 80 %, blocked at 100 %."
-                    else -> "A warning at 80 %, a one-minute pause at 100 %, blocked one minute after the limit."
-                },
-            )
+            ) { if (it != p) spec.setText("levels", it) }
+            if (videos == null) {
+                Secondary(
+                    when (p) {
+                        "gentle" -> "A warning at 80 % and at 100 %, nothing is blocked."
+                        "strict" -> "A warning at 80 %, blocked at 100 %."
+                        else -> "A warning at 80 %, a pause at 100 %, blocked after one more minute."
+                    },
+                )
+                if (pause != null) PausePicker(pause) { spec.set(spec.value.with("levels", levelsWith(it))) }
+            }
         } else {
             LabeledRow("When time runs out") { Secondary("Custom steps (rules file)") }
         }

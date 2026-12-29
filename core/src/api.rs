@@ -9,7 +9,9 @@
 
 use serde_json::{Value, json};
 
-use crate::engine::{ActivityReport, Deletion, Engine, EngineError, Notice, TimelineChange, Whose};
+use crate::engine::{
+    ActivityReport, Deletion, Engine, EngineError, Notice, TimelineChange, Whose, code_of,
+};
 use crate::ports::Target;
 use crate::presets;
 use crate::store::ItemKind;
@@ -61,6 +63,7 @@ impl From<EngineError> for ApiError {
             | EngineError::Bypass(m)
             | EngineError::Test(m)
             | EngineError::Progress(m)
+            | EngineError::Pause(m)
             | EngineError::Timeline(m) => ApiError::new(codes::REFUSED, m),
             EngineError::NotFound(m) => ApiError::new(codes::NOT_FOUND, m),
             EngineError::Dev(m) => ApiError::new(codes::REFUSED, m),
@@ -420,6 +423,21 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                     },
                 ],
             }
+        }
+        "pause.pass" => {
+            let t: Target = serde_json::from_value(params["target"].clone()).map_err(bad)?;
+            let info = engine.pass_pause(&t, params["answer"].as_str())?;
+            // With the state: the app is shown again before the event is.
+            let mut result = to_json(&info);
+            result["state"] = to_json(engine.desired_state());
+            Reply {
+                result,
+                events: vec![Event::state(engine)],
+            }
+        }
+        "pause.code" => {
+            let text = params["text"].as_str().unwrap_or("");
+            Reply::just(json!({ "code": code_of(text)? }))
         }
         "bypass.end" => {
             let ended = engine.end_bypass()?;

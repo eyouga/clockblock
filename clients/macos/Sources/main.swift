@@ -72,7 +72,6 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastTitle: String?
 
     // Per-app enforcement memory, reset when the state changes.
-    var passedFriction: Set<String> = []
     var warned: Set<String> = []
     var blockPanel: NoticePanel?
     var frictionPanel: NoticePanel?
@@ -164,7 +163,6 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func apply(_ s: DesiredState) {
         guard s.isNewer(than: state) else { return }
         state = s
-        passedFriction.removeAll()
         warned.removeAll()
         enforceFrontmost()
         refreshStatus()
@@ -312,8 +310,8 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 warned.insert(id)
                 Toast.show(appName(app), "Close to its limit, or outside its time. Use it with intent.")
             }
-        case .friction(let secs, _):
-            if !passedFriction.contains(id) { friction(app, id: id, seconds: secs) }
+        case .friction:
+            friction(app, id: id)
         case .block:
             block(app, id: id)
         }
@@ -348,36 +346,71 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         explain(app: id) { text in panel.setBody(text) }
     }
 
-    func friction(_ app: NSRunningApplication, id: String, seconds: Int) {
+    /// A pause: what it asks for comes from the core, and whether that was
+    /// done right is decided there (ADR 0048).
+    func friction(_ app: NSRunningApplication, id: String) {
         if let p = frictionPanel, p.isVisible { return }
         app.hide()
-        var left = max(seconds, 1)
         let name = appName(app)
+        let target: [String: Any] = ["kind": "app", "platform_id": id]
+        var asks = "Take a moment to decide if you really want this."
         let panel = NoticePanel(
             title: "Pause before \(name)",
-            body: "Take \(left) seconds to decide if you really want this.",
+            body: asks,
             buttons: [
                 ("Not now", { [weak self] in self?.frictionPanel?.close() }),
-                ("Continue (\(left))", { [weak self] in
-                    guard let self = self else { return }
-                    self.passedFriction.insert(id)
-                    self.frictionPanel?.close()
-                    app.unhide()
-                    app.activate()
+                ("Continue", { [weak self] in
+                    guard let self = self, let panel = self.frictionPanel else { return }
+                    var params: [String: Any] = ["target": target]
+                    if !panel.typed.isEmpty { params["answer"] = panel.typed }
+                    self.client.call("pause.pass", params) { r in
+                        switch r {
+                        case .success(let v):
+                            if let s = (v as? [String: Any])?["state"] as? [String: Any] { self.apply(DesiredState(json: s)) }
+                            panel.close()
+                            app.unhide()
+                            app.activate()
+                        case .failure(let e):
+                            panel.setBody("\(asks)\n\n\(e.description)")
+                        }
+                    }
                 }),
             ])
         panel.setEnabled(false, button: 1)
         frictionPanel = panel
         panel.show()
+        client.call("explain", ["target": target]) { [weak self] r in
+            var task: [String: Any] = [:]
+            if case .success(let v) = r { task = (v as? [String: Any])?["pause"] as? [String: Any] ?? [:] }
+            let secs = task["secs"] as? Int ?? 0
+            switch task["kind"] as? String {
+            case "phrase":
+                asks = "To go on, type:\n“\(task["text"] as? String ?? "")”"
+                panel.setBody(asks)
+                panel.addInput { panel.setEnabled(!$0.isEmpty, button: 1) }
+            case "scan":
+                let label = task["label"] as? String ?? ""
+                asks = "This pause asks for a code\(label.isEmpty ? "" : " (\(label))"). It can only be scanned with the phone: here you wait instead."
+                panel.setBody(asks)
+                self?.countDown(panel, secs)
+            default:
+                self?.countDown(panel, secs)
+            }
+        }
+    }
+
+    private func countDown(_ panel: NoticePanel, _ seconds: Int) {
+        var left = seconds
+        let step = {
+            panel.setTitle(left > 0 ? "Continue (\(left))" : "Continue", button: 1)
+            panel.setEnabled(left <= 0, button: 1)
+        }
+        step()
+        guard left > 0 else { return }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
             left -= 1
-            if left <= 0 {
-                t.invalidate()
-                panel.setTitle("Continue", button: 1)
-                panel.setEnabled(true, button: 1)
-            } else {
-                panel.setTitle("Continue (\(left))", button: 1)
-            }
+            step()
+            if left <= 0 || !panel.isVisible { t.invalidate() }
         }
     }
 

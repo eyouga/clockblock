@@ -22,8 +22,7 @@ let sourceName = "browser";
 let idleState = "active";
 let focusedWindow = null;
 let lastStatus = null;
-// Sections whose friction was passed / warning shown, for this state version.
-let passed = new Set();
+// Sections whose warning was shown, for this state version.
 let warned = new Set();
 
 // ---- daemon connection ----------------------------------------------------
@@ -86,7 +85,6 @@ function onMessage(msg) {
 function applyState(s) {
   if (!s || !Clockblock.newer(s, state)) return;
   state = s;
-  passed = new Set();
   warned = new Set();
   browser.storage.local.set({ state });
   enforceAllTabs();
@@ -111,7 +109,7 @@ function verdict(url) {
   if (!site) return null;
   const section = Clockblock.sectionOf(state, site);
   const d = Clockblock.decide(state, site);
-  if (d.kind === "block" || (d.kind === "friction" && !passed.has(section))) {
+  if (d.kind === "block" || d.kind === "friction") {
     return blockUrl(url, section, d);
   }
   if (d.kind === "warn") warn(section);
@@ -266,9 +264,12 @@ browser.runtime.onMessage.addListener((msg) => {
       return refreshStatus().then((status) => ({ state, connected, status }));
     case "explain":
       return call("explain", { target: { kind: "domain", host: msg.host } });
-    case "passFriction":
-      passed.add(msg.host);
-      return Promise.resolve(true);
+    case "passPause":
+      return call("pause.pass", { target: { kind: "domain", host: msg.host }, answer: msg.answer }).then((r) => {
+        // Before the page goes back: it would be paused again.
+        applyState(r.state);
+        return true;
+      });
     case "bypass":
       return call("bypass.start", {
         reason: msg.reason,

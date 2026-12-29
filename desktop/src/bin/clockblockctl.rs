@@ -685,6 +685,11 @@ fn level(v: &Value) -> String {
                 Some("delay") => {
                     format!("friction ({}s wait)", f["ms"].as_u64().unwrap_or(0) / 1000)
                 }
+                Some("type_phrase") => "friction (type a sentence)".into(),
+                Some("scan") => match f["label"].as_str() {
+                    Some(what) => format!("friction (scan: {what})"),
+                    None => "friction (scan a code)".into(),
+                },
                 Some(k) => format!("friction ({k})"),
                 None => "friction".into(),
             }

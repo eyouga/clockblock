@@ -29,6 +29,8 @@ enum Level: Equatable {
         switch self {
         case .allow: return "allowed"
         case .warn: return "warning"
+        case .friction(_, "type_phrase"): return "pause: a sentence"
+        case .friction(_, "scan"): return "pause: a code"
         case .friction(let s, _): return s > 0 ? "pause \(s)s" : "pause"
         case .block: return "blocked"
         }

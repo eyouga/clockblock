@@ -55,7 +55,7 @@ impl Policy {
 }
 
 fn level_at_least(new: &Level, old: &Level) -> bool {
-    !old.is_stricter_than(new)
+    new.at_least(old)
 }
 
 fn superset<T: Ord + Clone>(new: &[T], old: &[T]) -> bool {

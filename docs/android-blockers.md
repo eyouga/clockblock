@@ -20,7 +20,7 @@ them too. Only detecting and covering parts of a screen is Android code.
 | Limit by number of videos, "just this one" | Curbox, Nudge | a budget in videos: built | [ADR 0047](adr/0047-budgets-by-number-of-videos.md) |
 | Hide part of a screen: a feed, a tab, stories | Curbox, Nudge (Reels tab) | a "hide" action: cover it, the rest stays usable | ADR 0045 |
 | So much per hour, not per day | Scrolless | a budget with a shorter window; windows are named by their day today, so this changes the counters and sync | [budgets.md](budgets.md) |
-| Harder ways back in: hold, type a sentence, maths, QR code, NFC tag, ask a friend | Curbox, Nudge | more kinds of `friction`; the core has `type_phrase` and `confirm`, the apps only show the timer. "Ask a friend" fits circles | rules.md |
+| Harder ways back in: hold, type a sentence, maths, QR code, NFC tag, ask a friend | Curbox, Nudge | kinds of `friction`: a sentence and codes are built. "Ask a friend" fits circles | [ADR 0048](adr/0048-harder-pauses.md) |
 | See yourself while waiting | Nudge | [below](#the-camera) | |
 | Other apps report progress | Curbox | [below](#other-apps-an-api), with earned time | |
 | Live counter, reminders after long use, widgets, times walked away | Nudge, Curbox | the Android app alone | |
@@ -38,13 +38,14 @@ music app does; starting the user's own playlist with focus gives most of it.
 2. Budgets by number of videos, "just this one" included: built for Shorts
    ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)).
 3. Hiding feeds and tabs.
-4. Harder ways back in: a sentence and QR codes first. The camera with them.
+4. Harder ways back in: a sentence, codes and the camera are built
+   ([ADR 0048](adr/0048-harder-pauses.md)).
 5. Counter, widgets and the rest.
 
 Earned time and the API have their own steps ([ADR 0046](adr/0046-earned-time-progress-api.md)).
 
 ## The camera
-The owner likes it. In Nudge, "Mirror" shows the front camera during the wait
+Built ([ADR 0048](adr/0048-harder-pauses.md)). The owner likes it. In Nudge, "Mirror" shows the front camera during the wait
 before a blocked app opens; a switch shows it behind every block screen; and a
 photo can be added when a timed session ends. The first two record nothing.
 

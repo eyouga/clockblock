@@ -34,12 +34,14 @@ use crate::store::{
 };
 
 mod history;
+mod pauses;
 mod progress;
 mod screentime;
 mod sync;
 mod timeline;
 mod videos;
 pub use history::{Device, HISTORY_EVERY, HistoryOutgoing, HistoryReport, HistoryStatus};
+pub use pauses::{PassInfo, PauseTask, code_of};
 pub use progress::{ProgressApp, ProgressReport, Toward};
 pub use sync::{
     Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
@@ -64,6 +66,8 @@ pub enum EngineError {
     Timeline(String),
     #[error("{0}")]
     Progress(String),
+    #[error("{0}")]
+    Pause(String),
     #[error("{0}")]
     NotFound(String),
     /// A developer tool used outside dev mode, or in a build without it.
@@ -451,6 +455,9 @@ pub struct Explanation {
     pub rules: Vec<RuleOutcome>,
     /// A test block on the target, applied on top of `level`.
     pub test: Option<TestInfo>,
+    /// What to do to get past `level`, if it is a pause.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause: Option<pauses::PauseTask>,
 }
 
 /// Time counted toward one budget window ([ADR 0042](../../docs/adr/0042-combined-budgets.md)),
@@ -518,6 +525,8 @@ pub struct Engine {
     bypass: Option<BypassRow>,
     /// Kept in memory only: a restart ends it.
     test: Option<TestBlock>,
+    /// Pauses got past, until when (ADR 0048). Not kept over a restart.
+    passes: Vec<pauses::Pass>,
     /// Dev mode (device-local, in `meta`; never a rule or a change request).
     dev: bool,
     state: DesiredState,
@@ -589,6 +598,7 @@ impl Engine {
             last_tick: None,
             bypass: None,
             test: None,
+            passes: Vec::new(),
             dev: false,
             state: DesiredState {
                 version,
@@ -1173,11 +1183,14 @@ impl Engine {
             .as_ref()
             .filter(|t| t.until.mono > now.mono)
             .map(|t| (t.targets.clone(), t.level.clone()));
+        self.passes.retain(|p| p.until.mono > now.mono);
+        let passes = self.passes.clone();
         let video_apps: Vec<String> = self.ruleset.video_apps().into_iter().collect();
         let (default, entries, [sections, app_sections]) = self.with_ctx(now, |rs, ctx| {
             let default = rs.default_level(ctx);
             let mut candidates = rs.named_targets();
             candidates.extend(exempt.iter().map(|a| Target::app(a.as_str())));
+            candidates.extend(passes.iter().map(|p| p.target.clone()));
             if let Some((targets, _)) = &test {
                 candidates.extend(targets.iter().cloned());
             }
@@ -1202,7 +1215,8 @@ impl Engine {
             let mut evaluated: Vec<Entry> = candidates
                 .into_iter()
                 .map(|t| {
-                    let mut level = rs.evaluate(&t, ctx).decision.level;
+                    let evaluated = rs.evaluate(&t, ctx);
+                    let mut level = evaluated.decision.level.clone();
                     // A test only ever adds strictness.
                     if let Some((targets, test_level)) = &test {
                         if targets.iter().any(|x| x.covers(&t))
@@ -1210,6 +1224,9 @@ impl Engine {
                         {
                             level = test_level.clone();
                         }
+                    }
+                    if passes.iter().any(|p| p.covers(&t, &level, &evaluated)) {
+                        level = Level::Allow;
                     }
                     Entry { target: t, level }
                 })
@@ -1278,7 +1295,12 @@ impl Engine {
             Some(t) if t.level.is_stricter_than(&ev.decision.level) => t.level.clone(),
             _ => ev.decision.level.clone(),
         };
+        let pause = match &level {
+            Level::Friction(f) => Some(pauses::PauseTask::of(f, self.settings.pause.lasts)),
+            _ => None,
+        };
         Explanation {
+            pause,
             level,
             bypassed: self.state.bypassed(&target),
             because: ev.because().into_iter().cloned().collect(),

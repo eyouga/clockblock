@@ -204,6 +204,8 @@ struct BudgetFields: View {
         Binding(get: { videos != nil }, set: { on in
             guard on != (videos != nil) else { return }
             spec["limit"] = .string(on ? "10 videos" : "1h")
+            // Its steps may count minutes.
+            if on, spec["levels"].string == nil { spec["levels"] = .string("default") }
             if !on, spec["window"].string == "visit" { spec["window"] = .string("day") }
         })
     }
@@ -252,8 +254,11 @@ struct BudgetFields: View {
     }
 
     @ViewBuilder private var levels: some View {
-        if spec["levels"].string != nil || spec["levels"].isNull {
-            Picker(videos == nil ? "When time runs out" : "After the last video", selection: $spec.text("levels", default: "default")) {
+        let pause = pauseOf(spec["levels"])
+        if spec["levels"].string != nil || pause != nil {
+            Picker(videos == nil ? "When time runs out" : "After the last video", selection: Binding<String>(
+                get: { pause != nil ? "default" : spec["levels"].string ?? "default" },
+                set: { if $0 != "default" || pause == nil { spec["levels"] = .string($0) } })) {
                 Text("Gentle: warnings only").tag("gentle")
                 if videos == nil {
                     Text("Default: warn, pause, then block").tag("default")
@@ -264,7 +269,10 @@ struct BudgetFields: View {
                 }
             }
             if videos == nil {
-                Text(levelHelp(spec["levels"].string ?? "default")).font(.caption).foregroundStyle(.secondary)
+                Text(levelHelp(pause != nil ? "default" : spec["levels"].string ?? "")).font(.caption).foregroundStyle(.secondary)
+                if let pause = pause {
+                    PausePicker(friction: Binding(get: { pause }, set: { spec["levels"] = levelsWith($0) }))
+                }
             }
         } else {
             LabeledContent("When time runs out") { Text("Custom steps (edit in the rules file)") }
@@ -275,7 +283,7 @@ struct BudgetFields: View {
         switch p {
         case "gentle": return "A warning at 80 % and at 100 %, nothing is blocked."
         case "strict": return "A warning at 80 %, blocked at 100 %."
-        default: return "A warning at 80 %, a one-minute pause at 100 %, blocked one minute after the limit."
+        default: return "A warning at 80 %, a pause at 100 %, blocked after one more minute."
         }
     }
 }

@@ -152,6 +152,7 @@ fun SettingsScreen(m: ControlCenter) {
             DurationField("Longest", bypass.seconds("max_duration", 3600), { bypass.setSeconds("max_duration", it) })
             DurationField("Wait before it starts", bypass.seconds("delay", 0), { bypass.setSeconds("delay", it) })
         }
+        PausesSection(s.field("pause"))
         AppListSection(
             "Focus mode never blocks", s.field("focus_exempt_apps"),
             "The phone, settings, the launcher, keyboards and clockblock are always left alone.",
@@ -184,7 +185,8 @@ private fun PartsSection(m: ControlCenter) {
     SectionCard(
         "Parts of apps",
         footer = "Lets a rule cover Shorts and leave the rest of YouTube alone. It needs an accessibility service of its own that may " +
-            "read the screen. Clockblock only asks it which views are there, in apps whose parts your rules name.",
+            "read the screen. Clockblock only asks it which views are there, in apps whose parts your rules name, and how " +
+            "far a list of videos was scrolled, where they count videos.",
     ) {
         NavRow(
             Icons.Outlined.AccessibilityNew, "Tell parts apart",

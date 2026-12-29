@@ -519,6 +519,15 @@ struct SettingsView: View {
                 DurationStepper(title: "Longest", seconds: settings.field("bypass").seconds("max_duration", default: 3600))
                 DurationStepper(title: "Wait before it starts", seconds: settings.field("bypass").seconds("delay", default: 0))
             }
+            Section {
+                DurationStepper(title: "Ask again after", seconds: Binding(
+                    get: { settings.field("pause").seconds("lasts", default: 900).wrappedValue },
+                    set: { settings.field("pause").seconds("lasts", default: 900).wrappedValue = min(86_400, max(60, $0)) }))
+            } header: {
+                Text("Pauses")
+            } footer: {
+                Text("How long an app or site stays open after its pause.").foregroundStyle(.secondary)
+            }
             AppListSection(title: "Focus mode never blocks", apps: settings.field("focus_exempt_apps"),
                            footer: "System apps and clockblock itself are always left alone.")
             AppListSection(title: "Browsers with the clockblock extension", apps: settings.field("browsers"),

@@ -26,13 +26,9 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import kotlinx.serialization.json.JsonElement
-import java.util.concurrent.ConcurrentHashMap
 
 /** State shared by the service and the block screen. */
 object Enforcement {
-    /** Apps whose pause was sat through, with the level it was for. */
-    val passed = ConcurrentHashMap<String, String>()
-
     @Volatile var service: ActivityService? = null
 
     /** The app, or part of one, the block screen is in front of, while it is. */
@@ -236,14 +232,13 @@ class ActivityService : AccessibilityService() {
         if (front != app && blocks(r)) {
             // Only this part: leave it, and the rest of the app stays usable.
             val whole = decided(app) ?: return
-            if (!blocks(whole)) return leavePart(front, r)
+            if (!blocks(whole)) return leavePart(front)
             pkg = app
             r = whole
         }
         val level = levelOf(r["level"])
         if (r["bypassed"].bool == true || level == Level.Allow) {
             warned.remove(pkg)
-            Enforcement.passed.remove(pkg)
             return
         }
         when (level) {
@@ -253,9 +248,8 @@ class ActivityService : AccessibilityService() {
                     "Close to its limit, or outside its time. Use it with intent.", pkg.hashCode(),
                 )
             }
-            is Level.Friction ->
-                if (Enforcement.passed[pkg] != r["level"].toString()) show(pkg, BlockActivity.PAUSE, level.seconds, r["level"].toString())
-            Level.Block -> show(pkg, BlockActivity.BLOCK, 0, r["level"].toString())
+            is Level.Friction -> show(pkg, BlockActivity.PAUSE)
+            Level.Block -> show(pkg, BlockActivity.BLOCK)
             Level.Allow -> {}
         }
     }
@@ -264,13 +258,13 @@ class ActivityService : AccessibilityService() {
      * Goes back, out of a blocked part. Whoever is still or again in it a
      * moment later gets the block screen too, with the reasons and the bypass.
      */
-    private fun leavePart(target: String, r: JsonElement) {
+    private fun leavePart(target: String) {
         val now = SystemClock.elapsedRealtime()
         val since = left?.takeIf { it.first == target }?.let { now - it.second }
         if (since != null && since < BACK_TAKES_MS) return
         left = target to now
         if (since != null && since < ONCE_EVERY_MS || !performGlobalAction(GLOBAL_ACTION_BACK)) {
-            return show(target, BlockActivity.BLOCK, 0, r["level"].toString())
+            return show(target, BlockActivity.BLOCK)
         }
         main.post { Toast.makeText(this, "${AppCatalog.name(target)} is blocked now", Toast.LENGTH_LONG).show() }
     }
@@ -300,7 +294,7 @@ class ActivityService : AccessibilityService() {
         }
     }
 
-    private fun show(pkg: String, mode: String, seconds: Int, levelKey: String) {
+    private fun show(pkg: String, mode: String) {
         if (Enforcement.covering == pkg) return
         val now = SystemClock.elapsedRealtime()
         // Already on its way: the block screen takes a moment to come up.
@@ -316,9 +310,7 @@ class ActivityService : AccessibilityService() {
                 Intent(this, BlockActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     .putExtra(BlockActivity.EXTRA_APP, pkg)
-                    .putExtra(BlockActivity.EXTRA_MODE, mode)
-                    .putExtra(BlockActivity.EXTRA_SECONDS, seconds)
-                    .putExtra(BlockActivity.EXTRA_LEVEL, levelKey),
+                    .putExtra(BlockActivity.EXTRA_MODE, mode),
             )
         }, wait)
     }

@@ -670,8 +670,11 @@ fun LevelPicker(title: String, level: JB) {
         Level.Warn -> "warn"
         else -> "block"
     }
-    Choice(title, v, listOf("warn" to "Warn me", "pause" to "Pause for a minute", "block" to "Block")) {
-        level.set(if (it == "pause") jobj("friction" to jobj("kind" to "delay", "ms" to 60000)) else JsonPrimitive(it))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Choice(title, v, listOf("warn" to "Warn me", "pause" to "Pause first", "block" to "Block")) {
+            if (it != v) level.set(if (it == "pause") jobj("friction" to aMinute) else JsonPrimitive(it))
+        }
+        if (v == "pause") PausePicker(level.value["friction"]) { level.set(jobj("friction" to it)) }
     }
 }
 

@@ -75,7 +75,7 @@ pub enum Target {
 
 pub enum Level { Allow, Warn, Friction(FrictionKind), Block }
 
-pub enum FrictionKind { Delay(Duration), TypePhrase, Confirm }
+pub enum FrictionKind { Delay(Duration), TypePhrase(Option<String>), Scan { code, label }, Confirm } // ADR 0048
 
 pub enum Health { Ok, Degraded(String), Broken(String) }
 

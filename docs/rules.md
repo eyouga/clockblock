@@ -101,6 +101,22 @@ Customisable per rule; presets: `gentle` (warn only), `default`, `strict`
 `{percent, plus?, level}`: from `percent` of the limit plus `plus`, `level`
 applies; the strictest step reached wins.
 
+### Pauses
+`friction` is a pause: the app or site opens once the user did what it asks
+for ([ADR 0048](adr/0048-harder-pauses.md)).
+
+```yaml
+level: { friction: { kind: delay, ms: 60000 } }              # wait
+level: { friction: { kind: type_phrase, text: "Not now" } }  # type it; without text, a default sentence
+level: { friction: { kind: scan, code: "…", label: "The shampoo" } }  # scan that code; made by the app
+level: { friction: { kind: confirm } }                       # only press Continue
+```
+
+The core checks the answer. Once passed, the same pause asks again after
+`settings.pause.lasts` (15 min by default; longer is a `loosen`), or as soon
+as a stricter level applies. Where no code can be scanned, 3 minutes of
+waiting take its place.
+
 ## 3. Ownership, subjects and scopes
 
 [ADR 0024](adr/0024-rules-owned-by-circles.md).

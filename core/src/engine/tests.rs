@@ -1366,3 +1366,121 @@ fn a_budget_changed_to_videos_starts_at_zero() {
         .unwrap();
     assert_eq!(used(&t), 600);
 }
+
+const PAUSES: &str = "
+format: clockblock.bundle/v1
+owner: { kind: personal }
+rules:
+  - id: evening
+    type: schedule
+    spec:
+      targets: [ { domain: bsky.app }, { domain: reddit.com } ]
+      when: [ { start: \"00:00\", end: \"00:00\" } ]
+      level: { friction: { kind: type_phrase, text: Not now } }
+";
+
+/// A pause is got past for a while, for one site, with the right sentence
+/// (ADR 0048).
+#[test]
+fn a_sentence_gets_past_a_pause_for_a_while() {
+    let mut t = T::with(PAUSES);
+    let pause = t.level(&bsky());
+    assert_eq!(pause.rank(), 2);
+    let m = Target::domain("m.bsky.app");
+    let task = t.engine.explain(&m).pause.unwrap();
+    assert_eq!(
+        json(&task),
+        r#"{"kind":"phrase","text":"Not now","lasts_secs":900}"#
+    );
+    for wrong in [None, Some("not"), Some("")] {
+        assert!(t.engine.pass_pause(&m, wrong).is_err());
+    }
+    assert_eq!(t.level(&m), pause);
+    t.engine.pass_pause(&m, Some("not NOW.")).unwrap();
+    // For the whole site, but not for the rule's other ones.
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    assert_eq!(t.level(&Target::domain("reddit.com")), pause);
+    t.clock.advance(Duration::from_secs(899));
+    t.engine.tick().unwrap();
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    t.clock.advance(Duration::from_secs(1));
+    t.engine.tick().unwrap();
+    assert_eq!(t.level(&bsky()), pause);
+}
+
+#[test]
+fn a_stricter_level_ends_a_pass() {
+    // Paused at 30 min, blocked at 31.
+    let mut t = T::with(
+        "
+format: clockblock.bundle/v1
+owner: { kind: personal }
+rules:
+  - { id: b, type: budget, spec: { targets: [ { domain: bsky.app } ], limit: 30m } }
+",
+    );
+    t.spend(30 * MIN, SourceKind::Browser, &[bsky()]);
+    assert_eq!(t.level(&bsky()).rank(), 2);
+    t.engine.pass_pause(&bsky(), None).unwrap();
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    t.spend(MIN, SourceKind::Browser, &[bsky()]);
+    assert_eq!(t.level(&bsky()), Level::Block);
+    assert!(t.engine.pass_pause(&bsky(), None).is_err());
+}
+
+/// A part of a site under another rule has a pause of its own, though it asks
+/// for the same.
+#[test]
+fn a_pass_is_for_the_rules_behind_the_pause() {
+    let two = format!(
+        "{PAUSES}  - id: messages
+    type: schedule
+    spec:
+      targets: [ {{ domain: bsky.app/messages }} ]
+      when: [ {{ start: \"00:00\", end: \"00:00\" }} ]
+      level: {{ friction: {{ kind: type_phrase, text: Not now }} }}
+"
+    );
+    let mut t = T::with(&two);
+    t.engine.pass_pause(&bsky(), Some("not now")).unwrap();
+    assert_eq!(t.level(&bsky()), Level::Allow);
+    assert_eq!(t.level(&Target::domain("bsky.app/messages")).rank(), 2);
+    assert_eq!(t.level(&Target::domain("bsky.app/feeds")), Level::Allow);
+}
+
+#[test]
+fn a_code_is_known_again_but_not_kept() {
+    let code = code_of("4006381333931").unwrap();
+    assert!(!code.contains("4006381333931"));
+    assert_ne!(code, code_of("4006381333931").unwrap());
+    assert!(code_of(" ").is_err());
+    let mut t = T::with(&PAUSES.replace(
+        "{ kind: type_phrase, text: Not now }",
+        &format!("{{ kind: scan, code: \"{code}\", label: Shampoo }}"),
+    ));
+    assert_eq!(
+        json(&t.engine.explain(&bsky()).pause.unwrap()),
+        r#"{"kind":"scan","label":"Shampoo","secs":180,"lasts_secs":900}"#
+    );
+    let e = t.engine.pass_pause(&bsky(), Some("4006381333948"));
+    assert_eq!(e.unwrap_err().to_string(), "That is another code.");
+    t.engine.pass_pause(&bsky(), Some("4006381333931")).unwrap();
+    assert_eq!(t.level(&bsky()), Level::Allow);
+}
+
+/// How long a pass lasts is a setting; longer is looser.
+#[test]
+fn a_pass_lasts_as_long_as_set() {
+    let set = |m: u32| {
+        let s = format!("settings: {{ pause: {{ lasts: {m}m }} }}\nrules:");
+        PAUSES.replace("rules:", &s)
+    };
+    let mut t = T::with(&set(5));
+    t.engine.pass_pause(&bsky(), Some("not now")).unwrap();
+    t.clock.advance(5 * MIN);
+    t.engine.tick().unwrap();
+    assert_eq!(t.level(&bsky()).rank(), 2);
+    let r = t.engine.apply_bundle(&set(60)).unwrap();
+    assert_eq!(r.pending.len(), 1, "{r:?}");
+    assert!(t.engine.apply_bundle(&set(0)).is_err());
+}

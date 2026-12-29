@@ -118,7 +118,9 @@ Scope:
 - Android Device Admin/Owner hardening; domains on Android.
 - Parts of Android apps ([ADR 0045](adr/0045-parts-of-android-apps.md)):
   Shorts built, Reels next. Budgets by number of videos
-  ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)): built. What else we take from other blockers, in order:
+  ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)): built. Pauses that ask
+  for a sentence or a code, and the camera
+  ([ADR 0048](adr/0048-harder-pauses.md)): built. What else we take from other blockers, in order:
   [android-blockers.md](android-blockers.md#order).
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.

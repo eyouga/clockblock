@@ -42,6 +42,11 @@ in Android's settings:
   counts videos ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)), it also
   hears how far the list of videos was scrolled.
 
+**The camera** ([ADR 0048](adr/0048-harder-pauses.md)): Android only, and only
+once the user turned on a switch or chose a code to scan. The picture is shown
+while the screen is in front, and never recorded, stored or sent. Of a scanned
+code a salted hash stays in the rule.
+
 **Which videos were watched**: a budget by number needs to tell them apart, not
 to know them. The browser extension and the Android service number them, and
 pass on only the number. It isn't stored or sent.
