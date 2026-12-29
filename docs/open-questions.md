@@ -4,7 +4,7 @@ Resolve each with an ADR when decided.
 
 | # | Question | Notes | Needed by |
 |---|---|---|---|
-| Q1 | License | ActivityWatch is MPL-2.0: modified MPL files stay MPL; new files free to choose. Options: MPL-2.0 throughout (simplest), AGPL-3.0 for server, GPL for clients. | M0 |
+| Q1 | License | Proposed: **GPL-3.0 or later** for the project; the owner leans to GPL (2026-12-27). It allows taking code from GPL-3.0 Android blockers ([ADR 0045](adr/0045-parts-of-android-apps.md)) and from ActivityWatch (MPL-2.0; its files keep their license). Curbox, one of them, asks for "or later" ([android-blockers.md](android-blockers.md#license)). To settle: AGPL-3.0 for the server, so that whoever hosts a changed one shares the changes; iOS, since a GPL app in Apple's store needs every author's consent. | Before an APK with borrowed code, or the first public release |
 | Q2 | Final name | "clockblock" is the working name. | Before first public release |
 | Q3 | Permission model details | Decided in [permissions.md](permissions.md): `manage_grants` never gives more than the actor holds; co-guardians can't remove each other. Remaining: invitation UX, exact preset reductions. | M1 |
 | Q4 | Defaults for every option | Collect all options into one reference table with defaults and justification. | M1–M2 |
@@ -49,8 +49,10 @@ Designed for, not scheduled. Each needs an ADR before work starts.
 | Votes and vetoes | `approval` with k > 1 and `delayed_unless_vetoed`; schema already supports them ([rules.md](rules.md#6-change-requests)) |
 | Outgoing caps for managed users | Guardian limits what a child can do to others. No strong use case yet (siblings, schools) |
 | OIDC group → circle/grant mapping | For organisations (schools) managing membership in their IdP |
-| `limit_count` rules | Number of opens per window |
-| Earned time | Time on some targets adds to a budget (owner, 2026-12-26): maths or Anki earn time on Instagram. By time first: the earning side is counted like a budget, over all devices. By results (cards done, a level finished) needs a connector per app. To settle: the ratio, a cap per window, whether earned time expires with the window. Proposed: earned time and debt are one ledger of plus and minus on a window's limit; adding or raising an earning rule is a `loosen`, earning by it is not; schedules and other budgets still hold |
+| `limit_count` rules | Number of opens per window, or of videos ([ADR 0045](adr/0045-parts-of-android-apps.md)) |
+| Camera while waiting | See yourself, a live picture only, with one switch for the wait and one for block screens (owner, 2026-12-29), per device, off by default ([design](android-blockers.md#the-camera)). A photo when a bypass ends: proposed not for now |
+| Focus timelapse | On hold (owner, 2026-12-27) |
+| Earned time | Time or results on some targets add to a budget (owner, 2026-12-26): maths or Anki earn time on Instagram. Designed in [ADR 0046](adr/0046-earned-time-progress-api.md) (proposed). To settle: the default numbers, and one ledger with debt for time kept after the day |
 | Say when private windows are out of sight | A browser can keep the extension out of private windows, and then nothing is recorded or limited there, silently. For someone quitting a kind of site that is the gap that matters (owner, 2026-12-26). The extension can tell (`extension.isAllowedIncognitoAccess`): warn in the apps, and record when it changes |
 | Everything open in the timeline, on desktop | Also record open apps and tabs that are not in front, with an "on top" mark on the one that is (owner, 2026-12-27). Mac and browser only: Android apps can't normally see what else is open. Open is not used, so it must not count as Screen Time or towards budgets. To settle: off by default or not, since a record of every open tab is much more private; how long it is kept, and whether it is sent to the server; how much it adds to the store |
 | Git mode for rules | Read-only rules from a git repo; deferred past v0 (export/import stays) |

@@ -1,0 +1,89 @@
+# 0046 — Earned time, and an API for other apps to report progress
+
+- Status: Proposed
+- Date: 2026-12-29 (the points marked *owner* are decided; the rest is proposed; nothing is built)
+- Related: [0009](0009-overuse-report-or-debt.md), [0029](0029-local-ipc-json-rpc.md), [0042](0042-combined-budgets.md), [budgets.md](../budgets.md), [rules.md](../rules.md), [android-blockers.md](../android-blockers.md#other-apps-an-api)
+
+## Context
+The owner wants useful things to earn time on others: Anki cards, Duolingo or
+maths give time on Instagram. Time spent in an app is already counted.
+Results, such as cards done, are known only to the app itself, so it has to
+tell clockblock.
+
+Curbox has an API for apps the user approved. They can start and stop focus,
+switch blocks on or off, read usage, and offer conditions for unlocking
+("finish 20 cards"). It ships no connection to Anki. (Read on GitHub on
+2026-12-27, not run.)
+
+## Decision
+
+### Earning rules
+- **Every N results give M minutes** (*owner*), on one budget. A goal is a
+  large N, a rate is N = 1. It repeats until a **daily cap**. Results short
+  of the next N are shown: "14 of 20".
+- The same shape works for time: every N minutes in Anki give M minutes. That
+  side needs no API and can come first.
+- **Whether earned time ends with the day is the user's choice** (*owner*),
+  per earning rule. Default: it ends.
+- **Kept time has a fixed maximum** (*owner*), per earning rule. Default:
+  1 hour. At the maximum, further results earn nothing, and the app says so
+  before the user does them for nothing.
+- Adding an earning rule, a better ratio, a higher cap or maximum, and keeping
+  time after the day are each a `loosen`; the opposite is a `tighten`.
+  Earning by an existing rule is neither.
+- Earned time raises that budget's limit only. Schedules, focus and other
+  budgets still hold: most restrictive wins.
+
+### Counting
+- What is stored and synced is the **count of results**, per device, source
+  and day, not minutes. It only grows, so it merges like a budget counter
+  (0042).
+- Devices are **added up before dividing by N**: 10 cards on the Mac and 10 on
+  the phone reach a goal of 20.
+- Earned time counts on all the user's devices, whichever one it came from.
+- Kept time also needs what was spent of it. Proposed: one ledger with debt
+  (0009), of plus and minus on a window's limit, designed together.
+
+### The API: reports in, nothing else
+- One method in the core, `progress.report`: source, count, unit, and an id,
+  so a report sent twice counts once.
+- An app can't switch rules off, start a bypass, change a budget, or say what
+  its results are worth. Otherwise the API is a way around the rules. A faulty
+  or lying app earns no more than the cap.
+- **Reading usage is left out**: earning doesn't need it, and usage is
+  private. If a launcher or home automation needs it one day, it is a
+  permission of its own.
+- **A source is approved by the user**, by name, on one device, with a fixed
+  unit. Approving is a `loosen`, removing a `tighten`.
+- Android: a bound service that checks the caller's package and signature.
+  Desktop: the daemon's socket (0029), with a token per source.
+
+### Steps
+1. Earning by time, ending with the day.
+2. `progress.report` and approval on the desktop, with an Anki add-on as the
+   first source.
+3. The same on Android, if AnkiDroid tells enough about cards done (to be
+   checked).
+4. Kept time, with the ledger.
+
+## Alternatives considered
+- Rate and goal as two kinds of rule: the same thing with another N.
+- Apps report minutes earned: then the app decides what its work is worth.
+- Curbox's way, asking the other app at the block screen: only works on the
+  device where the work was done, and gives a yes or no, not a count.
+- No maximum on kept time: a week of cards becomes one long evening.
+- clockblock reading Anki's data itself: a connector to maintain per app, with
+  access to far more than a count.
+
+## Open
+- Default N, M and daily cap: by trying it with Anki.
+- Whether results short of the next N carry over to the next day.
+- Later, if something needs it: starting focus from another app (it only
+  tightens), and conditions ("opens once 20 cards are done today"), the same
+  counts read as a kind of `friction`.
+
+## Consequences
+- Limits are no longer fixed for a window: everything that shows "time left"
+  must include what was earned, and a budget that was used up can open again.
+- A client that predates this doesn't see earned time and blocks earlier. That
+  is the safe side.

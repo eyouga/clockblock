@@ -64,7 +64,7 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    once, `offline_allowance: full`, "on other devices" in the apps.
    Next: leases with the strict offline allowances, once there is a
    WebSocket. The debt ledger can wait (owner, 2026-12-26), and may share its
-   design with earned time ([open-questions.md](open-questions.md#deferred-ideas)).
+   design with earned time ([ADR 0046](adr/0046-earned-time-progress-api.md)).
 
    **History** ([ADR 0043](adr/0043-history.md)). Built: each device records
    what was in front, with titles and addresses; once the user said yes, the
@@ -114,6 +114,9 @@ Scope:
 - iOS prototype (entitlement + threshold reporting) → iOS client + APNs relay.
 - Windows.
 - Android Device Admin/Owner hardening; domains on Android.
+- Parts of Android apps, such as Reels ([ADR 0045](adr/0045-parts-of-android-apps.md)),
+  and what else we take from other blockers, in order
+  ([android-blockers.md](android-blockers.md#order)).
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.
 - Votes and vetoes (`approval` with k > 1, `delayed_unless_vetoed`).

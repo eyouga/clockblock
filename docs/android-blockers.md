@@ -1,0 +1,82 @@
+# What other Android blockers do, and what we take
+
+From the feature lists and parts of the source of
+[Nudge](https://github.com/astraedus/nudge),
+[Curbox](https://github.com/curbox-app/curbox-android) and
+[Scrolless](https://github.com/duartebarbosadev/Scrolless), read on GitHub on
+2026-12-27. Nothing was run. The owner chose from the list the same day.
+**Nothing here is built**; each part gets its ADR, or a place in one, before
+work starts.
+
+Budgets, limits and kinds of pause belong in the shared core, so the Mac has
+them too. Only detecting and covering parts of a screen is Android code.
+
+## What we take
+
+| Feature | From | How it fits | Where |
+|---|---|---|---|
+| Block only short videos (Reels, Shorts, TikTok, Facebook, Snapchat) | all three | sections of apps | [ADR 0045](adr/0045-parts-of-android-apps.md) |
+| Keep videos friends send | Curbox, Scrolless | an exclusion below Reels | ADR 0045 |
+| Limit by number of videos, "just this one" | Curbox, Nudge | a budget in items | ADR 0045, `limit_count` |
+| Hide part of a screen: a feed, a tab, stories | Curbox, Nudge (Reels tab) | a "hide" action: cover it, the rest stays usable | ADR 0045 |
+| So much per hour, not per day | Scrolless | a budget with a shorter window; windows are named by their day today, so this changes the counters and sync | [budgets.md](budgets.md) |
+| Harder ways back in: hold, type a sentence, maths, QR code, NFC tag, ask a friend | Curbox, Nudge | more kinds of `friction`; the core has `type_phrase` and `confirm`, the apps only show the timer. "Ask a friend" fits circles | rules.md |
+| See yourself while waiting | Nudge | [below](#the-camera) | |
+| Other apps report progress | Curbox | [below](#other-apps-an-api), with earned time | |
+| Live counter, reminders after long use, widgets, times walked away | Nudge, Curbox | the Android app alone | |
+| Open a better app instead | Nudge | a button on the block screen; leads into earned time | |
+| Black and white, held notifications, Do Not Disturb | Curbox, Nudge | Android extras, last | |
+
+**On hold** (owner): the focus timelapse, photos of the desk or the screen
+made into a short video. Pictures of the screen could hold private messages.
+
+**Left out** (proposed): focus music. It is a lot of audio code for what a
+music app does; starting the user's own playlist with focus gives most of it.
+
+## Order
+1. Reels and Shorts, then friends' videos.
+2. Budgets by number of videos, "just this one" included.
+3. Hiding feeds and tabs.
+4. Harder ways back in: a sentence and QR codes first. The camera with them.
+5. Counter, widgets and the rest.
+
+Earned time and the API have their own steps ([ADR 0046](adr/0046-earned-time-progress-api.md)).
+
+## The camera
+The owner likes it. In Nudge, "Mirror" shows the front camera during the wait
+before a blocked app opens; a switch shows it behind every block screen; and a
+photo can be added when a timed session ends. The first two record nothing.
+
+Proposed:
+- **A setting of each device, not of a rule**: "Show me the camera while I
+  wait", and the same for block screens. The rule stays a pause of so many
+  seconds. So nothing changes in rules or sync, a device without a camera
+  shows the plain countdown, and turning it off isn't a `loosen`: the wait is
+  the same.
+- Off by default. The camera permission is asked for when it is turned on.
+- **Only a live picture**: never recorded, saved, analysed or sent. The camera
+  is open while that screen is in front and closes with it.
+- The plain countdown takes over if the camera is refused, or busy in a call.
+- The Mac could do the same; its camera light shows when it is on.
+
+Decided by the owner (2026-12-29): **two switches**, one for the wait and one
+for block screens, each on its own.
+
+Proposed, still open: no photo when a bypass ends, for now. It is the one part
+that stores pictures, and shared bypasses would raise who sees them.
+
+## Other apps: an API
+In Curbox, apps the user approved can start and stop focus, switch blocks on
+or off, read usage, and offer **conditions for unlocking**: "finish 20 cards".
+Curbox opens the other app's screen, which answers yes or no; it ships no
+connection to Anki. Approval is tied to the app and its signature.
+
+The conditions are what earned time lacks for counting results instead of
+minutes. The design, with the owner's decisions of 2026-12-29, is in
+[ADR 0046](adr/0046-earned-time-progress-api.md): other apps only report
+progress, and the user decides what it is worth.
+
+## License
+Curbox asks that whatever uses, adapts or ports its code be **GPL-3.0 or
+later**, so that is the license proposed for all of clockblock
+([Q1](open-questions.md)). Nothing has been copied yet.

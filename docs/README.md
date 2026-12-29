@@ -21,6 +21,7 @@ Read in this order:
 | [roadmap.md](roadmap.md) | Milestones and order of work |
 | [open-questions.md](open-questions.md) | What is not decided yet |
 | [activitywatch-comparison.md](activitywatch-comparison.md) | How ActivityWatch does what we share, and what was decided from it (2026-12-27) |
+| [android-blockers.md](android-blockers.md) | What Nudge, Curbox and Scrolless do, and what we take from them (2026-12-27) |
 | [glossary.md](glossary.md) | Terms used across the docs |
 | [adr/](adr/) | Architecture Decision Records |
 
@@ -72,3 +73,5 @@ Read in this order:
 | [0042](adr/0042-combined-budgets.md) | Combined budgets: counters with spans, exchanged on every sync (proposed) |
 | [0043](adr/0043-history.md) | History: a detailed record, kept for as long as the admin and the user say (proposed; built but for the away log and the web page) |
 | [0044](adr/0044-alpha-releases.md) | Alpha releases: the Mac app, the APK and the extension as GitHub pre-releases (proposed) |
+| [0045](adr/0045-parts-of-android-apps.md) | Parts of Android apps: Reels, Shorts, videos from friends (proposed, not built) |
+| [0046](adr/0046-earned-time-progress-api.md) | Earned time, and an API for other apps to report progress (proposed, not built) |
