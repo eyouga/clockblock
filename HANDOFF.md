@@ -1,6 +1,6 @@
 # Handoff
 
-## State (2026-12-26): working prototype, server in use
+## State (2026-12-29): working prototype, server in use
 
 ADR 0028 switched to **local first**. Usable standalone clients exist on
 macOS (with the Zen/Firefox extension) and Android, and the owner runs them
@@ -69,6 +69,25 @@ offers premade categories.
   In use since 2026-12-26: the owner signs in on the web, and their
   Mac and phone sync with it.
 
+Since 2026-12-29, what other Android blockers do and we take over
+([android-blockers.md](docs/android-blockers.md), ADRs 0045–0053), in no
+release yet and not on the owner's devices:
+- parts of apps, and covering those that share a screen
+  (`clients/android/…/Parts.kt`, `PartsService.kt`, `Covers.kt`; the parts are
+  in `core/presets/categories/`). Built for YouTube;
+- budgets by number of videos (`core/src/engine/videos.rs`) and per hour;
+- harder pauses: a sentence, a code to scan, the camera as a mirror
+  (`core/src/engine/pauses.rs`);
+- earned time, by time and by results of other apps, and kept time
+  (`Ruleset::earnings` in `model/src/rules.rs`, `core/src/engine/progress.rs`);
+- settings of the phone alone: counter, reminders, widget, apps to open
+  instead (`Extras.kt`), Do Not Disturb and black and white during focus
+  (`FocusMode.kt`).
+
+**Order of updates**: the server first (it refuses rules it can't read), then
+every device, and only then rules that use any of this. A device up to 0.0.6
+stops syncing at such a rule until it is updated.
+
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.
 
@@ -117,9 +136,15 @@ PostgreSQL from the dev shell; to run the server by hand:
 2. Alpha releases ([ADR 0044](docs/adr/0044-alpha-releases.md)): the workflow
    builds everything; the first tag `apps-v0.0.6` waits for the owner's
    Android signing key (two repository secrets) and the license (Q1).
-3. Mac control center UI rework: the owner is writing a list of how it
+3. An iOS client (owner, 2026-12-29): the next step. Then categories, whose
+   editor the owner wants reworked: a category as a name and a list, and a
+   service such as Instagram as one item that can be split into its uses.
+4. Instagram's parts (Reels, friends' videos, feed, Explore): they need a look
+   at a phone with an account, with the owner
+   ([ADR 0045](docs/adr/0045-parts-of-android-apps.md)).
+5. Mac control center UI rework: the owner is writing a list of how it
    should work (too many steps, unpolished, hard to understand).
-4. The owner is dogfooding on the Mac and the phone. Fix what comes up.
+6. The owner is dogfooding on the Mac and the phone. Fix what comes up.
    Proposed ADRs 0029–0031 and 0033–0039 become Accepted once used.
 
 `docs/walkthrough.md` explains the design (written before the prototype;
