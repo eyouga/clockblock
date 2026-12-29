@@ -56,8 +56,9 @@ extension on time, and whether the core fits in it.
 - **Only the tokens picked by hand**, the same everywhere: simpler, and without
   Apple's prompt. But no Screen Time page, and each category picked again on each
   phone. It stays as the way outside the EU.
-- **A VPN or a content filter**: sees sites, not apps. Filters need a supervised
-  or a child's device, and VPN apps an organization.
+- **A VPN or a content filter**: sees sites, not apps. Content filters need a
+  supervised or a child's device, and VPN apps an organization. The URL filter of
+  iOS 26 needs neither, but a lookup server; it may be added later for sites.
 - **Managing the phone (MDM, supervision)**: strong, but
   [meant for phones an organization owns](https://support.apple.com/guide/deployment/about-device-supervision-dep1d89f0bff/web),
   and clockblock's server would have to manage them.

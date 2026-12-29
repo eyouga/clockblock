@@ -60,8 +60,13 @@ Scope and order: [ADR 0020](adr/0020-platform-scope.md).
 
 - **Source candidates:** ActivityWatch macOS watcher (NSWorkspace / Accessibility).
 - **Enforcer candidates:** Accessibility APIs to hide/terminate apps
-  (`NSRunningApplication`), overlay window; Network Extension / content filter
-  for domains (needs entitlement). Apple lists its Screen Time frameworks
+  (`NSRunningApplication`), overlay window. For domains, a
+  [content filter](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment)
+  (Network Extension, a system extension since macOS 10.15): blocks sites in
+  every browser, as a backstop to the extension. It sees connections, not tabs:
+  no time, and paths only in WebKit browsers. It must keep nothing of what it
+  sees. To test: does it get the names of sites in Chrome and Firefox. Needs an
+  entitlement (on iOS paid accounts only; not confirmed for the Mac). Apple lists its Screen Time frameworks
   for iOS, iPadOS and Mac Catalyst only, not for Mac apps
   ([FamilyControls](https://developer.apple.com/documentation/familycontrols)).
 - **Constraints:** notarisation, Accessibility permission prompt, launchd
@@ -72,7 +77,7 @@ Scope and order: [ADR 0020](adr/0020-platform-scope.md).
 What Apple allows, with sources, and the plan: [ios.md](ios.md). The approach:
 [ADR 0054](adr/0054-ios-app.md) (proposed). In short:
 
-- **Only route:** Screen Time frameworks (FamilyControls, ManagedSettings,
+- **Only route for apps:** Screen Time frameworks (FamilyControls, ManagedSettings,
   DeviceActivity), with `individual` authorization. The user can end it in
   Settings: `UserKillable`.
 - **Source:** in the EU, bundle ids, sites and hours, if the user allows it (iOS

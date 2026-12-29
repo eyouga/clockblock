@@ -125,6 +125,9 @@ After it, categories with a simpler editor.
 
 ## Later
 - Windows.
+- Sites blocked in every browser on the Mac, by a network filter next to the
+  browser extension ([platforms.md](platforms.md#macos)). Prototype and ADR
+  first, once there is a paid developer account.
 - Android Device Admin/Owner hardening; domains on Android.
 - Parts of Android apps ([ADR 0045](adr/0045-parts-of-android-apps.md)):
   Shorts built, Reels next. Budgets by number of videos

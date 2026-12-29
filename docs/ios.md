@@ -22,7 +22,7 @@ Nothing was run on an iPhone.
 
 - **It is possible.** Budgets, schedules, focus, pauses and the bypass all work
   on iOS, also with clockblock closed, through Apple's Screen Time frameworks.
-  There is no other route for an adult's own phone.
+  There is no other route to an adult's apps.
 - **In the EU an app may now read real usage** (iOS 26.4): bundle ids, sites, and
   time per hour. So most of Screen Time and combined budgets work, too.
   Elsewhere the apps are picked by hand, and there is no list of hours.
@@ -118,9 +118,20 @@ All of it stays in force while clockblock isn't running.
   on.** Before that, only a notification to tap can.
 - The extension that draws the shield knows the app's name, but may
   [not use the network or pass anything on](https://developer.apple.com/documentation/managedsettingsui/shieldconfigurationdatasource).
-- Filtering the network ourselves is for
-  [supervised or children's devices](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment)
-  only.
+- **Filtering the network** sees sites, not apps. A content filter is only for
+  [supervised or children's devices](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment).
+- **A [URL filter](https://developer.apple.com/documentation/networkextension/url-filters)
+  (iOS 26) has no such limit**, and can block a path, such as
+  `youtube.com/shorts`. It covers what loads through WebKit or `URLSession`, so
+  Safari and many apps. iOS decides by itself, with a list we give it and a
+  lookup server (PIR) that somebody has to run. The app isn't told what was
+  opened. Whether it catches a change of page within a site *(to test)*. A
+  possible addition for sites, not a replacement for Screen Time.
+  Two things speak against it. The server's address
+  [is fixed in the app](https://developer.apple.com/documentation/networkextension/neurlfiltermanager/setconfiguration(pirserverurl:pirprivacypassissuerurl:pirauthenticationtoken:controlproviderbundleidentifier:)),
+  so whoever hosts their own has to build their own app. And the app refreshes
+  the list on the phone [every 45 minutes at most](https://developer.apple.com/documentation/networkextension/neurlfiltermanager/prefilterfetchinterval),
+  too slow for a budget that runs out.
 
 ### What wakes us
 - **An extension of ours, the monitor, is called**
