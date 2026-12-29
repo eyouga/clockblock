@@ -22,6 +22,7 @@ Read in this order:
 | [open-questions.md](open-questions.md) | What is not decided yet |
 | [activitywatch-comparison.md](activitywatch-comparison.md) | How ActivityWatch does what we share, and what was decided from it (2026-12-27) |
 | [android-blockers.md](android-blockers.md) | What Nudge, Curbox and Scrolless do, and what we take from them (2026-12-27) |
+| [ios.md](ios.md) | What Apple lets an app see and block, each feature on iOS, and the plan in slices (2026-12-29) |
 | [glossary.md](glossary.md) | Terms used across the docs |
 | [adr/](adr/) | Architecture Decision Records |
 
@@ -82,3 +83,4 @@ Read in this order:
 | [0051](adr/0051-budgets-per-hour.md) | Budgets per hour |
 | [0052](adr/0052-focus-quiet-and-gray.md) | During focus: Do Not Disturb, and black and white |
 | [0053](adr/0053-kept-time.md) | Kept time follows from the counters |
+| [0054](adr/0054-ios-app.md) | iOS: Screen Time frameworks, and a plan instead of a loop (proposed) |

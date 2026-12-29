@@ -7,7 +7,7 @@ A **category** is the cross-platform unit rules apply to ("Social", "Video",
 
 | Matcher kind | Example | Platforms |
 |---|---|---|
-| `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically`, optionally with a part: `com.google.android.youtube/shorts` | Android (parts), iOS (tokens, see platforms.md), macOS bundle id |
+| `app_id` | `org.mozilla.firefox`, `com.zhiliaoapp.musically`, optionally with a part: `com.google.android.youtube/shorts` | Android (parts), iOS (bundle ids; outside the EU picked on the phone, see [ios.md](ios.md)), macOS bundle id |
 | `exe` / `desktop_file` | `steam`, `org.kde.dolphin.desktop` | Linux, macOS, Windows |
 | `domain` | `youtube.com` (always includes subdomains; `exact` later), optionally with a path: `instagram.com/direct` | Browser (paths), Android, DNS |
 | `title_regex` | `(?i)youtube` | Desktop (if titles collected) |

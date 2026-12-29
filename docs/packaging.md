@@ -37,7 +37,7 @@ services.clockblock-server = {
 | Linux | NixOS module (`services.clockblock-client`), `.deb`/`.rpm` later, AUR community |
 | macOS | Signed + notarised `.pkg` (daemon + agent + app) |
 | Android | F-Droid (primary), APK releases, Play Store later (accessibility policy) |
-| iOS | TestFlight/App Store, later |
+| iOS | TestFlight/App Store, later: Apple must approve the entitlement for the app and each extension ([ios.md](ios.md#account-and-entitlements)) |
 | Browser | AMO, Chrome Web Store; policy templates for force-install |
 
 ## Releases

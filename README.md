@@ -8,8 +8,8 @@ choose: your family, your partner, your friends.
 > menu-bar helper and a Firefox-family (Zen) extension; on Android an app with
 > an accessibility service. Both enforce your personal rules and edit them in a
 > control center, on their own or together: with the **sync server**, one
-> person's devices share rules, budgets and history. Still to come: an iOS
-> client, and everything for several people
+> person's devices share rules, budgets and history. Still to come: a web UI,
+> Linux, everything for several people, and iOS
 > ([roadmap](docs/roadmap.md)). The design is in [`docs/README.md`](docs/README.md).
 
 ## Getting started (macOS)
@@ -97,7 +97,7 @@ of rule: an older one can't read it.
 | Browsers | Extension for the Firefox family (incl. Zen); Chromium later |
 | Android | Works, alone or synced |
 | Linux (KDE/Wayland first) | Planned, full support |
-| iOS | Next, best effort: Apple decides what an app may block |
+| iOS | Later, best effort: Apple decides what an app may block ([plan](docs/ios.md)) |
 | Windows | Later (contributions welcome) |
 
 ## Repository layout

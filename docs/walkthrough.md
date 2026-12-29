@@ -874,9 +874,8 @@ cargo test --workspace
 **Deferred past v0** (designed for, but each needs an ADR before work
 starts): votes and vetoes (approval with k > 1, `delayed_unless_vetoed`),
 outgoing caps for children, OIDC group → circle mapping, `limit_count`
-rules, git mode, CBOR encoding. Platforms: iOS needs a feasibility prototype
-(Family Controls entitlement, opaque app tokens, threshold-only usage);
-Windows comes later.
+rules, git mode, CBOR encoding. Platforms: iOS needs a prototype on a real iPhone first
+([ios.md](ios.md)); Windows comes later.
 
 **Decisions waiting for you:**
 

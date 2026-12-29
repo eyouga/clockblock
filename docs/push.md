@@ -20,7 +20,7 @@ authenticated connection. Nothing sensitive goes through third parties.
 |---|---|---|
 | `native` | Desktop daemons; enforced Android devices | Existing WebSocket. Android holds it from its enforcement foreground service; app requests battery optimisation exemption |
 | `unifiedpush` | Android devices without a persistent connection (typically phones that only manage others), anyone who prefers it | Distributor-agnostic: ntfy (self-hosted or ntfy.sh), NextPush, Sunup… Client registers, sends endpoint URL to server, server POSTs to it (RFC 8030 Web Push, encrypted per RFC 8291) |
-| `apns` | iOS (later) | Requires a project-operated **push relay** holding the APNs key; self-hosted servers forward minimal payloads to it |
+| `apns` | iOS (later; the app works without, [ios.md](ios.md#syncing-in-the-background)) | Requires a project-operated **push relay** holding the APNs key; self-hosted servers forward minimal payloads to it |
 | `fcm` (maybe, later) | Play Store Android builds | Same relay model; not required for v1 |
 
 The project ships no ntfy/Gotify integration; UnifiedPush covers any
@@ -38,6 +38,9 @@ distributor. Server monitoring uses Prometheus, not push.
 Local, by the `Notifier` adapter, driven by core. Not push.
 
 ## 5. Push relay (iOS, later)
+
+Silent pushes on iOS are not guaranteed, and more than two or three an hour are
+held back. They make changes arrive sooner; nothing may depend on them.
 
 - Small stateless service run by the project (and self-hostable for those who
   build their own iOS app with their own APNs key).
