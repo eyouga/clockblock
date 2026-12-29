@@ -25,6 +25,14 @@ private func sourceTitle(_ source: String) -> String {
 private let lengths = [("off", "Nothing"), ("30d", "30 days"), ("90d", "90 days"), ("1y", "A year"),
                        ("2y", "2 years"), ("5y", "5 years"), ("forever", "For ever")]
 
+/// Without input for this long is away (ADR 0055).
+private let awayAfter = [(60, "1 minute"), (180, "3 minutes"), (300, "5 minutes"), (600, "10 minutes"),
+                         (900, "15 minutes"), (1800, "30 minutes"), (3600, "An hour")]
+
+private func reasonText(_ reason: JSON) -> String {
+    ["no_input": "no input", "locked": "locked", "screen_off": "screen off"][reason.string ?? ""] ?? "?"
+}
+
 private func lengthText(_ keep: String) -> String { lengths.first { $0.0 == keep }?.1 ?? keep }
 
 private func deviceName(_ d: JSON) -> String {
@@ -78,6 +86,7 @@ struct TimelineView: View {
         // A browser is left out where its sites say more.
         let blocks = t["blocks"].array.filter { $0["covered"].bool != true }
         let colors = colorsOf(blocks)
+        let rows = (blocks + t["away"].array).sorted { ($0["start_ms"].int ?? 0) > ($1["start_ms"].int ?? 0) }
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header(t)
@@ -100,8 +109,12 @@ struct TimelineView: View {
                 }
                 shortVisits(t)
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(blocks.reversed(), id: \.self) { b in
-                        row(t, b, colors[b["target"]] ?? .gray)
+                    ForEach(rows, id: \.self) { b in
+                        if b["reason"].string == nil {
+                            row(t, b, colors[b["target"]] ?? .gray)
+                        } else {
+                            awayRow(b)
+                        }
                         Divider()
                     }
                 }
@@ -231,6 +244,18 @@ struct TimelineView: View {
 
     // MARK: one block
 
+    /// Nobody was there, and why that is known.
+    private func awayRow(_ b: JSON) -> some View {
+        HStack(spacing: 12) {
+            Text("\(clock(b["start_ms"])) – \(clock(b["end_ms"]))").monospacedDigit().frame(width: 110, alignment: .leading)
+            Text("Away: \(reasonText(b["reason"]))")
+            Spacer()
+            Text(humanDuration(b["secs"].int ?? 0)).monospacedDigit()
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        .padding(.vertical, 5)
+    }
+
     private func row(_ t: JSON, _ b: JSON, _ color: Color) -> some View {
         let id = "\(b["device"].string ?? "")\(b["source"].string ?? "")\(b["start_ms"].int ?? 0)"
         let lines = b["lines"].array
@@ -338,6 +363,12 @@ struct TimelineSection: View {
                     Button("Allow…") { WindowTitle.askPermission() }
                 }
             }
+            let away = s["away_after_secs"].int ?? 180
+            Picker("Away without input for", selection: Binding(get: { away }, set: { m.configureTimeline(["away_after_secs": $0]) })) {
+                ForEach(awayAfter, id: \.0) { Text($0.1).tag($0.0) }
+                if !awayAfter.contains(where: { $0.0 == away }) { Text(humanDuration(away)).tag(away) }
+            }
+            .help("For the timeline and Screen Time, past days too. Budgets always take three minutes.")
             if let n = s["deletes"]["stretches"].int, let at = s["deletes"]["at_ms"].int {
                 Label("\(n) older entries are deleted on \(dateText(ms: at)). Choose a longer time to keep them.",
                       systemImage: "hourglass").foregroundStyle(.orange)
@@ -354,7 +385,7 @@ struct TimelineSection: View {
         } header: {
             Text("Timeline")
         } footer: {
-            Text("What was in front, from when to when. \(m.historyElsewhere ? "Also what your other devices did, while they share it." : "It stays on this Mac.") Private windows give the site, but no title or address. Screen Time is worked out from it: with nothing kept, there is none.")
+            Text("What was in front, from when to when. \(m.historyElsewhere ? "Also what your other devices did, while they share it." : "It stays on this Mac.") Private windows give the site, but no title or address. Also when nobody was there: locked, screen off or without input. How long without input is away changes past days too, but not budgets, which take three minutes. Screen Time is worked out from it: with nothing kept, there is none.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)

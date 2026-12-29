@@ -120,10 +120,19 @@ PostgreSQL from the dev shell; to run the server by hand:
    timeline a few seconds an hour lower, as it leaves out visits under 1 s.
    Going quickly through pages of one site loses more (25 s in one hour): each
    page is too short, though the site stays. Fix it with the limit on changing
-   titles. Then step 5:
-   away time in a log of its own. Next is the web page, then slice 5; debt can
-   wait. The owner's ActivityWatch history is in the timeline since 2026-12-26,
-   imported once by hand; keep its database, the time away is only there.
+   titles. Step 5 is built too ([ADR 0055](docs/adr/0055-away-log.md), in no
+   release yet, store schema 9, server migration 10): when nobody was there is
+   in the same table as a third kind of stretch (`model/src/away.rs`), sound
+   counts where it can be seen (`core/src/engine/sound.rs`), and budgets hold
+   the time since the last input until they are sure
+   (`core/src/engine/presence.rs`). **Update the server first**: an old one
+   takes no time away, so other devices would count it as use. **To try on the
+   owner's Mac**: a video in a visible window beside another app, a floating
+   one, two screens, lock and unlock. Then the time away of the owner's
+   ActivityWatch history can be added, once by hand. Next is the web page, then
+   slice 5; debt can wait. The owner's ActivityWatch history is in the timeline
+   since 2026-12-26, imported once by hand; keep its database, the time away is
+   only there.
    Combined budgets are in use on the owner's server (0.0.6), Mac and phone
    since 2026-12-26. Since 0.0.5 the server also waits for its database
    when it starts, and logs why it can't reach it. Also open on the server:

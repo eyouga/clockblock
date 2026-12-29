@@ -12,7 +12,10 @@ let hardExempt: Set<String> = [
     "com.apple.systempreferences", "com.apple.dock", "com.apple.securityagent",
 ]
 
+/// Away, for a daemon that can't tell from the time without input itself.
 let afkAfter: Double = 180
+/// Without input for this long, the next one is reported at once.
+let returnAfter: Double = 60
 let rulesFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("clockblock.yaml")
 
 func socketPath() -> String {
@@ -66,10 +69,17 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem!
     var state = DesiredState()
     var status: [String: Any] = [:]
+    var screenOff = false
     var locked = false
+    /// The session said it is locked, so it also says when it no longer is.
+    var lockSeen = false
     /// Whether the daemon keeps titles (ADR 0043): its answers say so.
     var wantsTitles = false
     var lastTitle: String?
+    /// Whose windows it asks for, while one of them plays sound (ADR 0055).
+    var windowsOf: Set<String> = []
+    /// Time without input, as last reported.
+    var lastIdle: Double = 0
 
     // Per-app enforcement memory, reset when the state changes.
     var warned: Set<String> = []
@@ -93,9 +103,9 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ws.addObserver(self, selector: #selector(screenWoke),
                        name: NSWorkspace.screensDidWakeNotification, object: nil)
         let dn = DistributedNotificationCenter.default()
-        dn.addObserver(self, selector: #selector(screenSlept),
+        dn.addObserver(self, selector: #selector(screenLocked),
                        name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
-        dn.addObserver(self, selector: #selector(screenWoke),
+        dn.addObserver(self, selector: #selector(screenUnlocked),
                        name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
         dn.addObserver(self, selector: #selector(openControlCenter), name: showControlCenter, object: nil)
 
@@ -123,7 +133,7 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.enforceFrontmost()
-            self?.reportNewTitle()
+            self?.reportNews()
         }
     }
 
@@ -243,13 +253,37 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: activity source
 
     @objc func screenSlept() {
-        locked = true
+        screenOff = true
         report()
     }
 
     @objc func screenWoke() {
+        screenOff = false
+        report()
+    }
+
+    @objc func screenLocked() {
+        locked = true
+        lockSeen = false
+        report()
+    }
+
+    @objc func screenUnlocked() {
         locked = false
         report()
+    }
+
+    /// Why nobody can be there, if so.
+    func awayReason() -> String? {
+        if locked {
+            // In case the word that it was unlocked got lost: nothing would
+            // count until the next time.
+            let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+            let now = session?["CGSSessionScreenIsLocked"] as? Bool == true
+            if lockSeen && !now { locked = false }
+            lockSeen = now
+        }
+        return screenOff ? "screen_off" : locked ? "locked" : nil
     }
 
     @objc func appActivated(_ note: Notification) {
@@ -259,32 +293,46 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// What is in front, also while nobody touches it: how long that has
+    /// been comes along, and the daemon decides what it means (ADR 0055).
     func report() {
         guard client.connected else { return }
-        let front = NSWorkspace.shared.frontmostApplication
-        let afk = locked || idleSeconds() >= afkAfter
-        var targets: [[String: Any]] = []
+        let away = awayReason()
+        let idle = idleSeconds()
+        lastIdle = idle
+        var shown: [String: Any] = [:]
         lastTitle = nil
-        if let app = front, let id = app.bundleIdentifier {
-            var shown: [String: Any] = ["kind": "app", "platform_id": id, "name": AppCatalog.shared.name(id)]
-            if wantsTitles, !afk {
+        if let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier {
+            shown = ["kind": "app", "platform_id": id, "name": AppCatalog.shared.name(id)]
+            if wantsTitles, away == nil {
                 lastTitle = WindowTitle.of(app)
                 shown["title"] = lastTitle
             }
-            targets.append(shown)
         }
-        client.call("activity.report", [
+        var params: [String: Any] = [
             "source": "macos", "kind": "app",
-            "state": afk ? "afk" : "active", "targets": targets,
-        ]) { [weak self] r in
-            guard case .success(let v) = r, let o = v as? [String: Any] else { return }
-            self?.wantsTitles = o["titles"] as? Bool ?? false
+            "state": away != nil || idle >= afkAfter ? "afk" : "active",
+            "idle_ms": Int(idle * 1000),
+            "targets": shown.isEmpty ? [] : [shown],
+        ]
+        params["away"] = away
+        let withWindows = !windowsOf.isEmpty && away == nil
+        if withWindows { params["screens"] = Screens.now(windowsOf: windowsOf) }
+        client.call("activity.report", params) { [weak self] r in
+            guard let self = self, case .success(let v) = r, let o = v as? [String: Any] else { return }
+            self.wantsTitles = o["titles"] as? Bool ?? false
+            self.windowsOf = Set((o["windows_of"] as? [String] ?? []).map { $0.lowercased() })
+            // Asked for just now.
+            if !self.windowsOf.isEmpty && !withWindows && away == nil { self.report() }
         }
     }
 
-    /// Another window or document in the same app: nothing else says so.
-    func reportNewTitle() {
-        guard client.connected, wantsTitles, !locked, idleSeconds() < afkAfter,
+    /// What nothing else says: someone is back, or another window or document
+    /// in the same app is in front.
+    func reportNews() {
+        guard client.connected else { return }
+        if lastIdle >= returnAfter && idleSeconds() < lastIdle { return report() }
+        guard wantsTitles, !locked, !screenOff,
               let app = NSWorkspace.shared.frontmostApplication else { return }
         if WindowTitle.of(app) != lastTitle { report() }
     }

@@ -202,11 +202,17 @@ class ActivityService : AccessibilityService() {
 
     // MARK: activity
 
-    private fun afk(): Boolean {
-        val pm = getSystemService(PowerManager::class.java)
-        val km = getSystemService(KeyguardManager::class.java)
-        return !pm.isInteractive || km.isKeyguardLocked
+    /**
+     * Why nobody can be there, if so (ADR 0055). Android doesn't say when a
+     * phone was last touched; its screen goes off by itself soon enough.
+     */
+    private fun away(): String? = when {
+        !getSystemService(PowerManager::class.java).isInteractive -> "screen_off"
+        getSystemService(KeyguardManager::class.java).isKeyguardLocked -> "locked"
+        else -> null
     }
+
+    private fun afk() = away() != null
 
     private fun report() {
         lastReport = SystemClock.elapsedRealtime()
@@ -214,10 +220,12 @@ class ActivityService : AccessibilityService() {
             val video = if (Parts.section(it) != null) Enforcement.video else null
             listOf(jobj("kind" to "app", "platform_id" to it, "name" to AppCatalog.name(it), "video" to video))
         } ?: emptyList()
+        val away = away()
         val params = jobj(
             "source" to "android",
             "kind" to "app",
-            "state" to if (afk()) "afk" else "active",
+            "state" to if (away == null) "active" else "afk",
+            "away" to away,
             "targets" to targets,
         )
         try {

@@ -124,3 +124,35 @@ test("which video a page is", () => {
   assert.strictEqual(C.usedOf("4 videos", "5 videos"), "4 of 5 videos");
   assert.strictEqual(C.usedOf("20m", "30m"), "20m of 30m");
 });
+
+test("how long nobody touched it", () => {
+  const idle = C.idleClock(15);
+  assert.strictEqual(idle("active", 100_000), 0);
+  // Noticed after 15 seconds, or a little later.
+  assert.strictEqual(idle("idle", 118_000), 15_000);
+  assert.strictEqual(idle("idle", 200_000), 97_000);
+  assert.strictEqual(idle("locked", 201_000), 98_000);
+  assert.strictEqual(idle("active", 202_000), 0);
+  assert.strictEqual(idle("idle", 300_000), 15_000);
+  // The clock was put back.
+  assert.strictEqual(idle("idle", 1_000), 0);
+});
+
+test("what plays sound, and where", () => {
+  const shown = { kind: "domain", host: "youtube.com" };
+  const tab = { audible: true, active: true, windowId: 7, mutedInfo: { muted: false } };
+  const win = { left: 10.4, top: -20, width: 800, height: 600, state: "normal" };
+  const window = { x: 10, y: -20, w: 800, h: 600 };
+  assert.deepStrictEqual(C.playingIn(tab, shown, win, 7), { ...shown, active: true, focused: true, window });
+  assert.deepStrictEqual(C.playingIn({ ...tab, active: false }, shown, win, null), {
+    ...shown, active: false, focused: false, window,
+  });
+  // Nowhere to be seen.
+  const nowhere = { ...shown, active: true, focused: false };
+  assert.deepStrictEqual(C.playingIn(tab, shown, { ...win, state: "minimized" }, 1), nowhere);
+  assert.deepStrictEqual(C.playingIn(tab, shown, null, 1), nowhere);
+  // Nor to be heard, or no site.
+  assert.strictEqual(C.playingIn({ ...tab, mutedInfo: { muted: true } }, shown, win, 7), null);
+  assert.strictEqual(C.playingIn({ ...tab, audible: false }, shown, win, 7), null);
+  assert.strictEqual(C.playingIn(tab, null, win, 7), null);
+});

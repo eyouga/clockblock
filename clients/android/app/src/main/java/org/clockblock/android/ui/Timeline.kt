@@ -93,6 +93,7 @@ fun TimelineScreen(m: ControlCenter) {
             .take(palette.size).map { it.key }.toSet()
         blocks.map { it["target"] }.distinct().filter { it in top }.zip(palette).toMap()
     }
+    val rows = remember(t) { (blocks + t["away"].arr).sortedByDescending { it["start_ms"].long ?: 0 } }
     var deleting by remember { mutableStateOf<DeleteOffer?>(null) }
     LaunchedEffect(Unit) { m.openTimeline() }
     LazyColumn(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -116,8 +117,8 @@ fun TimelineScreen(m: ControlCenter) {
                 }
             }
         }
-        items(blocks.asReversed()) { b ->
-            BlockRow(m, t, b, colors[b["target"]] ?: Color.Gray) { deleting = it }
+        items(rows) { b ->
+            if (b["reason"].str == null) BlockRow(m, t, b, colors[b["target"]] ?: Color.Gray) { deleting = it } else AwayRow(b)
             HorizontalDivider(Modifier.padding(top = 12.dp))
         }
     }
@@ -222,6 +223,20 @@ private fun DayBars(t: JsonElement, blocks: List<JsonElement>, colors: Map<JsonE
     }
 }
 
+/** Nobody was there, and why that is known (ADR 0055). */
+@Composable
+private fun AwayRow(b: JsonElement) {
+    val why = when (b["reason"].str) {
+        "no_input" -> "no input"
+        "locked" -> "locked"
+        else -> "screen off"
+    }
+    Row(Modifier.padding(start = 22.dp)) {
+        Secondary("${clock(b["start_ms"])} – ${clock(b["end_ms"])} · away: $why", Modifier.weight(1f))
+        Secondary(humanDuration(b["secs"].long ?: 0))
+    }
+}
+
 @Composable
 private fun BlockRow(m: ControlCenter, t: JsonElement, b: JsonElement, color: Color, delete: (DeleteOffer) -> Unit) {
     var menu by remember { mutableStateOf(false) }
@@ -295,6 +310,11 @@ private val lengths = listOf(
     "2y" to "2 years", "5y" to "5 years", "forever" to "For ever",
 )
 
+private val awayAfter = listOf(
+    "60" to "1 minute", "180" to "3 minutes", "300" to "5 minutes", "600" to "10 minutes",
+    "900" to "15 minutes", "1800" to "30 minutes", "3600" to "An hour",
+)
+
 /** What is kept on this phone: at once, no rule. */
 @Composable
 fun TimelineSection(m: ControlCenter) {
@@ -305,6 +325,14 @@ fun TimelineSection(m: ControlCenter) {
     SectionCard("Timeline", footer = "Which app was in front, from when to when. $reach Screen time is worked out from it: with nothing kept, there is none.") {
         Choice("Keep on this phone", keep, lengths + if (lengths.any { it.first == keep }) emptyList() else listOf(keep to keep)) {
             m.configureTimeline(jobj("keep" to it))
+        }
+        // Of a computer: a phone's screen goes off by itself.
+        if (m.sharing["devices"].arr.isNotEmpty()) {
+            val away = (s["away_after_secs"].int ?: 180).toString()
+            val other = if (awayAfter.any { it.first == away }) emptyList() else listOf(away to humanDuration(away.toLong()))
+            Choice("At a computer, away without input for", away, awayAfter + other) {
+                m.configureTimeline(jobj("away_after_secs" to it.toInt()))
+            }
         }
         s["deletes"]["stretches"].int?.let { n ->
             val at = s["deletes"]["at_ms"].long ?: 0

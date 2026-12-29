@@ -72,11 +72,13 @@ In slices, each tested and usable on its own (proposed 2026-12-16):
    what was in front, with titles and addresses; once the user said yes, the
    server keeps it for as long as the admin and they say, and every device
    shows the timeline of all of them, and Screen Time worked out from it.
-   Next: away time in a log of its own, with the new rule for sound, then the
-   web page, going back to the first day.
+   When nobody was there is in a log of its own, sound counts only where it can
+   be seen, and budgets drop the last minutes before someone left
+   ([ADR 0055](adr/0055-away-log.md)). Next: the web page, going back to the
+   first day.
    Then, from [comparing with ActivityWatch](activitywatch-comparison.md#decisions-for-the-owner)
    (owner, 2026-12-27):
-   - budgets drop the last minutes before someone was away;
+   - budgets drop the last minutes before someone was away (built);
    - settings for titles that keep changing, and for apps and sites recorded
      without titles;
    - Screen Time shows what has no category, and puts it in one (built);
