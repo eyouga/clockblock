@@ -35,7 +35,13 @@ class ClockblockApp : Application() {
                 description = "After a long time in one app, if you turned that on"
             },
         )
-        host.listen { e -> if (e.method == "notice") notify(this, e.params) }
+        host.listen { e ->
+            when (e.method) {
+                "notice" -> notify(this, e.params)
+                "state.changed", "rules.changed" -> if (FocusMode.wanted(this)) FocusMode.update(this)
+            }
+        }
+        if (FocusMode.wanted(this)) FocusMode.update(this)
         startSync()
     }
 

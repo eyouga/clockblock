@@ -80,3 +80,4 @@ Read in this order:
 | [0049](adr/0049-hiding-parts-that-share-a-screen.md) | Hiding parts that share a screen, such as a feed, and buttons to blocked parts |
 | [0050](adr/0050-extras-of-the-phone.md) | Counter, reminders, widget, apps to open instead, and turning back |
 | [0051](adr/0051-budgets-per-hour.md) | Budgets per hour |
+| [0052](adr/0052-focus-quiet-and-gray.md) | During focus: Do Not Disturb, and black and white |

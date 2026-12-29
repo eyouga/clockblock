@@ -124,7 +124,9 @@ Scope:
   the button to Shorts ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)):
   built. A counter, reminders, a widget and apps to open instead
   ([ADR 0050](adr/0050-extras-of-the-phone.md)): built. Budgets per hour
-  ([ADR 0051](adr/0051-budgets-per-hour.md)): built. What else we take from other blockers, in order:
+  ([ADR 0051](adr/0051-budgets-per-hour.md)): built. Do Not Disturb and black
+  and white during focus ([ADR 0052](adr/0052-focus-quiet-and-gray.md)): built.
+  What else we take from other blockers, in order:
   [android-blockers.md](android-blockers.md#order).
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.

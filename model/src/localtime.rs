@@ -190,6 +190,20 @@ pub fn any_contains(ranges: &[TimeRange], t: &LocalDateTime) -> bool {
     ranges.iter().any(|r| r.contains(t))
 }
 
+/// Seconds until `ranges` start or stop containing the time, by the local
+/// clock. `None` if they always do or never do.
+pub fn next_change(ranges: &[TimeRange], t: &LocalDateTime) -> Option<u64> {
+    let now = any_contains(ranges, t);
+    let edges: std::collections::BTreeSet<u32> =
+        ranges.iter().flat_map(|r| [r.start.0, r.end.0]).collect();
+    // A week later all is as now.
+    (0..=7)
+        .flat_map(|d| edges.iter().map(move |s| (d, *s)))
+        .map(|(d, s)| LocalDateTime::new(t.day + d, s))
+        .find(|at| at > t && any_contains(ranges, at) != now)
+        .map(|at| t.secs_until(&at))
+}
+
 /// Whether `outer` covers every minute that `inner` covers. Ranges are
 /// compared at minute resolution.
 pub fn covers(outer: &[TimeRange], inner: &[TimeRange]) -> bool {
@@ -362,6 +376,29 @@ mod tests {
         assert!(covers(&nights, &[range(&[Weekday::Sat], "23:00", "06:00")]));
         assert!(covers(&[range(&[], "00:00", "00:00")], &nights));
         assert!(covers(&evenings, &[]));
+    }
+
+    #[test]
+    fn ranges_tell_when_they_next_change() {
+        let r = |days: &[Weekday], s: &str, e: &str| TimeRange {
+            days: days.to_vec(),
+            start: s.parse().unwrap(),
+            end: e.parse().unwrap(),
+        };
+        let hours = |ranges: &[TimeRange], t: LocalDateTime| {
+            next_change(ranges, &t).map(|s| s as f64 / 3600.0)
+        };
+        let work = [
+            r(&[Weekday::Mon], "09:00", "12:00"),
+            r(&[Weekday::Mon], "12:00", "17:00"),
+        ];
+        assert_eq!(hours(&work, at(MON, "08:30")), Some(0.5));
+        assert_eq!(hours(&work, at(MON, "09:00")), Some(8.0), "no gap at noon");
+        assert_eq!(hours(&work, at(MON, "17:00")), Some(6.0 * 24.0 + 16.0));
+        let night = [r(&[], "22:00", "07:00")];
+        assert_eq!(hours(&night, at(MON, "23:00")), Some(8.0));
+        assert_eq!(hours(&[r(&[], "00:00", "00:00")], at(MON, "23:00")), None);
+        assert_eq!(hours(&[], at(MON, "23:00")), None);
     }
 
     #[test]

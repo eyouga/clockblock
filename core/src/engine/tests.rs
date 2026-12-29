@@ -285,6 +285,17 @@ fn focus_blocks_by_default_and_spares_essentials_and_connected_browsers() {
 }
 
 #[test]
+fn the_status_tells_when_focus_begins_and_ends() {
+    let t = T::with(FOCUS);
+    let hours = |t: &T| t.engine.status().focus_changes_in_secs.map(|s| s / 3600);
+    assert_eq!(hours(&t), Some(2), "10:00, until 12:00");
+    t.clock.advance(MIN * 120);
+    assert_eq!(hours(&t), Some(21), "until 9:00 tomorrow");
+    let off = FOCUS.replace("type: focus", "type: focus\n    enabled: false");
+    assert_eq!(hours(&T::with(&off)), None);
+}
+
+#[test]
 fn bypass_needs_a_reason_and_expires() {
     let mut t = T::with(BUNDLE);
     let yt = Target::domain("youtube.com");

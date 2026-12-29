@@ -3,6 +3,7 @@
 package org.clockblock.android.ui
 
 import android.content.Intent
+import android.content.SharedPreferences
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
@@ -42,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,6 +54,7 @@ import org.clockblock.android.AppCatalog
 import org.clockblock.android.BuildConfig
 import org.clockblock.android.Enforcement
 import org.clockblock.android.Extras
+import org.clockblock.android.FocusMode
 import org.clockblock.android.JB
 import org.clockblock.android.PartsService
 import org.clockblock.android.TodayWidget
@@ -202,6 +206,7 @@ private fun ExtrasSection() {
             kept.edit().putInt(Extras.REMIND, remind).apply()
         }
     }
+    if (FocusMode.canQuiet) FocusSection(kept)
     SectionCard("Widget", footer = "Screen time today and what is left of your budgets, on the home screen.") {
         var refused by remember { mutableStateOf(false) }
         OutlinedButton({ refused = !TodayWidget.add(context) }) { Text("Add to the home screen…") }
@@ -215,6 +220,37 @@ private fun ExtrasSection() {
         },
         "Up to three apps that pauses and block screens offer you, such as a book or Anki.",
     )
+}
+
+/** What the phone does while a focus rule is on (ADR 0052). */
+@Composable
+private fun FocusSection(kept: SharedPreferences) {
+    val context = LocalContext.current
+    var quiet by remember { mutableStateOf(kept.getBoolean(FocusMode.QUIET, false)) }
+    var gray by remember { mutableStateOf(kept.getBoolean(FocusMode.GRAY, false)) }
+    var allowed by remember { mutableStateOf(FocusMode.allowed(context)) }
+    LifecycleResumeEffect(Unit) {
+        allowed = FocusMode.allowed(context)
+        if (allowed && FocusMode.wanted(context)) FocusMode.update(context)
+        onPauseOrDispose {}
+    }
+    SectionCard(
+        "While a focus rule is on",
+        footer = "Android does both, as a mode called “Clockblock focus”. Whose calls and which apps still come through is up to the phone's own settings.",
+    ) {
+        fun set(key: String, on: Boolean) {
+            kept.edit().putBoolean(key, on).apply()
+            FocusMode.update(context)
+        }
+        SwitchRow("Do Not Disturb", quiet) { quiet = it; set(FocusMode.QUIET, it) }
+        if (FocusMode.canGray) SwitchRow("Black and white screen", gray) { gray = it; set(FocusMode.GRAY, it) }
+        if ((quiet || gray) && !allowed) {
+            HorizontalDivider()
+            NavRow(Icons.Outlined.DoNotDisturbOn, "Allow Clockblock to do this", "Turn it on in the list that opens") {
+                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
 }
 
 /** Rules on a part of an app, such as Shorts (ADR 0045). */

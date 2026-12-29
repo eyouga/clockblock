@@ -18,7 +18,7 @@ use clockblock_model::duration_text;
 use clockblock_model::history::Keep;
 use clockblock_model::ids::LineageId;
 use clockblock_model::level::Level;
-use clockblock_model::localtime::{LocalDateTime, VISIT, Window, iso_date};
+use clockblock_model::localtime::{LocalDateTime, VISIT, Window, iso_date, next_change};
 use clockblock_model::rules::{
     EvalContext, Measure, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, RuleSpec, Ruleset,
 };
@@ -435,6 +435,9 @@ pub struct Status {
     pub budgets: Vec<BudgetStatus>,
     /// Schedules and focus rules in effect now.
     pub active: Vec<ActiveRule>,
+    /// When a focus rule next begins, or the last one that is on ends: for
+    /// what a device does during focus while nobody uses it.
+    pub focus_changes_in_secs: Option<u64>,
     pub pending: Vec<PendingInfo>,
     pub bypass: Option<BypassInfo>,
     pub test: Option<TestInfo>,
@@ -1318,7 +1321,7 @@ impl Engine {
     pub fn status(&self) -> Status {
         let now = self.clock.now();
         let counting = self.counting(now);
-        let (budgets, active) = self.with_ctx(now, |rs, ctx| {
+        let (budgets, active, focus_changes_in_secs) = self.with_ctx(now, |rs, ctx| {
             let budgets = rs
                 .rules
                 .iter()
@@ -1403,13 +1406,24 @@ impl Engine {
                     })
                 })
                 .collect();
-            (budgets, active)
+            let focus: Vec<_> = rs
+                .rules
+                .iter()
+                .filter(|r| r.def.enabled)
+                .filter_map(|r| match &r.def.spec {
+                    RuleSpec::Focus(f) => Some(f.when.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            (budgets, active, next_change(&focus, &ctx.now))
         });
         Status {
             state_version: self.state.version,
             default_level: self.state.default.clone(),
             budgets,
             active,
+            focus_changes_in_secs,
             pending: self.pending().unwrap_or_default(),
             bypass: self.bypass_info(now),
             test: self.test_info(now),

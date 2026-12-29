@@ -8,4 +8,5 @@
     <string name="parts_description">Lets your rules cover a part of an app, such as Shorts, and leave the rest alone. Clockblock looks only at apps whose parts one of your rules names, and only at which views are on screen, how large they are and which tab is chosen: never at what is written or shown in them. Nothing it sees is kept or sent, except the name of the part. Leave this off if you only limit whole apps.</string>
     <string name="widget_title">Today</string>
     <string name="widget_description">Screen time today, and what is left of your budgets.</string>
+    <string name="focus_rule_type">Focus rules</string>
 </resources>

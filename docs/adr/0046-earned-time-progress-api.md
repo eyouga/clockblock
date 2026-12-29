@@ -2,7 +2,11 @@
 
 - Status: Accepted (2026-12-29, owner: "let's build all of this"; the points marked *owner* are theirs, *Open* is still open)
 - Date: 2026-12-29
-- Built: steps 1 (earning by time) and 2 (results, with an Anki add-on)
+- Built: steps 1 (earning by time) and 2 (results, with an Anki add-on). Step 3
+  checked on 2026-12-29: AnkiDroid doesn't tell enough. Other apps only get its
+  notes, and only with the right to read and change all of them. Cards answered
+  on the phone count through the add-on once Anki has synced, and time in
+  AnkiDroid by step 1
 - Related: [0009](0009-overuse-report-or-debt.md), [0029](0029-local-ipc-json-rpc.md), [0042](0042-combined-budgets.md), [budgets.md](../budgets.md), [rules.md](../rules.md), [android-blockers.md](../android-blockers.md#other-apps-an-api)
 
 ## Context

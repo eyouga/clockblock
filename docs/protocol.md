@@ -232,7 +232,7 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `ipc.hello` | `{min, max, client}` → `{version, daemon}` |
 | `activity.report` | `{source, kind: app\|browser, state, targets}` → `{state_changed, titles, full_addresses}`. An app may have its `name`. A target may have a `title` and a `url`, for the timeline; send them only while `titles` is true, never from a private window, and the query and fragment only for sites in `full_addresses`. It may have a `video`: a text of the source's own (64 bytes at most) that differs for each video, never its address or title; budgets by number count them ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)) |
 | `state.get`, `state.subscribe` | → `DesiredState`; subscribers then get `state.changed`, `notice` and `rules.changed` notifications |
-| `status` | → budgets (with `videos: {used, elsewhere, limit}` instead of times if they count videos), rules in effect, pending changes, bypass, test, sources, `dev_mode` |
+| `status` | → budgets (with `videos: {used, elsewhere, limit}` instead of times if they count videos), rules in effect, `focus_changes_in_secs` (when a focus rule next begins, or the last one ends), pending changes, bypass, test, sources, `dev_mode` |
 | `explain` | `{target}` → level, rules behind it, every applicable rule |
 | `bundle.apply`, `bundle.preview` | `{text}` (YAML or JSON) or `{bundle}` (object) → applied / pending / withdrawn; preview is a dry run |
 | `bundle.get`, `bundle.export` | → `{current, desired}` (desired = current + waiting changes); → `{text}` (YAML) |
