@@ -29,9 +29,20 @@ Two layers:
 
 Filtering happens at the `ActivitySource` (never collected if disallowed).
 
+**What Android's accessibility services see.** Two, each with its own switch
+in Android's settings:
+- *Clockblock* learns which app is in front. Android gives it no access to
+  what is on screen.
+- *Clockblock: parts of apps* tells Shorts from the rest of YouTube
+  ([ADR 0045](adr/0045-parts-of-android-apps.md)). It is off by default, and
+  may read the screen. It asks only whether views with certain names are there
+  and how large they are, only in apps whose parts a rule or category names,
+  and never what is written in them. The name of the part is all it passes on:
+  to the rules, and to the timeline as part of the app's id.
+
 **What a device sends the server today**: its rules and categories
-([ADR 0039](adr/0039-personal-sync.md)), and for each combined budget the time
-it counted with the start and end of each stretch
+([ADR 0039](adr/0039-personal-sync.md)), and for each combined budget and
+each rule that earns time, what it counted, with the start and end of each stretch
 ([ADR 0042](adr/0042-combined-budgets.md)), kept for 16 days; a budget with
 `combined: false` sends no time. Neither names an app or site that was used.
 

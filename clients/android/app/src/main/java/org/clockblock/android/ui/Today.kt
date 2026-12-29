@@ -59,6 +59,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import org.clockblock.android.AppCatalog
 import org.clockblock.android.Level
+import org.clockblock.android.Parts
 import org.clockblock.android.arr
 import org.clockblock.android.bool
 import org.clockblock.android.get
@@ -115,6 +116,15 @@ fun TodayScreen(m: ControlCenter) {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
+        }
+        val parts = m.partsNamed.filter { Parts.app(it) in Parts.apps }
+        if (m.tracking && !m.partsOn && parts.isNotEmpty()) {
+            Callout(
+                Icons.Outlined.AccessibilityNew, Orange,
+                "Your rules name ${parts.joinToString { AppCatalog.name(it) }}, but Clockblock can't tell parts of apps apart yet. " +
+                    "Turn on “Clockblock: parts of apps” in Accessibility settings.",
+                "Turn on",
+            ) { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
         if (notifOff) {
             Callout(Icons.Outlined.NotificationsOff, Orange, "Allow notifications to hear when a budget runs low.", "Allow") {

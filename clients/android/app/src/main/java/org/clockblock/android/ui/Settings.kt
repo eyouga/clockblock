@@ -47,8 +47,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import org.clockblock.android.AppCatalog
 import org.clockblock.android.BuildConfig
+import org.clockblock.android.Enforcement
 import org.clockblock.android.JB
+import org.clockblock.android.PartsService
 import org.clockblock.android.arr
 import org.clockblock.android.get
 import org.clockblock.android.humanDuration
@@ -153,6 +156,7 @@ fun SettingsScreen(m: ControlCenter) {
             "Focus mode never blocks", s.field("focus_exempt_apps"),
             "The phone, settings, the launcher, keyboards and clockblock are always left alone.",
         )
+        PartsSection(m)
         TimelineSection(m)
         if (m.devAvailable) DevSection(m)
         SectionCard("Rules file", footer = "The same rules as a YAML file, for backups or editing by hand. Importing shows what changes before saving.") {
@@ -166,6 +170,34 @@ fun SettingsScreen(m: ControlCenter) {
         TimeDialog(s.text("day_start", "04:00"), { editingDayStart = false }) {
             s.setText("day_start", it)
             editingDayStart = false
+        }
+    }
+}
+
+/** Rules on a part of an app, such as Shorts (ADR 0045). */
+@Composable
+private fun PartsSection(m: ControlCenter) {
+    val context = LocalContext.current
+    val kept = remember { PartsService.prefs(context) }
+    var strict by remember { mutableStateOf(kept.getBoolean(PartsService.STRICT, false)) }
+    val lost = Enforcement.partsLost.map { AppCatalog.name(it) }
+    SectionCard(
+        "Parts of apps",
+        footer = "Lets a rule cover Shorts and leave the rest of YouTube alone. It needs an accessibility service of its own that may " +
+            "read the screen. Clockblock only asks it which views are there, in apps whose parts your rules name.",
+    ) {
+        NavRow(
+            Icons.Outlined.AccessibilityNew, "Tell parts apart",
+            when {
+                !m.partsOn -> "Off: turn on “Clockblock: parts of apps”"
+                lost.isNotEmpty() -> "Not working in ${lost.joinToString()} since an update"
+                else -> "On"
+            },
+        ) { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        HorizontalDivider()
+        SwitchRow("If an update breaks it, apply the rule to the whole app", strict) {
+            strict = it
+            kept.edit().putBoolean(PartsService.STRICT, it).apply()
         }
     }
 }

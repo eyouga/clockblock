@@ -3,4 +3,7 @@
     <string name="app_name">Clockblock</string>
     <string name="accessibility_summary">Tracks screen time and applies your limits.</string>
     <string name="accessibility_description">Clockblock learns which app is in front, so it can count your screen time and apply the limits you set. It only sees app names, never what is on screen. Nothing leaves your phone.</string>
+    <string name="parts_label">Clockblock: parts of apps</string>
+    <string name="parts_summary">Tells Shorts apart from the rest of YouTube.</string>
+    <string name="parts_description">Lets your rules cover a part of an app, such as Shorts, and leave the rest alone. Clockblock looks only at apps whose parts one of your rules names, and only at which views are on screen and how large they are: never at what is written or shown in them. Nothing it sees is kept or sent, except the name of the part. Leave this off if you only limit whole apps.</string>
 </resources>

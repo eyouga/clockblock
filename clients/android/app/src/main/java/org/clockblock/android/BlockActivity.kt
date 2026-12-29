@@ -87,7 +87,7 @@ class BlockActivity : ComponentActivity() {
     }
 
     private fun launchApp() {
-        packageManager.getLaunchIntentForPackage(app)?.let {
+        packageManager.getLaunchIntentForPackage(Parts.app(app))?.let {
             startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         finish()

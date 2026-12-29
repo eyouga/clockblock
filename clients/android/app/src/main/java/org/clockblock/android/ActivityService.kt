@@ -12,6 +12,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -19,8 +21,11 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
+import kotlinx.serialization.json.JsonElement
 import java.util.concurrent.ConcurrentHashMap
 
 /** State shared by the service and the block screen. */
@@ -30,11 +35,20 @@ object Enforcement {
 
     @Volatile var service: ActivityService? = null
 
-    /** The app the block screen is in front of, while it is. */
+    /** The app, or part of one, the block screen is in front of, while it is. */
     @Volatile var covering: String? = null
 
-    fun enabled(context: Context): Boolean {
-        val me = ComponentName(context, ActivityService::class.java)
+    /** The app in front, as [ActivityService] knows it. */
+    @Volatile var app: String? = null
+
+    /** The app and section in front, as [PartsService] last saw them (ADR 0045). */
+    @Volatile var part: Pair<String, String>? = null
+
+    /** Apps whose parts are no longer recognised after an update. */
+    @Volatile var partsLost: Set<String> = emptySet()
+
+    fun enabled(context: Context, service: Class<*> = ActivityService::class.java): Boolean {
+        val me = ComponentName(context, service)
         val s = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             ?: return false
         return s.split(':').any { ComponentName.unflattenFromString(it) == me }
@@ -49,6 +63,16 @@ class ActivityService : AccessibilityService() {
 
     /** Foreground app (package); touched on the worker thread only. */
     private var foreground: String? = null
+        set(app) {
+            field = app
+            Enforcement.app = app
+        }
+
+    /** Which apps can move a video to a floating window. */
+    private val floats = mutableMapOf<String, Boolean>()
+
+    /** The blocked part of an app that was just left with Back, and when. */
+    private var left: Pair<String, Long>? = null
     private var lastReport = 0L
     private var lastFlush = 0L
     private val warned = mutableSetOf<String>()
@@ -56,7 +80,7 @@ class ActivityService : AccessibilityService() {
     private var ignored: Set<String> = emptySet()
 
     private val onCore: (CoreEvent) -> Unit = { e ->
-        if (e.method == "state.changed") worker.post { enforce(foreground) }
+        if (e.method == "state.changed") worker.post { enforce() }
     }
 
     private val screen = object : BroadcastReceiver() {
@@ -79,7 +103,7 @@ class ActivityService : AccessibilityService() {
             // Also a safety net: an app that opens a second window right
             // away (a splash, a first-run screen) can land over the block
             // screen after the event that triggered it.
-            enforce(foreground)
+            enforce()
             if (now - lastReport >= REPORT_EVERY_MS) report()
             if (now - lastFlush >= FLUSH_EVERY_MS) flush()
             worker.postDelayed(this, 1000)
@@ -115,8 +139,21 @@ class ActivityService : AccessibilityService() {
                 foreground = pkg
                 report()
             }
-            enforce(pkg)
+            enforce()
         }
+    }
+
+    /** [PartsService] sees another part of an app, or none. */
+    fun partChanged() {
+        worker.post {
+            report()
+            enforce()
+        }
+    }
+
+    /** What is in front: an app, or a part of it (`com.google.android.youtube/shorts`). */
+    private fun inFront(): String? = foreground?.let { app ->
+        Enforcement.part?.takeIf { it.first == app }?.let { "$app/${it.second}" } ?: app
     }
 
     override fun onInterrupt() {}
@@ -143,7 +180,7 @@ class ActivityService : AccessibilityService() {
 
     private fun report() {
         lastReport = SystemClock.elapsedRealtime()
-        val targets = foreground?.let {
+        val targets = inFront()?.let {
             listOf(jobj("kind" to "app", "platform_id" to it, "name" to AppCatalog.name(it)))
         } ?: emptyList()
         val params = jobj(
@@ -170,13 +207,28 @@ class ActivityService : AccessibilityService() {
 
     // MARK: enforcement
 
-    private fun enforce(pkg: String?) {
-        if (pkg == null || pkg in host.essentials || afk()) return
-        val r = try {
-            host.call("state.level", jobj("target" to jobj("kind" to "app", "platform_id" to pkg)))
-        } catch (e: Exception) {
-            Log.w(TAG, "level failed", e)
-            return
+    /** What the core decides for an app or a part of one; null if it can't say. */
+    private fun decided(target: String): JsonElement? = try {
+        host.call("state.level", jobj("target" to jobj("kind" to "app", "platform_id" to target)))
+    } catch (e: Exception) {
+        Log.w(TAG, "level failed", e)
+        null
+    }
+
+    private fun blocks(r: JsonElement?) = r["bypassed"].bool != true && levelOf(r["level"]) == Level.Block
+
+    private fun enforce() {
+        val front = inFront() ?: return
+        val app = Parts.app(front)
+        if (app in host.essentials || afk()) return
+        var pkg = front
+        var r = decided(front) ?: return
+        if (front != app && blocks(r)) {
+            // Only this part: leave it, and the rest of the app stays usable.
+            val whole = decided(app) ?: return
+            if (!blocks(whole)) return leavePart(front, r)
+            pkg = app
+            r = whole
         }
         val level = levelOf(r["level"])
         if (r["bypassed"].bool == true || level == Level.Allow) {
@@ -198,17 +250,58 @@ class ActivityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Goes back, out of a blocked part. Whoever is still or again in it a
+     * moment later gets the block screen too, with the reasons and the bypass.
+     */
+    private fun leavePart(target: String, r: JsonElement) {
+        val now = SystemClock.elapsedRealtime()
+        val since = left?.takeIf { it.first == target }?.let { now - it.second }
+        if (since != null && since < BACK_TAKES_MS) return
+        left = target to now
+        if (since != null && since < ONCE_EVERY_MS || !performGlobalAction(GLOBAL_ACTION_BACK)) {
+            return show(target, BlockActivity.BLOCK, 0, r["level"].toString())
+        }
+        main.post { Toast.makeText(this, "${AppCatalog.name(target)} is blocked now", Toast.LENGTH_LONG).show() }
+    }
+
+    /**
+     * An app that is covered while it plays a video moves it to a floating
+     * window, over the block screen. Pausing prevents that in ordinary
+     * players, going back in those that play on, such as Shorts. True if
+     * something was done, which takes a moment to show.
+     */
+    private fun stopVideo(app: String): Boolean {
+        if (Enforcement.part?.first == app) return performGlobalAction(GLOBAL_ACTION_BACK)
+        val audio = getSystemService(AudioManager::class.java)
+        if (!audio.isMusicActive || !canFloat(app)) return false
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            audio.dispatchMediaKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        }
+        return performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
+    private fun canFloat(app: String): Boolean = floats.getOrPut(app) {
+        try {
+            packageManager.getPackageInfo(app, PackageManager.GET_ACTIVITIES).activities.orEmpty()
+                .any { it.flags and SUPPORTS_PICTURE_IN_PICTURE != 0 }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun show(pkg: String, mode: String, seconds: Int, levelKey: String) {
         if (Enforcement.covering == pkg) return
         val now = SystemClock.elapsedRealtime()
         // Already on its way: the block screen takes a moment to come up.
-        shown?.let { (p, at) -> if (p == pkg && now - at < 700) return }
+        shown?.let { (p, at) -> if (p == pkg && now - at < SHOWING_TAKES_MS) return }
         shown = pkg to now
+        val wait = if (stopVideo(Parts.app(pkg))) BACK_SHOWS_MS else 0
         // Over the app, not after "home": the home transition would finish
         // last and cover the block screen. Leaving the block screen goes home.
         // The block screen is single-task: showing it again brings it back
         // (a pause keeps counting down) rather than starting over.
-        main.post {
+        main.postDelayed({
             startActivity(
                 Intent(this, BlockActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -217,12 +310,19 @@ class ActivityService : AccessibilityService() {
                     .putExtra(BlockActivity.EXTRA_SECONDS, seconds)
                     .putExtra(BlockActivity.EXTRA_LEVEL, levelKey),
             )
-        }
+        }, wait)
     }
 
     companion object {
         private const val TAG = "clockblock"
         private const val REPORT_EVERY_MS = 5_000L
         private const val FLUSH_EVERY_MS = 60_000L
+        private const val BACK_TAKES_MS = 1_500L
+        private const val BACK_SHOWS_MS = 400L
+        private const val ONCE_EVERY_MS = 10_000L
+        private const val SHOWING_TAKES_MS = 1_200L
+
+        /** `ActivityInfo.FLAG_SUPPORTS_PICTURE_IN_PICTURE`, hidden from apps. */
+        private const val SUPPORTS_PICTURE_IN_PICTURE = 0x400000
     }
 }

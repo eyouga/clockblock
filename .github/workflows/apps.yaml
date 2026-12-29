@@ -91,7 +91,7 @@ jobs:
         env:
           CLOCKBLOCK_ANDROID_KEYSTORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.CLOCKBLOCK_ANDROID_KEYSTORE_PASSWORD || '' }}
         run: |
-          (cd clients/android && nix develop ../.. -c ./gradlew :app:assembleRelease)
+          (cd clients/android && nix develop ../.. -c ./gradlew :app:testReleaseUnitTest :app:assembleRelease)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           mkdir out
           cp clients/android/app/build/outputs/apk/release/app-release.apk "out/clockblock-$version-android.apk"

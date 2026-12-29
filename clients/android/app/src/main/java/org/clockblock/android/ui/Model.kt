@@ -26,6 +26,7 @@ import org.clockblock.android.AppCatalog
 import org.clockblock.android.ClockblockApp
 import org.clockblock.android.CoreFailure
 import org.clockblock.android.Enforcement
+import org.clockblock.android.PartsService
 import org.clockblock.android.JB
 import org.clockblock.android.arr
 import org.clockblock.android.get
@@ -122,6 +123,10 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
     val devOn: Boolean get() = status["dev_mode"].bool == true
     var tracking by mutableStateOf(false)
 
+    /** Parts of apps (ADR 0045): whether the service is on, and what the rules name. */
+    var partsOn by mutableStateOf(false)
+    var partsNamed by mutableStateOf<List<String>>(emptyList())
+
     /** `sync.status` (ADR 0039). */
     var sync by mutableStateOf<JsonElement>(JsonNull)
     val enrolled: Boolean get() = sync["enrolled"].bool == true
@@ -178,10 +183,16 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             }
         }
 
+    private suspend fun refreshParts() {
+        partsOn = Enforcement.enabled(getApplication(), PartsService::class.java)
+        call("state.get")?.let { partsNamed = it["app_sections"].arr.mapNotNull { s -> s.str } }
+    }
+
     fun refreshAll() {
         tracking = Enforcement.enabled(getApplication())
         viewModelScope.launch {
             refreshStatus()
+            refreshParts()
             refreshBundle()
             refreshHistory()
             refreshScreen()
@@ -198,6 +209,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 tracking = Enforcement.enabled(getApplication())
                 refreshStatus()
+                refreshParts()
                 call("screentime.get", jobj("days" to 1, "device" to "all"))?.let {
                     learnNames(it)
                     todayScreen = it

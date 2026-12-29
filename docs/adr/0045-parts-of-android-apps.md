@@ -1,8 +1,9 @@
 # 0045 — Parts of Android apps: Reels, Shorts, videos from friends
 
-- Status: Proposed
-- Date: 2026-12-27 (the owner asked for the feature and a GPL license; nothing is built or tested on a phone)
-- Amends, once accepted: [0031](0031-android-mechanism.md) (never reads screen content), [0035](0035-category-includes-templates-site-sections.md) (sections of apps were left open)
+- Status: Accepted (the license part stays a proposal, Q1)
+- Date: 2026-12-27; accepted 2026-12-29 (owner: "let's build all of this")
+- Built: YouTube Shorts, tried in the emulator with YouTube 20.10.41. Instagram Reels waits for a look at the owner's phone (step 1): the emulator has no account
+- Amends: [0031](0031-android-mechanism.md) (never reads screen content), [0035](0035-category-includes-templates-site-sections.md) (sections of apps were left open)
 - Related: [0028](0028-local-first-standalone-mode.md), [0043](0043-history.md), [0044](0044-alpha-releases.md), [rules.md](../rules.md), [android-blockers.md](../android-blockers.md), [open-questions.md](../open-questions.md) Q1
 
 ## Context
@@ -51,14 +52,15 @@ use an accessibility service that reads the tree of views.
 - Timeline and Screen Time show the section, under its app.
 
 ### A second accessibility service, off by default
-Android fixes at build time whether a service may read screens, and it can't
-be limited to some apps. So the reading is a service **of its own**, "Parts of
-apps", which the user turns on in Android's settings:
+Android fixes at build time whether a service may read screens. So the reading
+is a service **of its own**, "Clockblock: parts of apps", which the user turns
+on in Android's settings:
 - The existing service stays as it is, blind to content. Who doesn't want
   sections gives nothing more than today.
 - The new one looks only while an app is in front that a rule or category
-  names a section of. That is our code's promise, not Android's: the setting
-  says so.
+  names a section of. Android passes it events from those apps only
+  (`packageNames`, set while it runs; our own app when there are none). That
+  it doesn't ask for the screen of others is our code's promise.
 - It reads **ids, sizes and visibility** of views. It never reads what is
   written in them, unless the step "one at a time" proves impossible without;
   then in memory only, as a hash, and this ADR is amended first.
@@ -77,9 +79,14 @@ apps", which the user turns on in Android's settings:
   feed and Explore and leave messages. The look at the phone (step 1) tells.
 
 ### Blocking
-- A blocked section is left with **Back**, and a short notice says which rule
-  it was. If the section is still in front after that, the block screen
-  covers it, with explanation and bypass as for an app.
+- A blocked section is left with **Back**, and a short notice says so. If the
+  section is still in front after 1.5 s, or again within 10 s, the block screen
+  covers it too, with explanation and bypass as for an app. Back comes first
+  even then: YouTube puts a covered video in a floating window, where it plays
+  on.
+- Rules on a whole app had the same gap. So before covering an app that is
+  playing something and can float, clockblock presses pause, then Back. Pause
+  may also reach music playing from another app.
 - The rest of the app stays usable.
 - **Hiding** (step 5) is a second action, for parts that share a screen with
   the rest, such as a feed or a tab: a plain cover over that part, moved with
@@ -88,8 +95,8 @@ apps", which the user turns on in Android's settings:
 ### When an update breaks detection
 - "Not in Reels" and "Reels not recognised any more" look the same. So each
   table also has **landmarks**, ids seen in ordinary use of the app. When an
-  app has a new version and none of them shows up, its sections are marked
-  *not working* in health, and the user is told.
+  app has a new version and none of them shows up in a minute of use, its
+  sections are marked *not working*, and the user is told.
 - Rules on the whole app go on. For rules on its sections the user chooses:
   **say so and let it through** (default, since blocking all of Instagram for
   a Reels rule would take the messages too), or treat the whole app as the

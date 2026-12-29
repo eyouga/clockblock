@@ -114,9 +114,9 @@ Scope:
 - iOS prototype (entitlement + threshold reporting) → iOS client + APNs relay.
 - Windows.
 - Android Device Admin/Owner hardening; domains on Android.
-- Parts of Android apps, such as Reels ([ADR 0045](adr/0045-parts-of-android-apps.md)),
-  and what else we take from other blockers, in order
-  ([android-blockers.md](android-blockers.md#order)).
+- Parts of Android apps ([ADR 0045](adr/0045-parts-of-android-apps.md)):
+  Shorts built, Reels next. What else we take from other blockers, in order:
+  [android-blockers.md](android-blockers.md#order).
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.
 - Votes and vetoes (`approval` with k > 1, `delayed_unless_vetoed`).

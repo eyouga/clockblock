@@ -5,6 +5,10 @@
 - Resolves: [open-questions.md](../open-questions.md) Q10 (for v0)
 - Related: [platforms.md](../platforms.md#android), [0028](0028-local-first-standalone-mode.md)
 
+> Amended by [0045](0045-parts-of-android-apps.md): a second service, off by
+> default, may read which views are on screen. The one described here stays
+> as it is.
+
 ## Context
 The owner's phone runs LineageOS without Google services. The app is
 distributed outside the Play Store (APK, then F-Droid), so Play's

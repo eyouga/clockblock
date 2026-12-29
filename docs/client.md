@@ -244,6 +244,11 @@ Each interface ships a fake implementation in `core/testing` for tests.
   thread in the app process (More → Server to join, see and leave). Once
   the server can push, the app will also request the battery optimisation
   exemption to keep the connection alive.
+- A second accessibility service, off by default, tells which part of an app
+  is in front, such as Shorts ([ADR 0045](adr/0045-parts-of-android-apps.md)).
+  It looks for what `app_sections` names, decides nothing, and tells the first
+  one, which reports and enforces `app/section`. Today says so when a rule
+  names a part and it is off.
 - The Android app is a control center like the macOS window: Today, Screen
   Time (with the timeline of a day), Rules, and More (Categories, Changes, Settings), with the same
   review before saving ([ADR 0032](adr/0032-control-center-and-local-history.md)).

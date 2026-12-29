@@ -26,7 +26,12 @@ object AppCatalog {
         pm = context.applicationContext.packageManager
     }
 
-    fun name(id: String): String = nameHere(id).let { if (it == id) told[id] ?: id else it }
+    /** "YouTube", or "YouTube: Shorts" for a part of it (ADR 0045). */
+    fun name(id: String): String {
+        val app = Parts.app(id)
+        val name = nameHere(app).let { if (it == app) told[app] ?: app else it }
+        return Parts.label(id)?.let { if (name == app) told[id] ?: "$name: $it" else "$name: $it" } ?: name
+    }
 
     private fun nameHere(id: String): String = names.getOrPut(id) {
         try {
@@ -39,9 +44,10 @@ object AppCatalog {
     }
 
     fun icon(id: String): ImageBitmap? {
-        val cached = icons.getOrPut(id) {
+        val app = Parts.app(id)
+        val cached = icons.getOrPut(app) {
             try {
-                pm.getApplicationIcon(id).toBitmap(96, 96).asImageBitmap()
+                pm.getApplicationIcon(app).toBitmap(96, 96).asImageBitmap()
             } catch (_: Exception) {
                 NONE
             }
