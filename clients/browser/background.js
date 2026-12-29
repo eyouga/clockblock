@@ -256,7 +256,15 @@ function showNotice(n) {
   refreshStatus();
 }
 
-browser.runtime.onMessage.addListener((msg) => {
+/** Closes a tab. Going back could lead to the same pause. */
+async function leave(tab) {
+  const all = await browser.tabs.query({ windowId: tab.windowId });
+  // The last one would take the window along.
+  if (all.length === 1) await browser.tabs.create({ windowId: tab.windowId });
+  await browser.tabs.remove(tab.id);
+}
+
+browser.runtime.onMessage.addListener((msg, sender) => {
   switch (msg.type) {
     case "get":
       return Promise.resolve({ state, connected, status: lastStatus });
@@ -270,6 +278,10 @@ browser.runtime.onMessage.addListener((msg) => {
         applyState(r.state);
         return true;
       });
+    case "leavePause":
+      return call("pause.leave", { target: { kind: "domain", host: msg.host } })
+        .catch(() => {})
+        .then(() => leave(sender.tab));
     case "bypass":
       return call("bypass.start", {
         reason: msg.reason,

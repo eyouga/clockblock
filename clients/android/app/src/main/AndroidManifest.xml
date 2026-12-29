@@ -48,6 +48,18 @@
             android:launchMode="singleTask"
             android:taskAffinity="org.clockblock.android.block" />
 
+        <receiver
+            android:name=".TodayWidget"
+            android:exported="false"
+            android:label="@string/widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/today_widget" />
+        </receiver>
+
         <service
             android:name=".ActivityService"
             android:exported="false"

@@ -1470,6 +1470,23 @@ fn a_code_is_known_again_but_not_kept() {
 
 /// How long a pass lasts is a setting; longer is looser.
 #[test]
+fn turning_back_counts_for_the_day() {
+    let mut t = T::with(PAUSES);
+    let paused = Target::domain("bsky.app");
+    assert_eq!(t.engine.turn_back(&paused).unwrap(), 1);
+    assert_eq!(t.engine.turn_back(&paused).unwrap(), 2);
+    // Nothing asked for a pause here.
+    assert_eq!(
+        t.engine.turn_back(&Target::domain("example.org")).unwrap(),
+        2
+    );
+    assert_eq!(t.engine.status().turned_back, 2);
+    assert_eq!(t.engine.explain(&paused).turned_back, 2);
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    assert_eq!(t.engine.turned_back(), 0);
+}
+
+#[test]
 fn a_pass_lasts_as_long_as_set() {
     let set = |m: u32| {
         let s = format!("settings: {{ pause: {{ lasts: {m}m }} }}\nrules:");

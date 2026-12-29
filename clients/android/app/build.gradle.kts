@@ -76,6 +76,7 @@ val cargoBuild by tasks.registering(Exec::class) {
     val ndk = androidComponents.sdkComponents.ndkDirectory
     inputs.dir(repoRoot.resolve("mobile/src"))
     inputs.dir(repoRoot.resolve("core/src"))
+    inputs.dir(repoRoot.resolve("core/presets"))
     inputs.dir(repoRoot.resolve("model/src"))
     outputs.dir(jniOut)
     doFirst {

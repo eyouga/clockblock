@@ -435,6 +435,11 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                 events: vec![Event::state(engine)],
             }
         }
+        // `{target}`: "Not now" at its pause.
+        "pause.leave" => {
+            let t: Target = serde_json::from_value(params["target"].clone()).map_err(bad)?;
+            Reply::just(json!({ "turned_back": engine.turn_back(&t)? }))
+        }
         "pause.code" => {
             let text = params["text"].as_str().unwrap_or("");
             Reply::just(json!({ "code": code_of(text)? }))

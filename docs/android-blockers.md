@@ -23,8 +23,8 @@ them too. Only detecting and covering parts of a screen is Android code.
 | Harder ways back in: hold, type a sentence, maths, QR code, NFC tag, ask a friend | Curbox, Nudge | kinds of `friction`: a sentence and codes are built. "Ask a friend" fits circles | [ADR 0048](adr/0048-harder-pauses.md) |
 | See yourself while waiting | Nudge | [below](#the-camera): built | [ADR 0048](adr/0048-harder-pauses.md) |
 | Other apps report progress | Curbox | [below](#other-apps-an-api), with earned time | |
-| Live counter, reminders after long use, widgets, times walked away | Nudge, Curbox | the Android app alone | |
-| Open a better app instead | Nudge | a button on the block screen; leads into earned time | |
+| Live counter, reminders after long use, widgets, times walked away | Nudge, Curbox | settings of the phone; the core counts turning back: built | [ADR 0050](adr/0050-extras-of-the-phone.md) |
+| Open a better app instead | Nudge | buttons on pauses and block screens: built | ADR 0050 |
 | Black and white, held notifications, Do Not Disturb | Curbox, Nudge | Android extras, last | |
 
 **On hold** (owner): the focus timelapse, photos of the desk or the screen
@@ -42,7 +42,8 @@ music app does; starting the user's own playlist with focus gives most of it.
    ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)).
 4. Harder ways back in: a sentence, codes and the camera are built
    ([ADR 0048](adr/0048-harder-pauses.md)).
-5. Counter, widgets and the rest.
+5. Counter, widgets and the rest: counter, reminders, widget and apps to open
+   instead are built ([ADR 0050](adr/0050-extras-of-the-phone.md)).
 
 Earned time and the API have their own steps
 ([ADR 0046](adr/0046-earned-time-progress-api.md)): built for time, and for Anki

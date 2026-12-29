@@ -30,6 +30,11 @@ class ClockblockApp : Application() {
                 description = "Budgets running low, limits reached, changes applied"
             },
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_REMINDERS, "Reminders", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "After a long time in one app, if you turned that on"
+            },
+        )
         host.listen { e -> if (e.method == "notice") notify(this, e.params) }
         startSync()
     }
@@ -56,6 +61,8 @@ class ClockblockApp : Application() {
 
     companion object {
         const val CHANNEL_LIMITS = "limits"
+        const val CHANNEL_REMINDERS = "reminders"
+        private const val REMINDER_STAYS_MS = 30_000L
 
         fun of(context: Context) = context.applicationContext as ClockblockApp
 
@@ -95,7 +102,11 @@ class ClockblockApp : Application() {
             post(context, title, text, (n["rule"].str ?: n["kind"].str ?: "x").hashCode())
         }
 
-        fun post(context: Context, title: String, text: String, id: Int) {
+        /** A reminder of long use: it goes away by itself. */
+        fun remind(context: Context, title: String) =
+            post(context, title, "Is this still what you want to do?", CHANNEL_REMINDERS.hashCode(), CHANNEL_REMINDERS)
+
+        fun post(context: Context, title: String, text: String, id: Int, channel: String = CHANNEL_LIMITS) {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
@@ -106,7 +117,9 @@ class ClockblockApp : Application() {
                 context, 0, Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val notif = NotificationCompat.Builder(context, CHANNEL_LIMITS)
+            val notif = NotificationCompat.Builder(context, channel)
+                .setPriority(if (channel == CHANNEL_REMINDERS) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+                .setTimeoutAfter(if (channel == CHANNEL_REMINDERS) REMINDER_STAYS_MS else 0)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(title)
                 .setContentText(text)

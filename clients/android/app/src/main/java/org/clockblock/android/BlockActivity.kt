@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,6 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.thread
 import kotlinx.serialization.json.JsonElement
 import org.clockblock.android.ui.BypassDialog
 import org.clockblock.android.ui.Camera
@@ -69,7 +71,7 @@ class BlockActivity : ComponentActivity() {
         read(intent)
         setContent {
             ClockblockTheme {
-                BlockScreen(app, mode, ::goHome, ::launchApp)
+                BlockScreen(app, mode, ::goHome, { launch(Parts.app(app)) }, ::launch)
             }
         }
     }
@@ -101,8 +103,8 @@ class BlockActivity : ComponentActivity() {
         finish()
     }
 
-    private fun launchApp() {
-        packageManager.getLaunchIntentForPackage(Parts.app(app))?.let {
+    private fun launch(pkg: String) {
+        packageManager.getLaunchIntentForPackage(pkg)?.let {
             startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         finish()
@@ -143,17 +145,39 @@ fun explainText(e: JsonElement): String {
     return (listOfNotNull(test) + lines).ifEmpty { listOf("Limited by your clockblock rules.") }.joinToString("\n")
 }
 
+/** Whether the rules leave an app alone now. */
+private fun isOpen(host: CoreHost, app: String): Boolean = try {
+    val r = host.call("state.level", jobj("target" to jobj("kind" to "app", "platform_id" to app)))
+    r["bypassed"].bool == true || levelOf(r["level"]) == Level.Allow || levelOf(r["level"]) == Level.Warn
+} catch (_: Exception) {
+    false
+}
+
 @Composable
-private fun BlockScreen(app: String, mode: String, goHome: () -> Unit, openApp: () -> Unit) {
+private fun BlockScreen(app: String, mode: String, goHome: () -> Unit, openApp: () -> Unit, openOther: (String) -> Unit) {
     val context = LocalContext.current
     val host = remember { ClockblockApp.of(context).host }
     var why by remember(app, mode) { mutableStateOf("") }
     var task by remember(app, mode) { mutableStateOf<JsonElement?>(null) }
     var bypass by remember { mutableStateOf(false) }
+    var turnedBack by remember(app, mode) { mutableStateOf(0) }
+    var instead by remember(app, mode) { mutableStateOf(emptyList<String>()) }
     val name = AppCatalog.name(app)
     val pause = mode == BlockActivity.PAUSE
+    // Turning back is counted, to encourage; the rest of this is over by then.
+    val leave = { then: () -> Unit ->
+        if (pause) {
+            thread {
+                try {
+                    host.call("pause.leave", jobj("target" to jobj("kind" to "app", "platform_id" to app)))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        then()
+    }
 
-    BackHandler { goHome() }
+    BackHandler { leave(goHome) }
     LaunchedEffect(app, mode) {
         val e = withContext(Dispatchers.IO) {
             try {
@@ -163,6 +187,12 @@ private fun BlockScreen(app: String, mode: String, goHome: () -> Unit, openApp: 
             }
         }
         why = e?.let(::explainText) ?: "Limited by your clockblock rules."
+        turnedBack = e?.get("turned_back").int ?: 0
+        instead = withContext(Dispatchers.IO) {
+            Extras.instead(context).filter {
+                it != Parts.app(app) && context.packageManager.getLaunchIntentForPackage(it) != null && isOpen(host, it)
+            }
+        }
         // It may have been lifted meanwhile: then there is nothing to do.
         task = e?.get("pause")?.takeUnless { it.isNull } ?: jobj("kind" to "wait", "secs" to 0)
     }
@@ -191,19 +221,25 @@ private fun BlockScreen(app: String, mode: String, goHome: () -> Unit, openApp: 
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                if (pause) "Take a moment to decide if you really want this.\n\n$why" else why,
+                if (!pause) why else listOfNotNull(
+                    "Take a moment to decide if you really want this.", why,
+                    "You turned back ${if (turnedBack == 1) "once" else "$turnedBack times"} today.".takeIf { turnedBack > 0 },
+                ).joinToString("\n\n"),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(32.dp))
-            Button(goHome, Modifier.fillMaxWidth()) { Text(
+            Button({ leave(goHome) }, Modifier.fillMaxWidth()) { Text(
                     when {
                         pause -> "Not now"
                         Parts.part(app)?.covers == true -> "Back to ${AppCatalog.name(Parts.app(app))}"
                         else -> "Go to the home screen"
                     },
                 ) }
+            for (other in instead) {
+                FilledTonalButton({ leave { openOther(other) } }, Modifier.fillMaxWidth()) { Text("Open ${AppCatalog.name(other)} instead") }
+            }
             if (pause) {
                 task?.let { PauseTask(it, app, name, openApp) }
             } else {

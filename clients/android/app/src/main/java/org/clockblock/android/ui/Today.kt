@@ -98,6 +98,8 @@ fun TodayScreen(m: ControlCenter) {
                 )
                 val several = m.todayScreen["devices"].arr.count { (it["secs"].long ?: 0) > 0 } > 1
                 Secondary(if (several) "screen time, all devices" else "screen time")
+                val back = m.status["turned_back"].long ?: 0
+                if (back > 0) Secondary(if (back == 1L) "turned back once" else "turned back $back times")
             }
         }
         if (!m.tracking) {

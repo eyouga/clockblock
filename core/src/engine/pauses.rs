@@ -107,7 +107,32 @@ fn is_code(code: &str, scanned: &str) -> bool {
         .is_some_and(|(salt, hash)| salted(salt, scanned) == hash)
 }
 
+const TURNED_BACK: &str = "turned_back";
+
 impl Engine {
+    /// Someone left at the pause on `target` instead of going on. Counted
+    /// for the day, to encourage; nothing says where it was.
+    pub fn turn_back(&mut self, target: &Target) -> Result<u32> {
+        let n = self.turned_back();
+        if !matches!(self.explain(target).level, Level::Friction(_)) {
+            return Ok(n);
+        }
+        let n = n.saturating_add(1);
+        self.store
+            .set_meta(TURNED_BACK, &format!("{} {n}", self.today()))?;
+        Ok(n)
+    }
+
+    /// Times someone turned back today.
+    pub fn turned_back(&self) -> u32 {
+        let kept = self.store.meta(TURNED_BACK).ok().flatten();
+        kept.as_deref()
+            .and_then(|v| v.split_once(' '))
+            .filter(|(day, _)| *day == self.today().to_string())
+            .and_then(|(_, n)| n.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// Gets past the pause on `target` with what was typed or scanned; `None`
     /// is having waited. Waiting is the adapter's word, as is that there is
     /// nothing to scan with.

@@ -439,6 +439,8 @@ pub struct Status {
     pub bypass: Option<BypassInfo>,
     pub test: Option<TestInfo>,
     pub sources: Vec<SourceInfo>,
+    /// How often someone turned back at a pause today, on this device.
+    pub turned_back: u32,
     /// Dev mode is on: changes apply at once ([ADR 0036](../../docs/adr/0036-dev-mode.md)).
     pub dev_mode: bool,
 }
@@ -458,6 +460,8 @@ pub struct Explanation {
     /// What to do to get past `level`, if it is a pause.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pause: Option<pauses::PauseTask>,
+    /// How often someone turned back at a pause today, on this device.
+    pub turned_back: u32,
 }
 
 /// Time counted toward one budget window ([ADR 0042](../../docs/adr/0042-combined-budgets.md)),
@@ -1307,6 +1311,7 @@ impl Engine {
             rules: ev.outcomes,
             test,
             target,
+            turned_back: self.turned_back(),
         }
     }
 
@@ -1408,6 +1413,7 @@ impl Engine {
             pending: self.pending().unwrap_or_default(),
             bypass: self.bypass_info(now),
             test: self.test_info(now),
+            turned_back: self.turned_back(),
             dev_mode: self.dev,
             sources: self
                 .sources

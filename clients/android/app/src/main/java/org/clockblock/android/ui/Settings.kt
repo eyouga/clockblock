@@ -50,8 +50,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.clockblock.android.AppCatalog
 import org.clockblock.android.BuildConfig
 import org.clockblock.android.Enforcement
+import org.clockblock.android.Extras
 import org.clockblock.android.JB
 import org.clockblock.android.PartsService
+import org.clockblock.android.TodayWidget
 import org.clockblock.android.arr
 import org.clockblock.android.get
 import org.clockblock.android.humanDuration
@@ -158,6 +160,7 @@ fun SettingsScreen(m: ControlCenter) {
             "The phone, settings, the launcher, keyboards and clockblock are always left alone.",
         )
         PartsSection(m)
+        ExtrasSection()
         TimelineSection(m)
         if (m.devAvailable) DevSection(m)
         SectionCard("Rules file", footer = "The same rules as a YAML file, for backups or editing by hand. Importing shows what changes before saving.") {
@@ -173,6 +176,45 @@ fun SettingsScreen(m: ControlCenter) {
             editingDayStart = false
         }
     }
+}
+
+/** What this phone does on its own (ADR 0050). */
+@Composable
+private fun ExtrasSection() {
+    val context = LocalContext.current
+    val kept = remember { Extras.prefs(context) }
+    var counter by remember { mutableStateOf(kept.getString(Extras.COUNTER, null) ?: "off") }
+    var remind by remember { mutableStateOf(kept.getInt(Extras.REMIND, 0)) }
+    var instead by remember { mutableStateOf(Extras.instead(context)) }
+    SectionCard("While you use an app", footer = "In apps a budget counts, on this phone only.") {
+        Choice(
+            "Show what is left of the budget", counter,
+            listOf("off" to "Off", Extras.NEAR_END to "When little is left", Extras.ALWAYS to "Always"),
+        ) {
+            counter = it
+            kept.edit().putString(Extras.COUNTER, it.takeIf { c -> c != "off" }).apply()
+        }
+        Choice(
+            "Remind me when I stay in one app", "$remind",
+            listOf("0" to "Off") + listOf(5, 10, 15, 20, 30, 45, 60).map { "$it" to "Every ${humanDuration(it * 60L)}" },
+        ) {
+            remind = it.toInt()
+            kept.edit().putInt(Extras.REMIND, remind).apply()
+        }
+    }
+    SectionCard("Widget", footer = "Screen time today and what is left of your budgets, on the home screen.") {
+        var refused by remember { mutableStateOf(false) }
+        OutlinedButton({ refused = !TodayWidget.add(context) }) { Text("Add to the home screen…") }
+        if (refused) Secondary("Your launcher can't be asked. Hold a finger on the home screen and look for Clockblock under Widgets.")
+    }
+    AppListSection(
+        "Open instead",
+        JB({ JsonArray(instead.map(::JsonPrimitive)) }) { v ->
+            instead = v.arr.mapNotNull { it.str }.take(3)
+            Extras.setInstead(context, instead)
+        },
+        "Up to three apps that pauses and block screens offer you, such as a book or Anki.",
+    )
 }
 
 /** Rules on a part of an app, such as Shorts (ADR 0045). */

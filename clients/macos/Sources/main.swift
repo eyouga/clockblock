@@ -358,7 +358,10 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
             title: "Pause before \(name)",
             body: asks,
             buttons: [
-                ("Not now", { [weak self] in self?.frictionPanel?.close() }),
+                ("Not now", { [weak self] in
+                    self?.client.call("pause.leave", ["target": target]) { _ in }
+                    self?.frictionPanel?.close()
+                }),
                 ("Continue", { [weak self] in
                     guard let self = self, let panel = self.frictionPanel else { return }
                     var params: [String: Any] = ["target": target]
@@ -381,16 +384,23 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.show()
         client.call("explain", ["target": target]) { [weak self] r in
             var task: [String: Any] = [:]
-            if case .success(let v) = r { task = (v as? [String: Any])?["pause"] as? [String: Any] ?? [:] }
+            if case .success(let v) = r {
+                let e = v as? [String: Any]
+                task = e?["pause"] as? [String: Any] ?? [:]
+                if let n = e?["turned_back"] as? Int, n > 0 {
+                    asks += "\n\nYou turned back \(n == 1 ? "once" : "\(n) times") today."
+                    panel.setBody(asks)
+                }
+            }
             let secs = task["secs"] as? Int ?? 0
             switch task["kind"] as? String {
             case "phrase":
-                asks = "To go on, type:\n“\(task["text"] as? String ?? "")”"
+                asks += "\n\nTo go on, type:\n“\(task["text"] as? String ?? "")”"
                 panel.setBody(asks)
                 panel.addInput { panel.setEnabled(!$0.isEmpty, button: 1) }
             case "scan":
                 let label = task["label"] as? String ?? ""
-                asks = "This pause asks for a code\(label.isEmpty ? "" : " (\(label))"). It can only be scanned with the phone: here you wait instead."
+                asks += "\n\nThis pause asks for a code\(label.isEmpty ? "" : " (\(label))"). It can only be scanned with the phone: here you wait instead."
                 panel.setBody(asks)
                 self?.countDown(panel, secs)
             default:

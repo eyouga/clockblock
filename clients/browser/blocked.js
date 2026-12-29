@@ -53,6 +53,7 @@ function showTask(task) {
 if (mode === "friction") {
   $("title").textContent = "Pause";
   $("friction").hidden = false;
+  $("leave").addEventListener("click", () => browser.runtime.sendMessage({ type: "leavePause", host }));
   $("continue").addEventListener("click", async () => {
     try {
       await browser.runtime.sendMessage({ type: "passPause", host, answer: $("typed").value || null });
@@ -79,6 +80,9 @@ browser.runtime
   .then((e) => {
     const list = $("reasons");
     if (mode === "friction") showTask(e.pause || { kind: "wait", secs });
+    if (e.turned_back) {
+      $("turned-back").textContent = `You turned back ${e.turned_back === 1 ? "once" : `${e.turned_back} times`} today.`;
+    }
     if (e.test) {
       const li = document.createElement("li");
       li.textContent = `Test block: ends in ${Clockblock.dur(e.test.left_secs >= 60 ? Math.ceil(e.test.left_secs / 60) * 60 : e.test.left_secs)}. End it from the control center or with clockblockctl test --end.`;

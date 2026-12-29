@@ -79,6 +79,11 @@ class ActivityService : AccessibilityService() {
     private var shown: Pair<String, Long>? = null
     private var ignored: Set<String> = emptySet()
 
+    private lateinit var chip: CounterChip
+    private var counterDue = 0L
+    private var widgetDue = 0L
+    private val longUse = LongUse()
+
     private val onCore: (CoreEvent) -> Unit = { e ->
         if (e.method == "state.changed") worker.post { enforce() }
     }
@@ -106,6 +111,11 @@ class ActivityService : AccessibilityService() {
             enforce()
             if (now - lastReport >= REPORT_EVERY_MS) report()
             if (now - lastFlush >= FLUSH_EVERY_MS) flush()
+            try {
+                extras(now)
+            } catch (e: Exception) {
+                Log.w(TAG, "extras failed", e)
+            }
             worker.postDelayed(this, 1000)
         }
     }
@@ -117,6 +127,7 @@ class ActivityService : AccessibilityService() {
         ignored = setOf("com.android.systemui", "android") + imes
         thread = HandlerThread("clockblock-core").apply { start() }
         worker = Handler(thread.looper)
+        chip = CounterChip(this)
         host.listen(onCore)
         registerReceiver(
             screen,
@@ -135,6 +146,8 @@ class ActivityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         if (pkg in ignored) {
             Enforcement.parts?.frontChanged()
+            // It would lie over the notifications.
+            chip.show(null)
             return
         }
         // A cover over a part of an app is a window of ours, and not in front.
@@ -147,6 +160,10 @@ class ActivityService : AccessibilityService() {
             if (pkg != foreground) {
                 foreground = pkg
                 Enforcement.parts?.frontChanged()
+                chip.show(null)
+                counterDue = 0
+                // The home screen shows the widget.
+                if (pkg in host.essentials) widgetDue = 0
                 // Back in the app, PartsService says it again.
                 Enforcement.video = null
                 report()
@@ -176,6 +193,7 @@ class ActivityService : AccessibilityService() {
             host.unlisten(onCore)
             unregisterReceiver(screen)
             worker.removeCallbacksAndMessages(null)
+            chip.show(null)
             worker.post { flush() }
             thread.quitSafely()
         }
@@ -215,6 +233,35 @@ class ActivityService : AccessibilityService() {
             host.flush()
         } catch (e: Exception) {
             Log.w(TAG, "flush failed", e)
+        }
+    }
+
+    // MARK: extras of this phone (ADR 0050)
+
+    private fun extras(now: Long) {
+        val app = foreground?.takeIf { it !in host.essentials && !afk() }
+        val kept = Extras.prefs(this)
+        val every = kept.getInt(Extras.REMIND, 0)
+        val counting by lazy { host.call("status") }
+
+        val mode = kept.getString(Extras.COUNTER, null)
+        if (app == null || mode == null) {
+            chip.show(null)
+        } else if (now >= counterDue) {
+            val (text, soon) = counter(counting, mode == Extras.ALWAYS) ?: (null to false)
+            chip.show(text)
+            counterDue = now + if (soon) 0 else COUNTER_EVERY_MS
+        }
+
+        longUse.saw(now, app, every)?.let { minutes ->
+            // Only where a budget counts: a book may take an hour.
+            if (counting["budgets"].arr.none { it["counting"].bool == true }) return@let
+            ClockblockApp.remind(this, "${AppCatalog.name(app ?: return@let)}: ${humanDuration(minutes * 60)} without a break")
+        }
+
+        if (now >= widgetDue && !afk()) {
+            widgetDue = now + WIDGET_EVERY_MS
+            TodayWidget.update(this)
         }
     }
 
@@ -342,6 +389,8 @@ class ActivityService : AccessibilityService() {
         private const val TAG = "clockblock"
         private const val REPORT_EVERY_MS = 5_000L
         private const val FLUSH_EVERY_MS = 60_000L
+        private const val COUNTER_EVERY_MS = 5_000L
+        private const val WIDGET_EVERY_MS = 60_000L
         private const val BACK_TAKES_MS = 1_500L
         private const val BACK_SHOWS_MS = 400L
         private const val ONCE_EVERY_MS = 10_000L

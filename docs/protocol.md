@@ -250,6 +250,7 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `progress.list`, `progress.approve`, `progress.remove` | → the apps with `approved`, `counts_from_ms`, `last_ms`; `{source}` |
 | `pending.list`, `pending.cancel` | `{id}` |
 | `pause.pass` | `{target, answer?}` → `{until_ms, state}`, or an error if it isn't the sentence or code. `answer` is what was typed or scanned; without one, the pause was waited out. `explain` says what to ask for: `pause: {kind: wait\|phrase\|scan, secs, text, label, lasts_secs}` ([ADR 0048](adr/0048-harder-pauses.md)) |
+| `pause.leave` | `{target}` → `{turned_back}`: "Not now" at a pause. Counted for the day on this device; also in `status` and `explain` |
 | `pause.code` | `{text}` → `{code}`: what a rule keeps of a scanned code, a salted hash |
 | `bypass.start`, `bypass.end` | `{reason, duration?, targets?}` → bypass info |
 | `test.start`, `test.end` | `{targets, level?, duration?}` → test info; → `{ended}` ([ADR 0034](adr/0034-test-blocks.md)) |
