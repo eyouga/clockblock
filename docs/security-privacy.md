@@ -33,14 +33,15 @@ Filtering happens at the `ActivitySource` (never collected if disallowed).
 in Android's settings:
 - *Clockblock* learns which app is in front. Android gives it no access to
   what is on screen.
-- *Clockblock: parts of apps* tells Shorts from the rest of YouTube
+- *Clockblock: parts of apps* tells Shorts and the home feed from the rest of YouTube
   ([ADR 0045](adr/0045-parts-of-android-apps.md)). It is off by default, and
-  may read the screen. It asks only whether views with certain names are there
-  and how large they are, only in apps whose parts a rule or category names,
+  may read the screen. It asks only whether views with certain names are there,
+  where, how large they are, and which tab is chosen, only in apps whose parts a rule or category names,
   and never what is written in them. The name of the part is all it passes on:
   to the rules, and to the timeline as part of the app's id. Where a budget
   counts videos ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)), it also
-  hears how far the list of videos was scrolled.
+  hears how far the list of videos was scrolled. It draws plain surfaces over
+  parts that are blocked ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)).
 
 **The camera** ([ADR 0048](adr/0048-harder-pauses.md)): Android only, and only
 once the user turned on a switch or chose a code to scan. The picture is shown

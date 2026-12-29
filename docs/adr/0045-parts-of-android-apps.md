@@ -2,7 +2,7 @@
 
 - Status: Accepted (the license part stays a proposal, Q1)
 - Date: 2026-12-27; accepted 2026-12-29 (owner: "let's build all of this")
-- Built: YouTube Shorts, tried in the emulator with YouTube 20.10.41. Instagram Reels waits for a look at the owner's phone (step 1): the emulator has no account
+- Built: YouTube Shorts, and hiding the home feed ([0049](0049-hiding-parts-that-share-a-screen.md)), tried in the emulator with YouTube 20.10.41. Instagram Reels waits for a look at the owner's phone (step 1): the emulator has no account
 - Amends: [0031](0031-android-mechanism.md) (never reads screen content), [0035](0035-category-includes-templates-site-sections.md) (sections of apps were left open)
 - Related: [0028](0028-local-first-standalone-mode.md), [0043](0043-history.md), [0044](0044-alpha-releases.md), [rules.md](../rules.md), [android-blockers.md](../android-blockers.md), [open-questions.md](../open-questions.md) Q1
 

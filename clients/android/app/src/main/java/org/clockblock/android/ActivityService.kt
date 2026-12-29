@@ -30,6 +30,7 @@ import kotlinx.serialization.json.JsonElement
 /** State shared by the service and the block screen. */
 object Enforcement {
     @Volatile var service: ActivityService? = null
+    @Volatile var parts: PartsService? = null
 
     /** The app, or part of one, the block screen is in front of, while it is. */
     @Volatile var covering: String? = null
@@ -132,7 +133,12 @@ class ActivityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg in ignored) return
+        if (pkg in ignored) {
+            Enforcement.parts?.frontChanged()
+            return
+        }
+        // A cover over a part of an app is a window of ours, and not in front.
+        if (pkg == packageName && event.className?.startsWith(pkg) != true) return
         // Part of a window came or went. YouTube says so after it was left,
         // which doesn't bring it back in front.
         val pane = event.contentChangeTypes != 0
@@ -140,6 +146,7 @@ class ActivityService : AccessibilityService() {
             if (pane && pkg != foreground) return@post
             if (pkg != foreground) {
                 foreground = pkg
+                Enforcement.parts?.frontChanged()
                 // Back in the app, PartsService says it again.
                 Enforcement.video = null
                 report()
@@ -223,13 +230,29 @@ class ActivityService : AccessibilityService() {
 
     private fun blocks(r: JsonElement?) = r["bypassed"].bool != true && levelOf(r["level"]) == Level.Block
 
+    /** Whether a part that is blocked or paused is covered instead of left (ADR 0049). */
+    private fun coveredThere(target: String, r: JsonElement): Boolean {
+        // Not recognised any more, there is nothing to cover.
+        if (Parts.part(target)?.covers != true || Parts.app(target) in Enforcement.partsLost) return false
+        return blocks(r) || r["bypassed"].bool != true && levelOf(r["level"]) is Level.Friction
+    }
+
+    /** Someone tapped a cover: the reasons and the bypass, or the pause. */
+    fun explain(target: String, mode: String) {
+        worker.post { open(target, mode) }
+    }
+
     private fun enforce() {
         val front = inFront() ?: return
         val app = Parts.app(front)
         if (app in host.essentials || afk()) return
         var pkg = front
         var r = decided(front) ?: return
-        if (front != app && blocks(r)) {
+        if (front != app && coveredThere(front, r)) {
+            // PartsService covers that part; the app as a whole counts here.
+            pkg = app
+            r = decided(app) ?: return
+        } else if (front != app && blocks(r)) {
             // Only this part: leave it, and the rest of the app stays usable.
             val whole = decided(app) ?: return
             if (!blocks(whole)) return leavePart(front)
@@ -305,15 +328,15 @@ class ActivityService : AccessibilityService() {
         // last and cover the block screen. Leaving the block screen goes home.
         // The block screen is single-task: showing it again brings it back
         // (a pause keeps counting down) rather than starting over.
-        main.postDelayed({
-            startActivity(
-                Intent(this, BlockActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    .putExtra(BlockActivity.EXTRA_APP, pkg)
-                    .putExtra(BlockActivity.EXTRA_MODE, mode),
-            )
-        }, wait)
+        main.postDelayed({ open(pkg, mode) }, wait)
     }
+
+    private fun open(target: String, mode: String) = startActivity(
+        Intent(this, BlockActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(BlockActivity.EXTRA_APP, target)
+            .putExtra(BlockActivity.EXTRA_MODE, mode),
+    )
 
     companion object {
         private const val TAG = "clockblock"

@@ -16,6 +16,13 @@
     - { kind: domain, pattern: youtube.com/shorts }
     - { kind: app_id, pattern: com.google.android.youtube/shorts }
 
+- preset: clockblock/youtube-home@1
+  group: YouTube
+  name: YouTube home feed
+  description: The suggestions the Android app starts with, once "Parts of apps" is on. Search and subscriptions stay. On youtube.com it is not told apart.
+  matchers:
+    - { kind: app_id, pattern: com.google.android.youtube/home }
+
 - preset: clockblock/youtube-music@1
   group: YouTube
   name: YouTube Music

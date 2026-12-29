@@ -120,7 +120,9 @@ Scope:
   Shorts built, Reels next. Budgets by number of videos
   ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)): built. Pauses that ask
   for a sentence or a code, and the camera
-  ([ADR 0048](adr/0048-harder-pauses.md)): built. What else we take from other blockers, in order:
+  ([ADR 0048](adr/0048-harder-pauses.md)): built. Hiding YouTube's home feed and
+  the button to Shorts ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)):
+  built. What else we take from other blockers, in order:
   [android-blockers.md](android-blockers.md#order).
 - DNS backstop adapter.
 - OIDC group → circle/grant mapping.

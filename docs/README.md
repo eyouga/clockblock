@@ -77,3 +77,4 @@ Read in this order:
 | [0046](adr/0046-earned-time-progress-api.md) | Earned time, and an API for other apps to report progress (earning by time and by Anki cards is built) |
 | [0047](adr/0047-budgets-by-number-of-videos.md) | Budgets by number of videos, "just this one" (built for Shorts and in the browser) |
 | [0048](adr/0048-harder-pauses.md) | Harder pauses: a sentence, a code to scan, and the camera |
+| [0049](adr/0049-hiding-parts-that-share-a-screen.md) | Hiding parts that share a screen, such as a feed, and buttons to blocked parts |

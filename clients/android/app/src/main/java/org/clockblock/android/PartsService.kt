@@ -3,7 +3,9 @@
 // the user turns it on, hears only from apps whose parts a rule names, and
 // asks only whether certain views are on screen and how large they are. Where
 // a budget counts videos, it also hears how far their list was scrolled (ADR
-// 0047). It decides nothing: ActivityService reports and enforces.
+// 0047). It decides nothing: ActivityService reports and enforces. Only what
+// is blocked and shares its screen with the rest of an app is covered here,
+// where its place on the screen is known (ADR 0049).
 
 package org.clockblock.android
 
@@ -30,6 +32,15 @@ class PartsService : AccessibilityService() {
     private var lastLook = 0L
     private var due = false
     private val unfamiliar = mutableMapOf<String, Int>()
+
+    /** Lists recognised by what was beside them, by app and section. */
+    private val known = mutableMapOf<String, MutableMap<String, Int>>()
+    private val tabLearner = TabLearner()
+
+    /** Parts that are blocked or ask for a pause now. */
+    private var shut: Map<String, Level> = emptyMap()
+    private lateinit var covers: Covers
+    private val again = Runnable { look() }
 
     /** Apps whose videos a budget counts. */
     private var videoApps: Set<String> = emptySet()
@@ -62,7 +73,10 @@ class PartsService : AccessibilityService() {
     }
 
     private val onCore: (CoreEvent) -> Unit = { e ->
-        if (e.method == "state.changed") worker.post(::learnWanted)
+        if (e.method == "state.changed") worker.post {
+            learnWanted()
+            if (Enforcement.app in wanted) look()
+        }
     }
 
     /** For what comes without an event, and to notice a changed app. */
@@ -78,6 +92,10 @@ class PartsService : AccessibilityService() {
         kept = prefs(this)
         thread = HandlerThread("clockblock-parts").apply { start() }
         worker = Handler(thread.looper)
+        covers = Covers(this) { target ->
+            Enforcement.service?.explain(target, if (shut[target] is Level.Friction) BlockActivity.PAUSE else BlockActivity.BLOCK)
+        }
+        Enforcement.parts = this
         host.listen(onCore)
         worker.post(::learnWanted)
         worker.post(loop)
@@ -116,8 +134,17 @@ class PartsService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    /** Another app came in front, or something of the system over it. */
+    fun frontChanged() {
+        if (!covers.any && shut.isEmpty()) return
+        // Off at once: covers lie over everything, also the next app.
+        if (Enforcement.app !in wanted) covers.show(emptyList()) else worker.post(again)
+    }
+
     override fun onDestroy() {
+        Enforcement.parts = null
         if (::worker.isInitialized) {
+            covers.show(emptyList())
             host.unlisten(onCore)
             thread.quitSafely()
             tell(null)
@@ -130,7 +157,12 @@ class PartsService : AccessibilityService() {
         try {
             val state = host.call("state.get")
             videoApps = state["video_apps"].arr.mapNotNull { it.str }.toSet()
-            wanted = Parts.wanted(state["app_sections"].arr.mapNotNull { it.str }, videoApps.toList())
+            val sections = state["app_sections"].arr.mapNotNull { it.str }
+            wanted = Parts.wanted(sections, videoApps.toList())
+            shut = sections.filter { Parts.part(it) != null }.associateWith {
+                val r = host.call("state.level", jobj("target" to jobj("kind" to "app", "platform_id" to it)))
+                if (r["bypassed"].bool == true) Level.Allow else levelOf(r["level"])
+            }.filterValues { it == Level.Block || it is Level.Friction }
         } catch (e: Exception) {
             Log.w(TAG, "state failed", e)
             return
@@ -155,11 +187,26 @@ class PartsService : AccessibilityService() {
         lastLook = SystemClock.elapsedRealtime()
         val root = rootInActiveWindow ?: return
         val app = root.packageName?.toString() ?: return
-        val known = Parts.apps[app]?.takeIf { app in wanted } ?: return
-        val window = Rect().also(root::getBoundsInScreen)
-        val shareOf = { view: String -> share(root, window, "$app:id/$view") }
-        val part = known.recognise(shareOf)
-        if (counts) watchVersion(app, part != null || known.familiar(shareOf))
+        val parts = Parts.apps[app]?.takeIf { app in wanted && app == Enforcement.app }
+        if (parts == null) {
+            // A finger on a cover makes that the active window.
+            if (app == packageName && Enforcement.app != app) return
+            // Something lies over the app, such as the notifications: no
+            // event tells when it is gone.
+            covers.show(emptyList())
+            if (shut.isNotEmpty() && Enforcement.app in wanted) again(AGAIN_MS)
+            return
+        }
+        val screen = Seen(root, app, parts.tabs)
+        val part = parts.recognise(screen, wanted[app].orEmpty(), known.getOrPut(app, ::mutableMapOf))
+        if (counts) watchVersion(app, part != null || parts.familiar(screen))
+        learnTab(app, part, screen)
+        cover(app, parts, part, screen)
+        // What is covered isn't used.
+        if (part?.covers == true && "$app/${part.section}" in shut) {
+            list = 0
+            return tell(null)
+        }
         val section = part?.section
             ?: wanted[app]?.firstOrNull()?.takeIf { app in Enforcement.partsLost && kept.getBoolean(STRICT, false) }
         val now = section?.let { app to it }
@@ -185,14 +232,67 @@ class PartsService : AccessibilityService() {
         return true
     }
 
-    private fun share(root: AccessibilityNodeInfo, window: Rect, id: String): Float {
-        val area = window.width().toFloat() * window.height()
-        if (area <= 0) return 0f
-        val r = Rect()
-        return root.findAccessibilityNodeInfosByViewId(id).filter { it.isVisibleToUser }.maxOfOrNull {
-            it.getBoundsInScreen(r)
-            if (r.intersect(window)) r.width() * r.height() / area else 0f
-        } ?: 0f
+    private fun again(ms: Long) {
+        worker.removeCallbacks(again)
+        worker.postDelayed(again, ms)
+    }
+
+    /** The window in front, by the names of its views: never what they show. */
+    private class Seen(private val root: AccessibilityNodeInfo, private val app: String, bar: String?) : Screen {
+        private val window = boxOf(root)
+
+        /** The largest view of that name on screen. */
+        private fun largest(view: String): Pair<AccessibilityNodeInfo, Box>? =
+            root.findAccessibilityNodeInfosByViewId("$app:id/$view").filter { it.isVisibleToUser }
+                .map { it to boxOf(it) }.maxByOrNull { it.second.area }
+
+        fun box(view: String): Box? = largest(view)?.second?.let {
+            Box(maxOf(it.left, window.left), maxOf(it.top, window.top), minOf(it.right, window.right), minOf(it.bottom, window.bottom))
+        }?.takeIf { it.area > 0 }
+
+        override fun share(view: String): Float = (box(view)?.area ?: 0) / window.area.coerceAtLeast(1).toFloat()
+
+        override fun which(view: String): Int = largest(view)?.first?.hashCode() ?: 0
+
+        /** The app's tabs, from the left. */
+        val tabs: List<AccessibilityNodeInfo> by lazy {
+            var n = bar?.let(::largest)?.first
+            while (n != null && n.childCount == 1) n = n.getChild(0)
+            n?.let { row -> (0 until row.childCount).mapNotNull(row::getChild) } ?: emptyList()
+        }
+        override val tab: Int? get() = tabs.indexOfFirst { it.isSelected }.takeIf { it >= 0 }
+    }
+
+    /** Remembers which tab opens a part, to hide it while that is blocked. */
+    private fun learnTab(app: String, part: Part?, screen: Seen) {
+        val opens = part?.takeIf { !it.covers }
+        val tab = tabLearner.saw(SystemClock.elapsedRealtime(), screen.tab, opens != null) ?: return
+        val key = "tab $app/${opens?.section}"
+        // Another number of tabs is another bar.
+        val seen = "$tab of ${screen.tabs.size}"
+        if (kept.getString(key, null) != seen) kept.edit().putString(key, seen).apply()
+    }
+
+    /** Covers what is blocked in the app in front, and the tabs that lead there. */
+    private fun cover(app: String, parts: AppParts, part: Part?, screen: Seen) {
+        val now = mutableListOf<Cover>()
+        val target = "$app/${part?.section}"
+        shut[target]?.takeIf { part?.covers == true }?.let { level ->
+            val whole = part?.views?.firstNotNullOfOrNull(screen::box) ?: return@let
+            val left = parts.over.mapNotNull(screen::box).fold(listOf(whole)) { boxes, hole -> boxes.flatMap { it - hole } }
+            val largest = left.maxByOrNull { it.area }
+            val text = if (level == Level.Block) "${part?.label} is blocked now.\nTap to see why." else "${part?.label} is paused.\nTap to open it."
+            left.mapTo(now) { Cover(it, target, if (it == largest) text else "") }
+        }
+        if (kept.getBoolean(HIDE_TABS, true)) for (p in parts.parts) {
+            val to = "$app/${p.section}"
+            if (p.covers || shut[to] != Level.Block) continue
+            val seen = kept.getString("tab $to", null)?.split(" of ")?.mapNotNull { it.toIntOrNull() } ?: continue
+            if (seen.size != 2 || seen[1] != screen.tabs.size) continue
+            // In front already: it is about to be left.
+            if (part != p) screen.tabs.getOrNull(seen[0])?.let { now += Cover(boxOf(it), to, "") }
+        }
+        covers.show(now)
     }
 
     /**
@@ -252,6 +352,13 @@ class PartsService : AccessibilityService() {
         private const val ARRIVES_MS = 1_000L
         private const val EVERY_MS = 2_000L
         private const val LOST_AFTER = 30
+        private const val AGAIN_MS = 500L
+
+        private fun boxOf(node: AccessibilityNodeInfo): Box =
+            Rect().also(node::getBoundsInScreen).let { Box(it.left, it.top, it.right, it.bottom) }
+
+        /** Cover the tab that leads to a blocked part. */
+        const val HIDE_TABS = "hide tabs"
 
         /** Treat an app whose parts got lost as if it were the part. */
         const val STRICT = "strict"

@@ -5,8 +5,8 @@ From the feature lists and parts of the source of
 [Curbox](https://github.com/curbox-app/curbox-android) and
 [Scrolless](https://github.com/duartebarbosadev/Scrolless), read on GitHub on
 2026-12-27. Nothing was run. The owner chose from the list the same day.
-**Built so far: Shorts, and earning time by time or by Anki cards on a computer.** Each part gets its ADR, or a place in one, before
-work starts.
+Each part gets its ADR, or a place in one; [Order](#order) says what is
+built.
 
 Budgets, limits and kinds of pause belong in the shared core, so the Mac has
 them too. Only detecting and covering parts of a screen is Android code.
@@ -18,10 +18,10 @@ them too. Only detecting and covering parts of a screen is Android code.
 | Block only short videos (Reels, Shorts, TikTok, Facebook, Snapchat) | all three | sections of apps | [ADR 0045](adr/0045-parts-of-android-apps.md) |
 | Keep videos friends send | Curbox, Scrolless | an exclusion below Reels | ADR 0045 |
 | Limit by number of videos, "just this one" | Curbox, Nudge | a budget in videos: built | [ADR 0047](adr/0047-budgets-by-number-of-videos.md) |
-| Hide part of a screen: a feed, a tab, stories | Curbox, Nudge (Reels tab) | a "hide" action: cover it, the rest stays usable | ADR 0045 |
+| Hide part of a screen: a feed, a tab, stories | Curbox, Nudge (Reels tab) | a blocked part that shares its screen is covered, the rest stays usable: built for YouTube's feed and buttons | [ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md) |
 | So much per hour, not per day | Scrolless | a budget with a shorter window; windows are named by their day today, so this changes the counters and sync | [budgets.md](budgets.md) |
 | Harder ways back in: hold, type a sentence, maths, QR code, NFC tag, ask a friend | Curbox, Nudge | kinds of `friction`: a sentence and codes are built. "Ask a friend" fits circles | [ADR 0048](adr/0048-harder-pauses.md) |
-| See yourself while waiting | Nudge | [below](#the-camera) | |
+| See yourself while waiting | Nudge | [below](#the-camera): built | [ADR 0048](adr/0048-harder-pauses.md) |
 | Other apps report progress | Curbox | [below](#other-apps-an-api), with earned time | |
 | Live counter, reminders after long use, widgets, times walked away | Nudge, Curbox | the Android app alone | |
 | Open a better app instead | Nudge | a button on the block screen; leads into earned time | |
@@ -34,20 +34,25 @@ made into a short video. Pictures of the screen could hold private messages.
 music app does; starting the user's own playlist with focus gives most of it.
 
 ## Order
-1. Reels and Shorts, then friends' videos.
+1. Reels and Shorts, then friends' videos: built for Shorts. Reels wait for a
+   look at a phone with an account.
 2. Budgets by number of videos, "just this one" included: built for Shorts
    ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)).
-3. Hiding feeds and tabs.
+3. Hiding feeds and tabs: built for YouTube
+   ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)).
 4. Harder ways back in: a sentence, codes and the camera are built
    ([ADR 0048](adr/0048-harder-pauses.md)).
 5. Counter, widgets and the rest.
 
-Earned time and the API have their own steps ([ADR 0046](adr/0046-earned-time-progress-api.md)).
+Earned time and the API have their own steps
+([ADR 0046](adr/0046-earned-time-progress-api.md)): built for time, and for Anki
+cards on a computer.
 
 ## The camera
-Built ([ADR 0048](adr/0048-harder-pauses.md)). The owner likes it. In Nudge, "Mirror" shows the front camera during the wait
-before a blocked app opens; a switch shows it behind every block screen; and a
-photo can be added when a timed session ends. The first two record nothing.
+Built ([ADR 0048](adr/0048-harder-pauses.md)). The owner likes it. In Nudge,
+"Mirror" shows the front camera during the wait before a blocked app opens; a
+switch shows it behind every block screen; and a photo can be added when a
+timed session ends. The first two record nothing.
 
 Proposed:
 - **A setting of each device, not of a rule**: "Show me the camera while I

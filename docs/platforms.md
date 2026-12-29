@@ -48,7 +48,9 @@ Scope and order: [ADR 0020](adr/0020-platform-scope.md).
 - **Parts of apps** ([ADR 0045](adr/0045-parts-of-android-apps.md)): a second
   accessibility service, off by default, recognises them by the names and sizes
   of views (`Parts.kt`). Names change with updates of the app. It also counts
-  videos, by scroll distances ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)).
+  videos, by scroll distances ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)),
+  and covers blocked parts that share their screen, such as a feed
+  ([ADR 0049](adr/0049-hiding-parts-that-share-a-screen.md)).
 - **Camera** ([ADR 0048](adr/0048-harder-pauses.md)): CameraX and ZXing, for
   codes and for seeing yourself during a pause. Optional.
 - **Push:** native WebSocket on enforced devices; UnifiedPush for others.

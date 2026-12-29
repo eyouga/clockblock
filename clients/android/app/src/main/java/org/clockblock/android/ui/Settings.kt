@@ -181,11 +181,12 @@ private fun PartsSection(m: ControlCenter) {
     val context = LocalContext.current
     val kept = remember { PartsService.prefs(context) }
     var strict by remember { mutableStateOf(kept.getBoolean(PartsService.STRICT, false)) }
+    var hideTabs by remember { mutableStateOf(kept.getBoolean(PartsService.HIDE_TABS, true)) }
     val lost = Enforcement.partsLost.map { AppCatalog.name(it) }
     SectionCard(
         "Parts of apps",
-        footer = "Lets a rule cover Shorts and leave the rest of YouTube alone. It needs an accessibility service of its own that may " +
-            "read the screen. Clockblock only asks it which views are there, in apps whose parts your rules name, and how " +
+        footer = "Lets a rule cover Shorts or the home feed and leave the rest of YouTube alone. It needs an accessibility service of its own that may " +
+            "read the screen. Clockblock only asks it which views are there and which tab is chosen, in apps whose parts your rules name, and how " +
             "far a list of videos was scrolled, where they count videos.",
     ) {
         NavRow(
@@ -197,6 +198,10 @@ private fun PartsSection(m: ControlCenter) {
             },
         ) { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         HorizontalDivider()
+        SwitchRow("Hide the button that leads to a blocked part", hideTabs) {
+            hideTabs = it
+            kept.edit().putBoolean(PartsService.HIDE_TABS, it).apply()
+        }
         SwitchRow("If an update breaks it, apply the rule to the whole app", strict) {
             strict = it
             kept.edit().putBoolean(PartsService.STRICT, it).apply()

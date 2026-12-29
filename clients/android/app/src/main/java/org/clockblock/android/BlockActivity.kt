@@ -95,6 +95,8 @@ class BlockActivity : ComponentActivity() {
     }
 
     private fun goHome() {
+        // Only a covered part is shut: the app is still there, behind this.
+        if (Parts.part(app)?.covers == true) return finish()
         startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         finish()
     }
@@ -195,7 +197,13 @@ private fun BlockScreen(app: String, mode: String, goHome: () -> Unit, openApp: 
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(32.dp))
-            Button(goHome, Modifier.fillMaxWidth()) { Text(if (pause) "Not now" else "Go to the home screen") }
+            Button(goHome, Modifier.fillMaxWidth()) { Text(
+                    when {
+                        pause -> "Not now"
+                        Parts.part(app)?.covers == true -> "Back to ${AppCatalog.name(Parts.app(app))}"
+                        else -> "Go to the home screen"
+                    },
+                ) }
             if (pause) {
                 task?.let { PauseTask(it, app, name, openApp) }
             } else {
