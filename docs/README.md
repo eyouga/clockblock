@@ -74,4 +74,4 @@ Read in this order:
 | [0043](adr/0043-history.md) | History: a detailed record, kept for as long as the admin and the user say (proposed; built but for the away log and the web page) |
 | [0044](adr/0044-alpha-releases.md) | Alpha releases: the Mac app, the APK and the extension as GitHub pre-releases (proposed) |
 | [0045](adr/0045-parts-of-android-apps.md) | Parts of Android apps: Reels, Shorts, videos from friends (Shorts built) |
-| [0046](adr/0046-earned-time-progress-api.md) | Earned time, and an API for other apps to report progress (earning by time is built) |
+| [0046](adr/0046-earned-time-progress-api.md) | Earned time, and an API for other apps to report progress (earning by time and by Anki cards is built) |

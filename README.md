@@ -92,6 +92,7 @@ mobile/            # UniFFI bindings of the core for Android (and iOS later)
 clients/macos/     # menu-bar helper (Swift): activity source + app enforcer
 clients/android/   # Android app (Kotlin, Compose): control center + enforcer
 clients/browser/   # WebExtension (Firefox family): activity source + domain enforcer
+clients/anki/      # Anki add-on: cards earn time
 scripts/           # install scripts
 docs/              # the design (source of truth)
 ```

@@ -60,6 +60,7 @@ impl From<EngineError> for ApiError {
             EngineError::Bundle(m)
             | EngineError::Bypass(m)
             | EngineError::Test(m)
+            | EngineError::Progress(m)
             | EngineError::Timeline(m) => ApiError::new(codes::REFUSED, m),
             EngineError::NotFound(m) => ApiError::new(codes::NOT_FOUND, m),
             EngineError::Dev(m) => ApiError::new(codes::REFUSED, m),
@@ -192,6 +193,35 @@ pub fn call(engine: &mut Engine, method: &str, params: &Value) -> Result<Reply, 
                     Vec::new()
                 },
             }
+        }
+        // Results of other apps (ADR 0046). `progress.ask` and
+        // `progress.report` are for the apps; the others for the user.
+        "progress.ask" => {
+            let text = |k: &str| params[k].as_str().unwrap_or_default().to_owned();
+            let (source, name, unit) = (text("source"), text("name"), text("unit"));
+            let token = engine.progress_ask(&source, &name, &unit)?;
+            Reply {
+                result: json!({ "token": token }),
+                events: vec![Event::notice(&Notice::ProgressAsked { source, name, unit })],
+            }
+        }
+        "progress.report" => {
+            let text = |k: &str| params[k].as_str().unwrap_or_default();
+            let ids: Vec<String> = match &params["ids"] {
+                Value::Null => Vec::new(),
+                v => serde_json::from_value(v.clone()).map_err(bad)?,
+            };
+            let r = engine.progress_report(text("source"), text("token"), &ids)?;
+            Reply::just(to_json(&r))
+        }
+        "progress.list" => Reply::just(to_json(&engine.progress_apps()?)),
+        "progress.approve" => {
+            let source = params["source"].as_str().unwrap_or_default();
+            Reply::just(to_json(&engine.progress_approve(source)?))
+        }
+        "progress.remove" => {
+            engine.progress_remove(params["source"].as_str().unwrap_or_default())?;
+            Reply::just(json!({}))
         }
         "state.get" => Reply::just(to_json(engine.desired_state())),
         "state.level" => {

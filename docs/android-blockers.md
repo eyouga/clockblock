@@ -5,7 +5,7 @@ From the feature lists and parts of the source of
 [Curbox](https://github.com/curbox-app/curbox-android) and
 [Scrolless](https://github.com/duartebarbosadev/Scrolless), read on GitHub on
 2026-12-27. Nothing was run. The owner chose from the list the same day.
-**Built so far: Shorts, and earning time by time.** Each part gets its ADR, or a place in one, before
+**Built so far: Shorts, and earning time by time or by Anki cards on a computer.** Each part gets its ADR, or a place in one, before
 work starts.
 
 Budgets, limits and kinds of pause belong in the shared core, so the Mac has

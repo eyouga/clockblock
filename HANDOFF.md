@@ -25,6 +25,8 @@ offers premade categories.
   (screen time, rules editor, change history; ADR 0032). `build.sh`, no
   Xcode needed. `clockblock-helper --open` shows the window at launch.
 - `clients/browser/`: Zen/Firefox extension (`build.sh` → unsigned .xpi).
+- `clients/anki/`: Anki add-on, reports cards done (ADR 0046; `build.sh` →
+  .ankiaddon).
 - `scripts/install-macos.sh`: build and install for the current user
   (`--dev`: with dev mode, ADR 0036; Android: `-Pclockblock.dev=true`).
 - `mobile/`: UniFFI crate `clockblock-mobile` (`Core.open`, `call`, `tick`,

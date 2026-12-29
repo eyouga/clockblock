@@ -1,4 +1,6 @@
 /target
 clients/macos/build/
 clients/browser/build/
+clients/anki/build/
+__pycache__/
 /.dev/

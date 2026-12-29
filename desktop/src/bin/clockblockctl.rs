@@ -128,6 +128,12 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<SyncAction>,
     },
+    /// Apps that report results, such as Anki's cards, so that rules can give
+    /// time for them.
+    Apps {
+        #[command(subcommand)]
+        action: Option<AppsAction>,
+    },
     /// Recent audit log entries.
     Log {
         #[arg(short, default_value_t = 20)]
@@ -157,6 +163,14 @@ enum SyncAction {
         #[arg(long, short)]
         yes: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum AppsAction {
+    /// Let an app that asked report its results. Waits like a looser rule.
+    Allow { source: String },
+    /// Refuse or disconnect an app. What it earned stays.
+    Remove { source: String },
 }
 
 #[derive(Subcommand)]
@@ -314,6 +328,13 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::History {
             action: Some(HistoryAction::Off),
         } => ("history.configure", json!({ "detail": "off" })),
+        Cmd::Apps { action: None } => ("progress.list", json!({})),
+        Cmd::Apps {
+            action: Some(AppsAction::Allow { source }),
+        } => ("progress.approve", json!({ "source": source })),
+        Cmd::Apps {
+            action: Some(AppsAction::Remove { source }),
+        } => ("progress.remove", json!({ "source": source })),
         Cmd::Export => ("bundle.export", json!({})),
         Cmd::Pending => ("pending.list", json!({})),
         Cmd::Cancel { id } => ("pending.cancel", json!({ "id": id })),
@@ -408,6 +429,19 @@ fn with_daemon(cmd: Cmd, raw: bool) -> Res<()> {
         Cmd::Apply { .. } => print_apply(&v),
         Cmd::Timeline { .. } => print_timeline(&v),
         Cmd::History { .. } => print_history(&v),
+        Cmd::Apps { action: None } => {
+            let all = v.as_array().cloned().unwrap_or_default();
+            if all.is_empty() {
+                println!("No app has asked to report results.");
+            }
+            all.iter().for_each(print_app);
+        }
+        Cmd::Apps {
+            action: Some(AppsAction::Allow { .. }),
+        } => print_app(&v),
+        Cmd::Apps {
+            action: Some(AppsAction::Remove { source }),
+        } => println!("Removed {source}."),
         Cmd::Export => print!("{}", v["text"].as_str().unwrap_or("")),
         Cmd::Pending => print_pending(&v),
         Cmd::Cancel { id } => println!("Withdrawn: pending change #{id}."),
@@ -712,14 +746,17 @@ fn print_status(v: &Value) {
             }
             for e in b["earning"].as_array().into_iter().flatten() {
                 let n = |k: &str| e[k].as_u64().unwrap_or(0);
+                let every = n("every").max(1);
+                let toward = match e["unit"].as_str() {
+                    Some(unit) => format!("{} of {every} {unit}", n("done") % every),
+                    None => format!("{} of {}", dur(n("done") % every), dur(every)),
+                };
                 println!(
-                    "  {:<28} {:>6} earned with {}, at most {} ({} of {} toward the next {})",
+                    "  {:<28} {:>6} earned with {}, at most {} ({toward} toward the next {})",
                     "",
                     dur(n("earned_secs")),
                     e["name"].as_str().unwrap_or(""),
                     dur(n("at_most_secs")),
-                    dur(n("done_secs") % n("every_secs").max(1)),
-                    dur(n("every_secs")),
                     dur(n("gives_secs")),
                 );
             }
@@ -1007,6 +1044,33 @@ fn print_apply(v: &Value) {
         print_pending_rows(&v["pending"]);
     }
     println!("Unchanged: {}", v["unchanged"]);
+}
+
+fn local_time(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).map_or_else(String::new, |d| {
+        d.with_timezone(&chrono::Local)
+            .format("%d %b %H:%M")
+            .to_string()
+    })
+}
+
+fn print_app(a: &Value) {
+    let source = a["source"].as_str().unwrap_or("");
+    let state = match a["counts_from_ms"].as_i64() {
+        None => format!("asks; allow it: clockblockctl apps allow {source}"),
+        Some(ms) if ms > chrono::Local::now().timestamp_millis() => {
+            format!("allowed, counts from {}", local_time(ms))
+        }
+        Some(_) => match a["last_ms"].as_i64() {
+            Some(ms) => format!("allowed, last reported {}", local_time(ms)),
+            None => "allowed, nothing reported yet".to_owned(),
+        },
+    };
+    println!(
+        "  {source:<12} {}: {}  {state}",
+        a["name"].as_str().unwrap_or(""),
+        a["unit"].as_str().unwrap_or("")
+    );
 }
 
 fn print_pending(v: &Value) {

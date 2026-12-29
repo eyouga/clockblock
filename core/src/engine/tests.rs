@@ -1031,7 +1031,7 @@ fn useful_time_opens_a_used_up_budget_again() {
     t.spend(9 * MIN, SourceKind::App, std::slice::from_ref(&anki));
     let b = t.engine.status().budgets[0].clone();
     assert_eq!((b.limit_secs, b.earned_secs), (30 * 60, 0));
-    assert_eq!(b.earning[0].done_secs, 9 * 60);
+    assert_eq!(b.earning[0].done, 9 * 60);
     assert!(b.earning[0].counting);
     assert_eq!(t.level(&bsky()), Level::Block);
 
@@ -1059,6 +1059,7 @@ fn useful_time_opens_a_used_up_budget_again() {
             budget: "Social 30 min/day".into(),
             earned_secs: 300,
             left_secs: Some(300),
+            full: false,
         }]
     );
     assert_eq!(t.level(&bsky()), Level::Warn);
@@ -1077,4 +1078,131 @@ fn useful_time_opens_a_used_up_budget_again() {
     t.engine.tick().unwrap();
     let b = t.engine.status().budgets[0].clone();
     assert_eq!((b.limit_secs, b.earned_secs), (30 * 60, 0));
+}
+
+const CARDS: &str = "
+  - id: anki
+    name: Anki
+    type: earning
+    spec: { budget: social-daily, results: { source: anki, unit: cards }, every: 20, gives: 5m, at_most: 10m }
+";
+
+fn ids(from: u32, to: u32) -> Vec<String> {
+    (from..to).map(|n| format!("r{n}")).collect()
+}
+
+/// 20 cards give 5 minutes, once the user let Anki report (ADR 0046).
+#[test]
+fn results_of_an_approved_app_earn_time() {
+    let mut t = T::with(&format!("{}{CARDS}", BUNDLE.trim_end()));
+    let token = t.engine.progress_ask("anki", "Anki", "Cards").unwrap();
+    let report =
+        |t: &mut T, token: &str, ids: &[String]| t.engine.progress_report("anki", token, ids);
+    // Not approved: nothing counts, and nothing is lost.
+    let r = report(&mut t, &token, &ids(0, 5)).unwrap();
+    assert_eq!((r.approved, r.counted), (false, 0));
+    assert!(report(&mut t, "cbp_other", &ids(0, 5)).is_err());
+    assert!(t.engine.progress_report("duolingo", &token, &[]).is_err());
+
+    // Approving waits, as the rule itself does.
+    let a = t.engine.progress_approve("anki").unwrap();
+    assert_eq!(a.counts_from_ms, Some(START + 24 * 3_600_000));
+    let r = report(&mut t, &token, &ids(0, 5)).unwrap();
+    assert_eq!((r.approved, r.counted), (true, 0));
+    // Asking again would take over its name.
+    assert!(t.engine.progress_ask("anki", "Anki", "cards").is_err());
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    t.engine.tick().unwrap();
+
+    let r = report(&mut t, &token, &ids(0, 14)).unwrap();
+    assert_eq!(r.counted, 14);
+    assert_eq!(
+        r.toward,
+        [Toward {
+            done: 14,
+            every: 20,
+            full: false
+        }]
+    );
+    // Sent twice, counted once.
+    assert_eq!(report(&mut t, &token, &ids(0, 14)).unwrap().counted, 0);
+    assert!(t.engine.tick().unwrap().notices.is_empty());
+    let e = t.engine.status().budgets[0].earning[0].clone();
+    assert_eq!((e.done, e.every, e.earned_secs), (14, 20, 0));
+    assert_eq!(e.unit.as_deref(), Some("cards"));
+
+    assert_eq!(report(&mut t, &token, &ids(10, 25)).unwrap().counted, 11);
+    let notices = t.engine.tick().unwrap().notices;
+    let [
+        Notice::Earned {
+            earned_secs: 300,
+            left_secs: Some(left),
+            full: false,
+            ..
+        },
+    ] = notices[..]
+    else {
+        panic!("{notices:?}")
+    };
+    assert_eq!(left, 35 * 60);
+    // 40 cards are the most that earn anything.
+    let r = report(&mut t, &token, &ids(25, 200)).unwrap();
+    assert!(r.toward[0].full);
+    let notices = t.engine.tick().unwrap().notices;
+    assert!(matches!(notices[..], [Notice::Earned { full: true, .. }]));
+    assert_eq!(t.engine.status().budgets[0].limit_secs, 40 * 60);
+
+    // Removed: its token is worth nothing, what it earned stays, and coming
+    // back doesn't count the same results again.
+    t.engine.progress_remove("anki").unwrap();
+    assert!(report(&mut t, &token, &ids(300, 301)).is_err());
+    assert_eq!(t.engine.status().budgets[0].limit_secs, 40 * 60);
+    let token = t.engine.progress_ask("anki", "Anki", "cards").unwrap();
+    t.engine.progress_approve("anki").unwrap();
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    t.engine.tick().unwrap();
+    assert_eq!(report(&mut t, &token, &ids(0, 200)).unwrap().counted, 0);
+    assert_eq!(report(&mut t, &token, &ids(200, 220)).unwrap().counted, 20);
+    assert_eq!(t.engine.status().budgets[0].limit_secs, 35 * 60);
+}
+
+#[test]
+fn asking_to_report_is_bounded() {
+    let mut t = T::with(BUNDLE);
+    for bad in [
+        ("Anki", "Anki", "cards"),
+        ("anki", "", "cards"),
+        ("anki", "Anki", " "),
+    ] {
+        assert!(
+            t.engine.progress_ask(bad.0, bad.1, bad.2).is_err(),
+            "{bad:?}"
+        );
+    }
+    // Asking again before the answer replaces the token.
+    let old = t.engine.progress_ask("app-0", "App", "things").unwrap();
+    let new = t.engine.progress_ask("app-0", "App", "things").unwrap();
+    assert!(t.engine.progress_report("app-0", &old, &[]).is_err());
+    assert!(t.engine.progress_report("app-0", &new, &[]).is_ok());
+    for i in 1..5 {
+        let source = format!("app-{i}");
+        t.engine.progress_ask(&source, "App", "things").unwrap();
+    }
+    assert!(t.engine.progress_ask("app-5", "App", "things").is_err());
+    assert!(
+        t.engine
+            .progress_report("app-0", &new, &ids(0, 1001))
+            .is_err()
+    );
+    // Another unit than the rule's is another thing.
+    let mut t = T::with(&format!("{}{CARDS}", BUNDLE.trim_end()));
+    let token = t.engine.progress_ask("anki", "Anki", "decks").unwrap();
+    t.engine.progress_approve("anki").unwrap();
+    t.clock.advance(Duration::from_secs(24 * 3600));
+    t.engine.tick().unwrap();
+    let r = t
+        .engine
+        .progress_report("anki", &token, &ids(0, 20))
+        .unwrap();
+    assert_eq!((r.counted, r.toward.len()), (20, 0));
 }

@@ -262,15 +262,17 @@ fun targetRef(t: JsonElement): JsonElement =
 fun usedElsewhere(b: JsonElement): String? =
     b["elsewhere_secs"].long?.takeIf { it >= 60 }?.let { humanDuration(it) }
 
-/** "+10 min · 4 min of 10 min toward 5 min more", for one of a budget's `earning`. */
+/** "+10 min · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…", for one of a budget's `earning`. */
 fun earningText(e: JsonElement): String {
     fun n(k: String) = e[k].long ?: 0
     val earned = n("earned_secs")
-    val every = maxOf(1, n("every_secs"))
+    val every = maxOf(1, n("every"))
+    val done = n("done") % every
     val have = if (earned > 0) "+${humanDuration(earned)}" else null
     if (earned >= n("at_most_secs")) return "$have · all there is to earn"
     val more = minOf(n("gives_secs"), n("at_most_secs") - earned)
-    val next = "${humanDuration(n("done_secs") % every)} of ${humanDuration(every)} toward ${humanDuration(more)} more"
+    val toward = e["unit"].str?.let { "$done of $every $it" } ?: "${humanDuration(done)} of ${humanDuration(every)}"
+    val next = "$toward toward ${humanDuration(more)} more"
     return listOfNotNull(have, next).joinToString(" · ")
 }
 

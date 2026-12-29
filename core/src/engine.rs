@@ -34,10 +34,12 @@ use crate::store::{
 };
 
 mod history;
+mod progress;
 mod screentime;
 mod sync;
 mod timeline;
 pub use history::{Device, HISTORY_EVERY, HistoryOutgoing, HistoryReport, HistoryStatus};
+pub use progress::{ProgressApp, ProgressReport, Toward};
 pub use sync::{
     Enrollment, MAX_BACKOFF, Outgoing, SYNC_EVERY, SyncOutcome, SyncReport, SyncStatus,
     clean_server_url,
@@ -59,6 +61,8 @@ pub enum EngineError {
     Test(String),
     #[error("{0}")]
     Timeline(String),
+    #[error("{0}")]
+    Progress(String),
     #[error("{0}")]
     NotFound(String),
     /// A developer tool used outside dev mode, or in a build without it.
@@ -147,6 +151,14 @@ pub enum Notice {
         earned_secs: u64,
         /// Time left on the budget now.
         left_secs: Option<u64>,
+        /// Nothing more to earn until the budget's next window.
+        full: bool,
+    },
+    /// An app asks to report results: approve or remove it (ADR 0046).
+    ProgressAsked {
+        source: String,
+        name: String,
+        unit: String,
     },
     /// A pending change took effect.
     ChangeApplied {
@@ -355,15 +367,19 @@ pub struct BudgetStatus {
     pub counting: bool,
 }
 
-/// An earning rule in its budget's current window: every `every_secs` give
-/// `gives_secs`, up to `at_most_secs`.
+/// An earning rule in its budget's current window: every `every` give
+/// `gives_secs`, up to `at_most_secs`. `done` and `every` are seconds, or
+/// results if there is a `unit`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct EarningStatus {
     pub rule: String,
     pub name: String,
-    /// Useful time so far, on every device of the account.
-    pub done_secs: u64,
-    pub every_secs: u64,
+    /// So far, on every device of the account.
+    pub done: u64,
+    pub every: u64,
+    /// `cards`, for results another app reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
     pub gives_secs: u64,
     pub earned_secs: u64,
     pub at_most_secs: u64,
@@ -485,6 +501,8 @@ pub struct Engine {
     budget_levels: HashMap<LineageId, Level>,
     /// What each earning rule had given at the last tick.
     earned: HashMap<WindowKey, Duration>,
+    /// Earning rules an app reported results for since the last tick.
+    earning_here: BTreeSet<LineageId>,
     sync_clock: sync::SyncClock,
     history_clock: history::HistoryClock,
     recorder: timeline::Recorder,
@@ -553,6 +571,7 @@ impl Engine {
             },
             budget_levels: HashMap::new(),
             earned: HashMap::new(),
+            earning_here: BTreeSet::new(),
             sync_clock: sync::SyncClock::default(),
             history_clock: history::HistoryClock::default(),
             recorder,
@@ -943,6 +962,7 @@ impl Engine {
         let keep_from = self.today() - self.config.screen_time_days as i32 + 1;
         if keep_from > self.pruned_before {
             self.store.prune_screen_time(keep_from)?;
+            self.forget_progress()?;
             self.pruned_before = keep_from;
         }
         self.flush_detail()?;
@@ -990,6 +1010,7 @@ impl Engine {
 
     /// Said on the device where it is earned.
     fn earned_notices(&mut self, now: Timestamp) -> Vec<Notice> {
+        let here = std::mem::take(&mut self.earning_here);
         let earned = self.earnings(now);
         let before = std::mem::replace(&mut self.earned, earned);
         let more: Vec<(LineageId, Duration)> = self
@@ -1012,10 +1033,14 @@ impl Engine {
                         OutcomeDetail::Budget { left, .. } => left,
                         _ => None,
                     };
-                    rs.earning_for(&b.def.id).map(move |(r, _)| (r, b, left))
+                    let w = rs.count_window(b, ctx).unwrap_or_default();
+                    rs.earning_for(&b.def.id).map(move |(r, e)| {
+                        let full = e.earned((ctx.usage)(r.lineage, w)) >= e.at_most;
+                        (r, b, left, full)
+                    })
                 })
-                .filter(|(r, ..)| counting.contains(&r.lineage))
-                .filter_map(|(r, b, left)| {
+                .filter(|(r, ..)| counting.contains(&r.lineage) || here.contains(&r.lineage))
+                .filter_map(|(r, b, left, full)| {
                     let (_, d) = more.iter().find(|(l, _)| *l == r.lineage)?;
                     Some(Notice::Earned {
                         rule: r.def.id.clone(),
@@ -1023,6 +1048,7 @@ impl Engine {
                         budget: b.def.label().to_owned(),
                         earned_secs: d.as_secs(),
                         left_secs: left.map(|l| l.as_secs()),
+                        full,
                     })
                 })
                 .collect()
@@ -1243,15 +1269,18 @@ impl Engine {
                         .earning_for(&r.def.id)
                         .map(|(e, spec)| {
                             let done = (ctx.usage)(e.lineage, window);
+                            let unit = spec.results.as_ref().map(|r| r.unit.clone());
+                            let shown = |ms: u64| if unit.is_some() { ms } else { ms / 1000 };
                             EarningStatus {
                                 rule: e.def.id.clone(),
                                 name: e.def.label().to_owned(),
-                                done_secs: done.as_secs(),
-                                every_secs: spec.every.as_secs(),
+                                done: shown(done.as_millis() as u64),
+                                every: shown(spec.every.counted()),
                                 gives_secs: spec.gives.as_secs(),
                                 earned_secs: spec.earned(done).as_secs(),
                                 at_most_secs: spec.at_most.as_secs(),
                                 counting: counting.contains(&e.lineage),
+                                unit,
                             }
                         })
                         .collect();

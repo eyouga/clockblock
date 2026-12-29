@@ -83,7 +83,7 @@ struct RuleRow: View {
                 }
             }
             Spacer()
-            if (spec["targets"].array + spec["allow_only"].array).isEmpty && r["type"].string != "focus" {
+            if (spec["targets"].array + spec["allow_only"].array).isEmpty && r["type"].string != "focus" && spec["results"].isNull {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("No target yet")
             }
             if m.pending(kind: "rule", id: id) != nil {
@@ -109,7 +109,11 @@ struct RuleRow: View {
         case "exception": return "lifts rules for \(what)"
         case "earning":
             let d = { (k: String) in humanDuration(parseDuration(spec[k].string ?? "") ?? 0) }
-            return "\(d("every")) give \(d("gives")) on \(m.budgetName(spec["budget"].string)) · \(what)"
+            let gives = "give \(d("gives")) on \(m.budgetName(spec["budget"].string))"
+            if let source = spec["results"]["source"].string {
+                return "\(spec["every"].int ?? 0) \(spec["results"]["unit"].string ?? "results") \(gives) · \(m.progressName(source))"
+            }
+            return "\(d("every")) \(gives) · \(what)"
         default: return what
         }
     }
@@ -282,16 +286,53 @@ struct FocusFields: View {
     }
 }
 
-/// Useful time that gives time on a budget (ADR 0046).
+/// "20 cards": typed, or in steps of 5.
+struct CountStepper: View {
+    let title: String
+    let unit: String
+    @Binding var count: Int
+    @State private var text = ""
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                TextField("Number", text: $text)
+                    .labelsHidden()
+                    .frame(width: 80)
+                    .multilineTextAlignment(.trailing)
+                    .onSubmit { commit() }
+                    .onAppear { text = String(count) }
+                    .onChange(of: count) { _, v in text = String(v) }
+                Stepper("", onIncrement: { count = (count / 5 + 1) * 5 }, onDecrement: { count = max(1, (count - 1) / 5 * 5) })
+                    .labelsHidden()
+                Text(unit).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+            }
+        }
+        .onDisappear { commit() }
+    }
+
+    private func commit() {
+        if let n = Int(text), n > 0 { count = n } else { text = String(count) }
+    }
+}
+
+/// Something useful that gives time on a budget (ADR 0046).
 struct EarningFields: View {
     @EnvironmentObject var m: ControlCenter
     let id: String
     @Binding var spec: JSON
 
     var body: some View {
-        TargetsEditor(title: "Time spent on", footer: "Time on any of these, on any device, adds up.",
-                      targets: $spec.field("targets"))
+        if spec["results"].isNull {
+            TargetsEditor(title: "Time spent on", footer: "Time on any of these, on any device, adds up.",
+                          targets: $spec.field("targets"))
+        }
         Section("Gives time") {
+            if choices.count > 1 {
+                Picker("Earned with", selection: Binding<JSON>(get: { spec["results"] }, set: { setResults($0) })) {
+                    ForEach(choices, id: \.self) { Text(title($0)).tag($0) }
+                }
+            }
             if m.budgetIds.isEmpty {
                 Text("Add a budget first: earned time raises its limit.").foregroundStyle(.secondary)
             } else {
@@ -302,12 +343,46 @@ struct EarningFields: View {
                     ForEach(m.budgetIds, id: \.self) { Text(m.ruleName($0)).tag($0) }
                 }
             }
-            DurationStepper(title: "Every", seconds: $spec.seconds("every", default: 600))
+            if let unit = spec["results"]["unit"].string {
+                CountStepper(title: "Every", unit: unit, count: Binding(
+                    get: { spec["every"].int ?? 20 },
+                    set: { if !spec["results"].isNull { spec["every"] = .int($0) } }))
+            } else {
+                // Both write once more when they disappear: not over the other's.
+                DurationStepper(title: "Every", seconds: Binding(
+                    get: { $spec.seconds("every", default: 600).wrappedValue },
+                    set: { if spec["results"].isNull { spec["every"] = .string(durationText($0)) } }))
+            }
             DurationStepper(title: "Gives", seconds: $spec.seconds("gives", default: 300))
             DurationStepper(title: "At most", seconds: $spec.seconds("at_most", default: 1800))
             Text("It lasts as long as the budget's day or week, and only raises that budget: schedules, focus and other budgets still hold.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// Time (null), the approved apps, and what the rule has now: its app may
+    /// be connected to another device only.
+    private var choices: [JSON] {
+        var c: [JSON] = [.null]
+        for a in m.progressApps where a["approved"].bool == true { c.append(["source": a["source"], "unit": a["unit"]]) }
+        if !c.contains(spec["results"]) { c.append(spec["results"]) }
+        return c
+    }
+
+    private func title(_ r: JSON) -> String {
+        guard let source = r["source"].string else { return "Time in apps and on websites" }
+        return "\(m.progressName(source)): \(r["unit"].string ?? "results")"
+    }
+
+    private func setResults(_ r: JSON) {
+        guard r != spec["results"] else { return }
+        if r.isNull {
+            spec["every"] = "10m"
+        } else if spec["results"].isNull {
+            spec["targets"] = []
+            spec["every"] = 20
+        }
+        spec["results"] = r
     }
 }
 

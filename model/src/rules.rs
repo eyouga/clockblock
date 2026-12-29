@@ -272,18 +272,51 @@ impl ExceptionLevel {
     }
 }
 
-/// Useful time gives time on a budget
+/// Results another app reports, such as Anki's cards.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultsRef {
+    /// The app, by the name it was approved under: `anki`.
+    pub source: String,
+    /// What it counts, in the plural: `cards`.
+    pub unit: String,
+}
+
+/// `10m` of time, or `20` results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum Amount {
+    Results(u32),
+    Time(#[serde(with = "duration_text::as_text")] Duration),
+}
+
+impl Amount {
+    /// In the unit counters keep: milliseconds, or results.
+    pub fn counted(self) -> u64 {
+        match self {
+            Amount::Results(n) => u64::from(n),
+            Amount::Time(d) => u64::try_from(d.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// Something useful gives time on a budget
 /// ([ADR 0046](../../docs/adr/0046-earned-time-progress-api.md)): every
-/// `every` spent on `targets` raises the limit of `budget` by `gives`, up to
-/// `at_most` in one window of that budget.
+/// `every` of time on `targets`, or of `results`, raises the limit of
+/// `budget` by `gives`, up to `at_most` in one window of that budget.
+///
+/// Its counter is a budget's; for results, it holds one millisecond for each.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EarningSpec {
     /// The budget's bundle id. Without such a budget, nothing is earned.
     pub budget: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<TargetRef>,
-    #[serde(with = "duration_text::as_text")]
-    pub every: Duration,
+    /// Instead of `targets`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<ResultsRef>,
+    pub every: Amount,
     #[serde(with = "duration_text::as_text")]
     pub gives: Duration,
     #[serde(with = "duration_text::as_text")]
@@ -296,9 +329,9 @@ const EARNING_MIN: Duration = Duration::from_secs(60);
 const EARNING_MAX: Duration = Duration::from_secs(7 * 24 * 3600);
 
 impl EarningSpec {
-    /// Time earned by `done` of useful time in one window.
-    pub fn earned(&self, done: Duration) -> Duration {
-        let times = done.as_millis() / self.every.as_millis().max(1);
+    /// Time earned by what was counted in one window.
+    pub fn earned(&self, counted: Duration) -> Duration {
+        let times = counted.as_millis() / u128::from(self.every.counted().max(1));
         let ms = times.saturating_mul(self.gives.as_millis());
         self.at_most
             .min(Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX)))
@@ -451,7 +484,12 @@ impl RuleDef {
                 "rule id {id:?}: use 1-64 lower-case letters, digits, '-' or '_'"
             ));
         }
-        if self.spec.target_refs().is_empty() && self.spec.kind() != RuleKind::Focus {
+        let without = match &self.spec {
+            RuleSpec::Focus(_) => true,
+            RuleSpec::Earning(e) => e.results.is_some(),
+            _ => false,
+        };
+        if self.spec.target_refs().is_empty() && !without {
             return Err(format!("rule {id}: needs at least one target"));
         }
         for t in self.spec.target_refs() {
@@ -484,10 +522,31 @@ impl RuleDef {
                 if !valid_id(&e.budget) {
                     return Err(format!("rule {id}: `budget` needs the id of a budget rule"));
                 }
-                if [e.every, e.gives, e.at_most]
-                    .iter()
-                    .any(|d| *d < EARNING_MIN)
-                {
+                match (&e.results, e.every) {
+                    (None, Amount::Time(_)) => {}
+                    (Some(r), Amount::Results(n)) => {
+                        if !e.targets.is_empty() {
+                            return Err(format!(
+                                "rule {id}: earns by `targets` or by `results`, not both"
+                            ));
+                        }
+                        if !valid_id(&r.source) || r.unit.trim().is_empty() || n == 0 {
+                            return Err(format!(
+                                "rule {id}: `results` needs a source and a unit, and `every` at least 1"
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "rule {id}: `every` is a time with `targets`, a number with `results`"
+                        ));
+                    }
+                }
+                let time = match e.every {
+                    Amount::Time(d) => d,
+                    Amount::Results(_) => EARNING_MIN,
+                };
+                if [time, e.gives, e.at_most].iter().any(|d| *d < EARNING_MIN) {
                     return Err(format!(
                         "rule {id}: `every`, `gives` and `at_most` are a minute or more"
                     ));

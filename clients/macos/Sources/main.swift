@@ -190,7 +190,11 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "earned":
             let left = (n["left_secs"] as? Int).map { " \(dur($0)) left." } ?? ""
             Toast.show("+\(dur(n["earned_secs"] as? Int ?? 0)) on \(n["budget"] as? String ?? "a budget")",
-                       "Earned with \(n["name"] as? String ?? "useful time").\(left)")
+                       "Earned with \(n["name"] as? String ?? "useful time").\(left)"
+                           + (n["full"] as? Bool == true ? " That is all there is to earn for now." : ""))
+        case "progress_asked":
+            Toast.show("\(n["name"] as? String ?? "An app") wants to report \(n["unit"] as? String ?? "results")",
+                       "So they can earn time. Allow or refuse it in clockblock's settings.")
         case "change_applied":
             Toast.show("Rule change applied", n["summary"] as? String ?? "")
         case "bypass_started":

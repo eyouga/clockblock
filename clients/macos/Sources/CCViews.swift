@@ -281,14 +281,16 @@ func usedElsewhere(_ budget: JSON) -> String? {
     return humanDuration(secs)
 }
 
-/// "+10 min · 4 min of 10 min toward 5 min more", for one of a budget's `earning`.
+/// "+10 min · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…",
+/// for one of a budget's `earning`.
 func earningText(_ e: JSON) -> String {
     let n = { (k: String) in e[k].int ?? 0 }
-    let earned = n("earned_secs"), every = max(1, n("every_secs"))
+    let earned = n("earned_secs"), every = max(1, n("every")), done = n("done") % every
     let have = earned > 0 ? "+\(humanDuration(earned))" : nil
     if earned >= n("at_most_secs") { return "\(have ?? "") · all there is to earn" }
     let more = min(n("gives_secs"), n("at_most_secs") - earned)
-    let next = "\(humanDuration(n("done_secs") % every)) of \(humanDuration(every)) toward \(humanDuration(more)) more"
+    let toward = e["unit"].string.map { "\(done) of \(every) \($0)" } ?? "\(humanDuration(done)) of \(humanDuration(every))"
+    let next = "\(toward) toward \(humanDuration(more)) more"
     return [have, next].compactMap { $0 }.joined(separator: " · ")
 }
 

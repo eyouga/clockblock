@@ -103,6 +103,9 @@ final class ControlCenter: ObservableObject {
     /// `dev.get`: whether this build has dev mode (ADR 0036).
     @Published var devAvailable = false
 
+    /// Apps that report results, or ask to (ADR 0046).
+    @Published var progressApps: [JSON] = []
+
     init(client: DaemonClient) {
         self.client = client
     }
@@ -122,6 +125,7 @@ final class ControlCenter: ObservableObject {
         refreshScreen()
         refreshTimelineSettings()
         refreshSharing()
+        refreshProgress()
         client.call("dev.get") { [weak self] r in
             if case .success(let v) = r { self?.devAvailable = JSON(v)["available"].bool == true }
         }
@@ -150,6 +154,24 @@ final class ControlCenter: ObservableObject {
     func refreshStatus() {
         client.call("status") { [weak self] r in
             if case .success(let v) = r { self?.status = JSON(v) }
+        }
+    }
+
+    func refreshProgress() {
+        client.call("progress.list") { [weak self] r in
+            if case .success(let v) = r { self?.progressApps = JSON(v).array }
+        }
+    }
+
+    func progressName(_ source: String) -> String {
+        progressApps.first { $0["source"].string == source }?["name"].string ?? source
+    }
+
+    /// `progress.approve` or `progress.remove`.
+    func progress(_ method: String, _ source: String) {
+        client.call(method, ["source": source]) { [weak self] r in
+            if case .failure(let e) = r { self?.errorMessage = e.description }
+            self?.refreshProgress()
         }
     }
 
@@ -276,6 +298,7 @@ final class ControlCenter: ObservableObject {
             refreshStatus()
             refreshBundle()
             refreshHistory()
+            refreshProgress()
         default:
             break
         }

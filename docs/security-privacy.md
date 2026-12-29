@@ -40,6 +40,12 @@ in Android's settings:
   and never what is written in them. The name of the part is all it passes on:
   to the rules, and to the timeline as part of the app's id.
 
+**What apps that report results see and send** ([ADR 0046](adr/0046-earned-time-progress-api.md)):
+an app the user allowed sends ids of results, and learns how far along the
+next earned time is. The Anki add-on sends the times of today's answers, to
+the clockblock on the same computer. What stays there is that they were
+counted, for nine days; the server gets the count.
+
 **What a device sends the server today**: its rules and categories
 ([ADR 0039](adr/0039-personal-sync.md)), and for each combined budget and
 each rule that earns time, what it counted, with the start and end of each stretch

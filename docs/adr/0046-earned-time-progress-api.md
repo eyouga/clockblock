@@ -2,7 +2,7 @@
 
 - Status: Accepted (2026-12-29, owner: "let's build all of this"; the points marked *owner* are theirs, *Open* is still open)
 - Date: 2026-12-29
-- Built: step 1, earning by time
+- Built: steps 1 (earning by time) and 2 (results, with an Anki add-on)
 - Related: [0009](0009-overuse-report-or-debt.md), [0029](0029-local-ipc-json-rpc.md), [0042](0042-combined-budgets.md), [budgets.md](../budgets.md), [rules.md](../rules.md), [android-blockers.md](../android-blockers.md#other-apps-an-api)
 
 ## Context
@@ -45,9 +45,9 @@ switch blocks on or off, read usage, and offer conditions for unlocking
   budgets still hold: most restrictive wins.
 
 ### Counting
-- What is stored and synced is the **count of results**, per device, source
-  and day, not minutes. It only grows, so it merges like a budget counter
-  (0042).
+- What is stored and synced is the **count of results**, per device and
+  earning rule, not minutes. It only grows, so it merges like a budget counter
+  (0042): it is one, with a millisecond for each result.
 - Devices are **added up before dividing by N**: 10 cards on the Mac and 10 on
   the phone reach a goal of 20.
 - Earned time counts on all the user's devices, whichever one it came from.
@@ -55,8 +55,12 @@ switch blocks on or off, read usage, and offer conditions for unlocking
   (0009), of plus and minus on a window's limit, designed together.
 
 ### The API: reports in, nothing else
-- One method in the core, `progress.report`: source, count, unit, and an id,
-  so a report sent twice counts once.
+- One method in the core, `progress.report`: source, token, and the ids of
+  results. Each id counts once, so an app that isn't sure sends it again. It
+  answers how far along the next earned time is, so the app can show it.
+- Ids are known per device. **An app that has the same results on several
+  computers is connected on one of them**, or they count once for each.
+- A result counts in the window it is reported in.
 - An app can't switch rules off, start a bypass, change a budget, or say what
   its results are worth. Otherwise the API is a way around the rules. A faulty
   or lying app earns no more than the cap.
@@ -64,9 +68,16 @@ switch blocks on or off, read usage, and offer conditions for unlocking
   private. If a launcher or home automation needs it one day, it is a
   permission of its own.
 - **A source is approved by the user**, by name, on one device, with a fixed
-  unit. Approving is a `loosen`, removing a `tighten`.
+  unit. Approving is a `loosen`, removing a `tighten`. It asks with
+  `progress.ask` and gets its token then, once. While approved, nobody can ask
+  under the same name.
+- In the rule, results stand in place of targets:
+  `{budget: social, results: {source: anki, unit: cards}, every: 20, …}`.
 - Android: a bound service that checks the caller's package and signature.
-  Desktop: the daemon's socket (0029), with a token per source.
+  Desktop: the daemon's socket (0029), with a token per source. The token
+  keeps one app from reporting as another. It is no protection from a program
+  that runs as the user and means harm: the socket lets those approve
+  themselves, as it lets them do all the user can.
 
 ### Steps
 1. Earning by time, ending with the day.

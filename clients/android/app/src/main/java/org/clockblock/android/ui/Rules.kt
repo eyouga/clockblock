@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.automirrored.outlined.Rule
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
@@ -36,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -155,7 +157,7 @@ private fun RuleRow(m: ControlCenter, id: String) {
                     ShareBar((bs["used_secs"].long ?: 0).toDouble() / maxOf(1, bs["limit_secs"].long ?: 1), modifier = Modifier.padding(top = 4.dp))
                 }
             }
-            if ((spec["targets"].arr + spec["allow_only"].arr).isEmpty() && r["type"].str != "focus") {
+            if ((spec["targets"].arr + spec["allow_only"].arr).isEmpty() && r["type"].str != "focus" && spec["results"].isNull) {
                 Icon(Icons.Outlined.Warning, "No target yet", tint = Orange)
             }
             if (m.pending("rule", id) != null) Icon(Icons.Outlined.HourglassTop, "A change is waiting", tint = Orange)
@@ -178,7 +180,13 @@ private fun ruleSummary(m: ControlCenter, r: JsonElement): String {
         "exception" -> "lifts rules for $what"
         "earning" -> {
             fun d(k: String) = humanDuration(parseDuration(spec[k].str ?: "") ?: 0)
-            "${d("every")} give ${d("gives")} on ${m.budgetName(spec["budget"].str)} · $what"
+            val gives = "give ${d("gives")} on ${m.budgetName(spec["budget"].str)}"
+            val source = spec["results"]["source"].str
+            if (source != null) {
+                "${spec["every"].long ?: 0} ${spec["results"]["unit"].str ?: "results"} $gives · $source"
+            } else {
+                "${d("every")} $gives · $what"
+            }
         }
         else -> what
     }
@@ -317,7 +325,11 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
 /** Useful time that gives time on a budget (ADR 0046). */
 @Composable
 private fun EarningFields(m: ControlCenter, spec: JB) {
-    TargetsEditor(m, "Time spent on", spec.field("targets"), footer = "Time on any of these, on any device, adds up.")
+    // Of an app connected to clockblock on a computer (ADR 0046).
+    val results = spec.value["results"]
+    if (results.isNull) {
+        TargetsEditor(m, "Time spent on", spec.field("targets"), footer = "Time on any of these, on any device, adds up.")
+    }
     SectionCard(
         "Gives time",
         footer = "It lasts as long as the budget's day or week, and only raises that budget: schedules, focus and other budgets still hold.",
@@ -329,7 +341,16 @@ private fun EarningFields(m: ControlCenter, spec: JB) {
             val choose = if (budget in m.budgetIds) emptyList() else listOf(budget to "Choose one")
             Choice("On the budget", budget, choose + m.budgetIds.map { it to m.ruleName(it) }) { spec.setText("budget", it) }
         }
-        DurationField("Every", spec.seconds("every", 600), { spec.setSeconds("every", it) })
+        if (results.isNull) {
+            DurationField("Every", spec.seconds("every", 600), { spec.setSeconds("every", it) })
+        } else {
+            val every = spec.value["every"].long ?: 20
+            fun set(n: Long) = spec.set(spec.value.with("every", JsonPrimitive(maxOf(1, n))))
+            LabeledRow("Every $every ${results["unit"].str ?: "results"} in ${results["source"].str}") {
+                IconButton({ set((every - 1) / 5 * 5) }) { Icon(Icons.Outlined.Remove, "Less") }
+                IconButton({ set((every / 5 + 1) * 5) }) { Icon(Icons.Outlined.Add, "More") }
+            }
+        }
         DurationField("Gives", spec.seconds("gives", 300), { spec.setSeconds("gives", it) })
         DurationField("At most", spec.seconds("at_most", 1800), { spec.setSeconds("at_most", it) })
     }

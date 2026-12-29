@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod stretches;
 pub use stretches::{LogNo, Span, StretchRow, THIS};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -155,6 +155,20 @@ CREATE TABLE forgets (
     def TEXT NOT NULL);
 ",
     ),
+    // Apps that report results (ADR 0046): one row per app that asked, and
+    // the results already counted.
+    (
+        7,
+        "
+CREATE TABLE progress_sources (
+    source TEXT PRIMARY KEY, name TEXT NOT NULL, unit TEXT NOT NULL,
+    token_hash BLOB NOT NULL, asked_ms INTEGER NOT NULL,
+    counts_from_ms INTEGER, last_ms INTEGER);
+CREATE TABLE progress_seen (
+    source TEXT NOT NULL, id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+    PRIMARY KEY (source, id)) WITHOUT ROWID;
+",
+    ),
 ];
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -253,6 +267,19 @@ pub struct BypassRow {
     pub until_ms: i64,
     pub reason: String,
     pub targets: Option<String>,
+}
+
+/// An app that asked to report results (ADR 0046).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressSource {
+    pub source: String,
+    pub name: String,
+    pub unit: String,
+    pub token_hash: Vec<u8>,
+    pub asked_ms: i64,
+    /// Approved, and counting from then on.
+    pub counts_from_ms: Option<i64>,
+    pub last_ms: Option<i64>,
 }
 
 pub struct Store {
@@ -654,6 +681,70 @@ impl Store {
         Ok(())
     }
 
+    pub fn progress_sources(&self) -> Result<Vec<ProgressSource>> {
+        let mut st = self.conn.prepare(
+            "SELECT source, name, unit, token_hash, asked_ms, counts_from_ms, last_ms
+             FROM progress_sources ORDER BY asked_ms, source",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(ProgressSource {
+                source: r.get(0)?,
+                name: r.get(1)?,
+                unit: r.get(2)?,
+                token_hash: r.get(3)?,
+                asked_ms: r.get(4)?,
+                counts_from_ms: r.get(5)?,
+                last_ms: r.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn put_progress_source(&self, s: &ProgressSource) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO progress_sources
+                (source, name, unit, token_hash, asked_ms, counts_from_ms, last_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                s.source,
+                s.name,
+                s.unit,
+                s.token_hash,
+                s.asked_ms,
+                s.counts_from_ms,
+                s.last_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// What it reported stays known: an app removed and approved again
+    /// doesn't count its results twice.
+    pub fn delete_progress_source(&self, source: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM progress_sources WHERE source = ?1",
+            params![source],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Notes a result; false if it was known.
+    pub fn progress_see(&self, source: &str, id: &str, at_ms: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO progress_seen (source, id, at_ms) VALUES (?1, ?2, ?3)",
+            params![source, id, at_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn forget_progress(&self, before_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM progress_seen WHERE at_ms < ?1",
+            params![before_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn usage_reset_push(&self, lineage: LineageId, day: i32) -> Result<()> {
         self.conn.execute(
             "INSERT INTO usage_resets (lineage, window_day) VALUES (?1, ?2)",
@@ -984,7 +1075,7 @@ mod tests {
         )
         .unwrap();
         let s = Store::init(conn).unwrap();
-        assert_eq!(s.meta("schema_version").unwrap().as_deref(), Some("6"));
+        assert_eq!(s.meta("schema_version").unwrap().as_deref(), Some("7"));
         assert_eq!(s.count_stretches().unwrap(), 0);
         assert_eq!(s.pending().unwrap()[0].direction, "loosen");
         assert_eq!(s.pending().unwrap()[0].change_id, None);

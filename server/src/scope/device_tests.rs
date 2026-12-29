@@ -477,3 +477,42 @@ rules:
     pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
     assert_eq!((limit(&mac), limit(&phone)), (40, 40));
 }
+
+/// 10 cards on one device and 10 on the other make 20 (ADR 0046).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_on_both_add_up() {
+    let s = server().await;
+    let bundle = r#"
+format: clockblock.bundle/v1
+rules:
+  - id: video
+    type: budget
+    spec: { targets: [ { domain: youtube.com } ], limit: 30m }
+  - id: anki
+    type: earning
+    spec: { budget: video, results: { source: anki, unit: cards }, every: 20, gives: 10m, at_most: 1h }
+"#;
+    let (mac, phone) = (s.core(bundle), s.core(bundle));
+    s.enroll(&mac, "biggie").await;
+    sync_now(&mac).await;
+    s.enroll(&phone, "tupac").await;
+    sync_now(&phone).await;
+    let mut tokens = Vec::new();
+    for c in [&mac, &phone] {
+        let mut e = c.lock().unwrap();
+        tokens.push(e.progress_ask("anki", "Anki", "cards").unwrap());
+        e.progress_approve("anki").unwrap();
+    }
+    s.clock.advance(Duration::from_secs(24 * 3600));
+    pass(&s, 1, &[idle(&mac), idle(&phone)]).await;
+    for (c, token) in [&mac, &phone].into_iter().zip(&tokens) {
+        let ids: Vec<String> = (0..10).map(|n| n.to_string()).collect();
+        let r = c.lock().unwrap().progress_report("anki", token, &ids);
+        assert_eq!(r.unwrap().counted, 10);
+    }
+    pass(&s, 2, &[idle(&mac), idle(&phone)]).await;
+    for c in [&mac, &phone] {
+        let b = c.lock().unwrap().status().budgets[0].clone();
+        assert_eq!((b.limit_secs / 60, b.earning[0].done), (40, 20));
+    }
+}

@@ -245,6 +245,9 @@ JSON-RPC 2.0, one object per line, over a Unix socket
 | `history.status` | whether the devices share their timelines: `{supported, outdated, asks, sharing, detail, titles, kept, devices, waiting, deletions_waiting, last_error, …}` |
 | `history.configure` | `{detail?, titles?}`, for the whole account; reaches the server → `history.status` |
 | `history.sync` | exchanges now, for an open timeline → `{outcome, message, again}` or null |
+| `progress.ask` | `{source, name, unit}` → `{token}`, told once: an app asks to report results ([ADR 0046](adr/0046-earned-time-progress-api.md)); the user gets the notice `progress_asked` |
+| `progress.report` | `{source, token, ids}` → `{approved, counts_from_ms, counted, toward: [{done, every, full}]}`: each id (up to 64 bytes, 1000 at once) counts once. Before `counts_from_ms` none are taken: send them again later. Without ids, only the answer |
+| `progress.list`, `progress.approve`, `progress.remove` | → the apps with `approved`, `counts_from_ms`, `last_ms`; `{source}` |
 | `pending.list`, `pending.cancel` | `{id}` |
 | `bypass.start`, `bypass.end` | `{reason, duration?, targets?}` → bypass info |
 | `test.start`, `test.end` | `{targets, level?, duration?}` → test info; → `{ended}` ([ADR 0034](adr/0034-test-blocks.md)) |

@@ -45,7 +45,7 @@ has the whole limit.
 
 ### Earned time
 [ADR 0046](adr/0046-earned-time-progress-api.md). An `earning` rule counts the
-time on its targets like a combined budget does, in the window of the budget
+time on its targets, or the results an app reports, like a combined budget does, in the window of the budget
 it names. Devices are added up first, then divided by `every`. The limit is
 worked out from that whenever it is needed; nothing about it is stored.
 

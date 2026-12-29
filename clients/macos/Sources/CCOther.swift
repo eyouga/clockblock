@@ -523,6 +523,7 @@ struct SettingsView: View {
                            footer: "System apps and clockblock itself are always left alone.")
             AppListSection(title: "Browsers with the clockblock extension", apps: settings.field("browsers"),
                            footer: "While their extension is connected, focus mode judges their tabs instead of the whole browser.")
+            ProgressSection()
             TimelineSection()
             SharingSection()
             FullAddressSection()
@@ -584,6 +585,48 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url, let text = try? String(contentsOf: url, encoding: .utf8) {
             m.importFile(text)
         }
+    }
+}
+
+/// Apps that report results, such as Anki's cards (ADR 0046).
+struct ProgressSection: View {
+    @EnvironmentObject var m: ControlCenter
+
+    var body: some View {
+        Section {
+            if m.progressApps.isEmpty {
+                Text("None yet. An app asks here once it is connected, for example Anki with its clockblock add-on.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(m.progressApps, id: \.self) { a in
+                let source = a["source"].string ?? "", name = a["name"].string ?? source
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(name): \(a["unit"].string ?? "")")
+                        Text(state(a)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if a["approved"].bool != true {
+                        Button("Allow") { m.progress("progress.approve", source) }
+                    }
+                    Button(a["approved"].bool == true ? "Remove" : "Refuse") { m.progress("progress.remove", source) }
+                }
+            }
+        } header: {
+            Text("Apps that report results")
+        } footer: {
+            Text("They send which results are new, nothing else. An “Earned time” rule says what those are worth. Allowing an app is a looser change, so it waits like one.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func state(_ a: JSON) -> String {
+        guard a["approved"].bool == true, let from = a["counts_from_ms"].int else { return "Asks to report them" }
+        let date = { (ms: Int) in
+            Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
+        }
+        if Double(from) / 1000 > Date().timeIntervalSince1970 { return "Counts from \(date(from))" }
+        return a["last_ms"].int.map { "Last reported \(date($0))" } ?? "Allowed, nothing reported yet"
     }
 }
 

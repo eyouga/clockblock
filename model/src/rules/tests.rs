@@ -388,7 +388,8 @@ fn earning(budget: &str, target: &str, every: u64, gives: u64, at_most: u64) -> 
     RuleSpec::Earning(EarningSpec {
         budget: budget.into(),
         targets: vec![TargetRef::App(target.into())],
-        every: m(every),
+        results: None,
+        every: Amount::Time(m(every)),
         gives: m(gives),
         at_most: m(at_most),
     })
@@ -476,21 +477,34 @@ fn earning_counts_in_the_window_of_its_budget() {
 
 #[test]
 fn earning_rules_are_checked_and_kept_as_written() {
-    let yaml = |spec: &str| -> Result<RuleDef, _> {
+    let read = |spec: &str| -> Result<RuleDef, _> {
         serde_json::from_str(&format!(
-            r#"{{"id":"anki","type":"earning","spec":{{"budget":"social",
-                "targets":[{{"app":"net.ankiweb.dtop"}}],{spec}}}}}"#
+            r#"{{"id":"anki","type":"earning","spec":{{"budget":"social",{spec}}}}}"#
         ))
     };
-    let ok = yaml(r#""every":"10m","gives":"5m","at_most":"30m""#).unwrap();
-    let back: RuleDef = serde_json::from_value(serde_json::to_value(&ok).unwrap()).unwrap();
-    assert_eq!(ok, back);
-    for bad in [
-        r#""every":"0s","gives":"5m","at_most":"30m""#,
-        r#""every":"10m","gives":"30s","at_most":"30m""#,
-        r#""every":"10m","gives":"5m","at_most":"8d""#,
-        r#""every":"10m","gives":"5m""#,
+    let app = r#""targets":[{"app":"net.ankiweb.dtop"}]"#;
+    let cards = r#""results":{"source":"anki","unit":"cards"}"#;
+    for ok in [
+        format!(r#"{app},"every":"10m","gives":"5m","at_most":"30m""#),
+        format!(r#"{cards},"every":20,"gives":"5m","at_most":"30m""#),
     ] {
-        assert!(yaml(bad).is_err(), "{bad}");
+        let r = read(&ok).unwrap();
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["spec"]["every"].is_number(), ok.contains("cards"));
+        assert_eq!(r, serde_json::from_value(v).unwrap());
+    }
+    for bad in [
+        format!(r#"{app},"every":"0s","gives":"5m","at_most":"30m""#),
+        format!(r#"{app},"every":"10m","gives":"30s","at_most":"30m""#),
+        format!(r#"{app},"every":"10m","gives":"5m","at_most":"8d""#),
+        format!(r#"{app},"every":"10m","gives":"5m""#),
+        r#""every":"10m","gives":"5m","at_most":"30m""#.to_owned(),
+        format!(r#"{app},"every":600,"gives":"5m","at_most":"30m""#),
+        format!(r#"{cards},"every":"10m","gives":"5m","at_most":"30m""#),
+        format!(r#"{cards},"every":0,"gives":"5m","at_most":"30m""#),
+        format!(r#"{cards},{app},"every":20,"gives":"5m","at_most":"30m""#),
+        r#""results":{"source":"","unit":"cards"},"every":20,"gives":"5m","at_most":"30m""#.into(),
+    ] {
+        assert!(read(&bad).is_err(), "{bad}");
     }
 }

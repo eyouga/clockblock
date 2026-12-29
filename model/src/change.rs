@@ -94,10 +94,11 @@ fn budget_at_least(n: &BudgetSpec, o: &BudgetSpec) -> bool {
 fn earning_at_least(n: &EarningSpec, o: &EarningSpec) -> bool {
     let steps = n.at_most.as_millis().div_ceil(n.gives.as_millis().max(1));
     n.budget == o.budget
+        && n.results == o.results
         && superset(&o.targets, &n.targets)
-        && (1..=u32::try_from(steps).unwrap_or(u32::MAX)).all(|k| {
-            let done = n.every.saturating_mul(k);
-            n.earned(done) <= o.earned(done)
+        && (1..=u64::try_from(steps).unwrap_or(u64::MAX)).all(|k| {
+            let counted = Duration::from_millis(n.every.counted().saturating_mul(k));
+            n.earned(counted) <= o.earned(counted)
         })
 }
 
@@ -274,8 +275,8 @@ mod tests {
     use crate::level::FrictionKind;
     use crate::localtime::{TimeRange, Window};
     use crate::rules::{
-        EscalationPreset, EscalationStep, ExceptionLevel, ExceptionSpec, FocusSpec, Overuse,
-        ScheduleSpec,
+        Amount, EscalationPreset, EscalationStep, ExceptionLevel, ExceptionSpec, FocusSpec,
+        Overuse, ResultsRef, ScheduleSpec,
     };
 
     fn budget(limit_min: u64, targets: &[&str], levels: Escalation) -> RuleDef {
@@ -598,7 +599,8 @@ mod tests {
                     .iter()
                     .map(|t| TargetRef::App((*t).into()))
                     .collect(),
-                every: m(every),
+                results: None,
+                every: Amount::Time(m(every)),
                 gives: m(gives),
                 at_most: m(at_most),
             }),
@@ -629,6 +631,24 @@ mod tests {
         ] {
             assert_eq!(d(&tighter), Direction::Tighten, "{tighter:?}");
         }
+        let cards = |unit: &str, every: u32| {
+            let mut r = old.clone();
+            if let RuleSpec::Earning(e) = &mut r.spec {
+                e.targets.clear();
+                e.results = Some(ResultsRef {
+                    source: "anki".into(),
+                    unit: unit.into(),
+                });
+                e.every = Amount::Results(every);
+            }
+            r
+        };
+        let c = |new: &RuleDef| rule_change(Some(&cards("cards", 20)), Some(new));
+        assert_eq!(c(&cards("cards", 21)), Direction::Tighten);
+        assert_eq!(c(&cards("cards", 19)), Direction::Loosen);
+        assert_eq!(c(&cards("reviews", 20)), Direction::Loosen);
+        assert_eq!(c(&old), Direction::Loosen);
+        assert_eq!(d(&cards("cards", 20)), Direction::Loosen);
         let used = CategoryUse::of(
             &CategoryId::new("study"),
             [&RuleDef {

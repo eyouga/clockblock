@@ -22,6 +22,8 @@ uuid.workspace = true
 # with ring, which cross-compiles to Android with the NDK alone.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Hashes the tokens of apps that report results (ADR 0046); rustls has it.
+ring = "0.17"
 
 [features]
 default = []

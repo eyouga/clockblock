@@ -64,7 +64,7 @@ use any valid id.
 | `schedule` | `targets`, `when: rrule/time ranges`, `level: block|friction|warn` |
 | `focus` | `allow_only: targets`, `when`, `level` (allowlist mode) |
 | `exception` | `targets`, `when?`, `priority: int`, `overrides: [rule types or rule ids]`, `level: allow|warn` |
-| `earning` | `budget: rule id`, `targets`, `every: duration`, `gives: duration`, `at_most: duration` ([ADR 0046](adr/0046-earned-time-progress-api.md)) |
+| `earning` | `budget: rule id`, `targets` with `every: duration`, or `results: {source, unit}` with `every: number`, `gives: duration`, `at_most: duration` ([ADR 0046](adr/0046-earned-time-progress-api.md)) |
 | `limit_count` (later) | number of opens per window |
 
 v0 spec details (`model/src/rules.rs`):
@@ -77,7 +77,8 @@ v0 spec details (`model/src/rules.rs`):
 - Exception `overrides`: rule types (`budget`) or rules (`{rule: id}`);
   empty = every rule in reach. `level`: `allow` (default) or `warn`.
 - Schedules and focus default to `level: block`.
-- `earning` doesn't restrict anything: every `every` spent on its targets
+- `earning` doesn't restrict anything: every `every` spent on its targets,
+  or of the results another app reports (`{source: anki, unit: cards}`),
   raises the limit of one budget by `gives`, up to `at_most` per window of
   that budget. Each is at least a minute, `at_most` a week or less. The levels
   follow the raised limit, so a budget that was used up opens again. Several

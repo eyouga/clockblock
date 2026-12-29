@@ -445,6 +445,7 @@ version = "0.0.6"
 dependencies = [
  "async-trait",
  "clockblock-model",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

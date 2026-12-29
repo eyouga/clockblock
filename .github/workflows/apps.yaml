@@ -49,6 +49,7 @@ jobs:
         run: |
           cargo test --locked -p clockblock-model -p clockblock-core -p clockblock-desktop
           node --test clients/browser/logic.test.js
+          python3 -m unittest clients/anki/test_link.py
       - name: Package
         run: |
           mkdir out
