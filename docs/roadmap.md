@@ -102,9 +102,14 @@ Scope:
 - Core: sync, leases, offline allowance; UnifiedPush on Android.
 
 ## Next: iOS (owner, 2026-12-29)
-Before the rest of M4: first find out what Apple lets an app see and block
-(entitlement, threshold reporting) and write it down as a plan, then a
-prototype, then the client on the shared core. The APNs relay comes with push.
+Before the rest of M4. What Apple lets an app see and block, and the plan in
+slices, are in [ios.md](ios.md) ([ADR 0054](adr/0054-ios-app.md), proposed):
+
+- Slice 0: a prototype on a real iPhone: is it woken on time, does the core fit?
+- Slices 1–6: the core for iOS, with a plan instead of a loop; blocking; sync and
+  combined budgets; the app; pauses; Safari.
+- Slices 7–8: the APNs relay, with push; TestFlight and the store.
+
 After it, categories with a simpler editor.
 
 ## M5 — Web UI and Linux

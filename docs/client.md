@@ -250,6 +250,10 @@ Each interface ships a fake implementation in `core/testing` for tests.
   It looks for what `app_sections` names, decides nothing, and tells the first
   one, which reports and enforces `app/section`. Today says so when a rule
   names a part and it is off.
+- iOS (proposed, [ADR 0054](adr/0054-ios-app.md)): nothing of ours runs while
+  another app is in front, so there is no loop. The core also hands out a plan:
+  the next change, and what is left of each budget. iOS wakes an extension then,
+  which runs the same core for a moment ([ios.md](ios.md#4-how-it-would-work)).
 - The Android app is a control center like the macOS window: Today, Screen
   Time (with the timeline of a day), Rules, and More (Categories, Changes, Settings), with the same
   review before saving ([ADR 0032](adr/0032-control-center-and-local-history.md)).

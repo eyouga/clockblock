@@ -97,7 +97,7 @@ of rule: an older one can't read it.
 | Browsers | Extension for the Firefox family (incl. Zen); Chromium later |
 | Android | Works, alone or synced |
 | Linux (KDE/Wayland first) | Planned, full support |
-| iOS | Next, best effort: Apple decides what an app may block |
+| iOS | Next, best effort: Apple decides what an app may block ([plan](docs/ios.md)) |
 | Windows | Later (contributions welcome) |
 
 ## Repository layout
