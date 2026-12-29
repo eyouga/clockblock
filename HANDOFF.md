@@ -5,9 +5,9 @@
 ADR 0028 switched to **local first**. Usable standalone clients exist on
 macOS (with the Zen/Firefox extension) and Android, and the owner runs them
 daily. Public since 2026-12-25 at <https://github.com/eyouga/clockblock>, with
-no license yet (Q1). M4 and everything after it come in with the first pull
-request, from `server-skeleton`; once it is merged, new work starts on a new
-branch from `main`.
+no license yet (Q1). M4 and everything after it were merged into
+`main` on 2026-12-29 (pull request 1); new work starts on a new branch from
+there.
 
 Since the first clients: test blocks (ADR 0034), categories with includes,
 exceptions, site sections and premade templates (ADR 0035, one file per
@@ -72,8 +72,8 @@ offers premade categories.
   Mac and phone sync with it.
 
 Since 2026-12-29, what other Android blockers do and we take over
-([android-blockers.md](docs/android-blockers.md), ADRs 0045–0053), in no
-release yet and not on the owner's devices:
+([android-blockers.md](docs/android-blockers.md), ADRs 0045–0053). In server
+0.0.6 and on the owner's Mac and phone since 2026-12-29:
 - parts of apps, and covering those that share a screen
   (`clients/android/…/Parts.kt`, `PartsService.kt`, `Covers.kt`; the parts are
   in `core/presets/categories/`). Built for YouTube;
@@ -87,8 +87,8 @@ release yet and not on the owner's devices:
   (`FocusMode.kt`).
 
 **Order of updates**: the server first (it refuses rules it can't read), then
-every device, and only then rules that use any of this. A device up to 0.0.6
-stops syncing at such a rule until it is updated.
+every device, and only then rules that use any of this. A device older than
+0.0.6 stops syncing at such a rule until it is updated.
 
 The owner's own installs are dev builds (`--dev`, `-Pclockblock.dev=true`)
 until dev mode's tools are no longer needed.
@@ -124,7 +124,7 @@ PostgreSQL from the dev shell; to run the server by hand:
    away time in a log of its own. Next is the web page, then slice 5; debt can
    wait. The owner's ActivityWatch history is in the timeline since 2026-12-26,
    imported once by hand; keep its database, the time away is only there.
-   Combined budgets are in use on the owner's server (0.0.5), Mac and phone
+   Combined budgets are in use on the owner's server (0.0.6), Mac and phone
    since 2026-12-26. Since 0.0.5 the server also waits for its database
    when it starts, and logs why it can't reach it. Also open on the server:
    link codes and re-validation (ADR 0041), and the Mac helper's view of
