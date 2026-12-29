@@ -37,6 +37,7 @@ import org.clockblock.android.bool
 import org.clockblock.android.long
 import org.clockblock.android.slug
 import org.clockblock.android.str
+import org.clockblock.android.videosOf
 import org.clockblock.android.with
 
 enum class Tab(val title: String) { Today("Today"), ScreenTime("Screen time"), Rules("Rules"), More("More") }
@@ -185,7 +186,7 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshParts() {
         partsOn = Enforcement.enabled(getApplication(), PartsService::class.java)
-        call("state.get")?.let { partsNamed = it["app_sections"].arr.mapNotNull { s -> s.str } }
+        call("state.get")?.let { partsNamed = (it["app_sections"].arr + it["video_apps"].arr).mapNotNull { s -> s.str } }
     }
 
     fun refreshAll() {
@@ -521,7 +522,9 @@ class ControlCenter(app: Application) : AndroidViewModel(app) {
 
     fun ruleName(id: String): String = rule(id)["name"].str?.takeIf { it.isNotEmpty() } ?: id
 
-    val budgetIds: List<String> get() = ruleIds.filter { rule(it)["type"].str == "budget" }
+    /** The budgets of time: what can be earned on (ADR 0046). */
+    val budgetIds: List<String>
+        get() = ruleIds.filter { rule(it)["type"].str == "budget" && videosOf(rule(it)["spec"]["limit"].str ?: "") == null }
 
     fun budgetName(id: String?): String = id?.takeIf { it in budgetIds }?.let(::ruleName) ?: "no budget"
 

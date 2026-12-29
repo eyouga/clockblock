@@ -218,12 +218,17 @@ pub fn iso_date(day: i32) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Start day of [`Window::Visit`]: it isn't tied to one.
+pub const VISIT: i32 = i32::MIN;
+
 /// Budget window kinds. Windows start at `day_start`; weeks start on Monday.
+/// A visit lasts while the budget's targets stay in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Window {
     Day,
     Week,
+    Visit,
 }
 
 impl Window {
@@ -237,6 +242,7 @@ impl Window {
         match self {
             Window::Day => d,
             Window::Week => d - Weekday::of_day(d).index() as i32,
+            Window::Visit => VISIT,
         }
     }
 
@@ -244,11 +250,16 @@ impl Window {
         match self {
             Window::Day => 1,
             Window::Week => 7,
+            Window::Visit => 0,
         }
     }
 
-    /// When the window containing `t` ends (the next reset).
+    /// When the window containing `t` ends (the next reset). `t` for a visit,
+    /// whose end isn't a matter of time.
     pub fn reset_at(self, t: &LocalDateTime, day_start: TimeOfDay) -> LocalDateTime {
+        if self == Window::Visit {
+            return *t;
+        }
         LocalDateTime::new(self.start_day(t, day_start) + self.len_days(), day_start.0)
     }
 }

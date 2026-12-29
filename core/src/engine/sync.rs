@@ -14,7 +14,8 @@ use clockblock_model::bundle::{BUNDLE_FORMAT, Bundle, Owner, Settings};
 use clockblock_model::category::{Categories, Category, CategoryId};
 use clockblock_model::change::Direction;
 use clockblock_model::ids::LineageId;
-use clockblock_model::rules::{RuleDef, RuleSpec};
+use clockblock_model::localtime::Window;
+use clockblock_model::rules::{Rule, RuleDef, RuleSpec};
 use clockblock_model::scope::{self, Desired, ItemKind, Scope};
 use clockblock_model::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -523,19 +524,19 @@ impl Engine {
         }))
     }
 
-    /// The rules that count every device's time: combined budgets, and what
-    /// earns time, wherever it was spent (ADR 0046).
+    /// The counters every device adds to: of combined budgets, and of what
+    /// earns time, wherever it was spent (ADR 0046). A visit is on one device.
     pub(super) fn combined_rules(&self) -> BTreeSet<LineageId> {
         self.ruleset
             .rules
             .iter()
             .filter(|r| r.def.enabled)
             .filter(|r| match &r.def.spec {
-                RuleSpec::Budget(b) => b.combined,
+                RuleSpec::Budget(b) => b.combined && b.window != Window::Visit,
                 RuleSpec::Earning(_) => true,
                 _ => false,
             })
-            .map(|r| r.lineage)
+            .map(Rule::counter)
             .collect()
     }
 
@@ -545,8 +546,8 @@ impl Engine {
         self.with_ctx(now, |rs, ctx| {
             rs.rules
                 .iter()
-                .filter(|r| combined.contains(&r.lineage))
-                .filter_map(|r| Some((r.lineage, rs.count_window(r, ctx)?)))
+                .filter(|r| combined.contains(&r.counter()))
+                .filter_map(|r| Some((r.counter(), rs.count_window(r, ctx)?)))
                 .collect()
         })
     }

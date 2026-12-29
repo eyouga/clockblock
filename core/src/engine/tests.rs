@@ -1064,10 +1064,10 @@ fn useful_time_opens_a_used_up_budget_again() {
     );
     assert_eq!(t.level(&bsky()), Level::Warn);
     let e = t.engine.explain(&bsky());
+    let detail = json(&e.rules[0].detail);
     assert!(
-        json(&e.rules[0].detail).contains(r#""limit":"35m","earned":"5m""#),
-        "{}",
-        json(&e.rules[0].detail)
+        detail.contains(r#""limit":"35m""#) && detail.contains(r#""earned":"5m""#),
+        "{detail}"
     );
 
     // No more than the most a day; the next day starts without it.
@@ -1205,4 +1205,164 @@ fn asking_to_report_is_bounded() {
         .progress_report("anki", &token, &ids(0, 20))
         .unwrap();
     assert_eq!((r.counted, r.toward.len()), (20, 0));
+}
+
+const VIDEOS: &str = "
+format: clockblock.bundle/v1
+owner: { kind: personal }
+rules:
+  - id: shorts
+    type: budget
+    spec: { targets: [ { app: com.google.android.youtube/shorts }, { domain: youtube.com/shorts } ], limit: 5 videos }
+";
+
+impl T {
+    /// Video `v` is in front for `secs`; `None` is the app's other pages.
+    fn watch(&mut self, v: Option<&str>, secs: u64) {
+        let app = "com.google.android.youtube";
+        let target = Target::app(v.map_or(app.to_owned(), |_| format!("{app}/shorts")));
+        let mut shown = Shown::from(target);
+        shown.video = v.map(str::to_owned);
+        for i in 0..=secs {
+            if i > 0 {
+                self.clock.advance(Duration::from_secs(1));
+            }
+            self.engine
+                .report_activity(ActivityReport {
+                    source: "android".into(),
+                    kind: SourceKind::App,
+                    state: ActivityState::Active,
+                    targets: vec![shown.clone()],
+                })
+                .unwrap();
+            self.engine.tick().unwrap();
+        }
+    }
+
+    fn shorts(&self) -> (u32, Level) {
+        let b = self.engine.status().budgets[0].clone();
+        let shorts = Target::app("com.google.android.youtube/shorts");
+        (b.videos.unwrap().used, self.level(&shorts))
+    }
+}
+
+/// Five videos, however long they take; the sixth is blocked (ADR 0047).
+#[test]
+fn a_budget_can_count_videos() {
+    use Level::{Allow, Block, Warn};
+    let mut t = T::with(VIDEOS);
+    assert_eq!(
+        t.engine.desired_state().video_apps,
+        ["com.google.android.youtube"]
+    );
+    t.watch(Some("a"), 600);
+    assert_eq!(t.shorts(), (1, Allow));
+    // Another one, then back: still two.
+    t.watch(Some("b"), 5);
+    t.watch(Some("a"), 5);
+    assert_eq!(t.shorts(), (2, Allow));
+    t.watch(None, 60);
+    t.watch(Some("c"), 5);
+    t.watch(Some("d"), 5);
+    assert_eq!(t.shorts(), (4, Allow));
+    t.watch(Some("e"), 5);
+    assert_eq!(t.shorts(), (5, Warn));
+    // The last one may be watched to its end, also after looking elsewhere.
+    t.watch(None, 60);
+    t.watch(Some("e"), 600);
+    assert_eq!(t.shorts(), (5, Warn));
+    t.watch(Some("f"), 0);
+    assert_eq!(t.shorts(), (5, Block));
+    assert_eq!(t.level(&Target::app("com.google.android.youtube")), Allow);
+    assert_eq!(t.level(&Target::domain("youtube.com/shorts")), Block);
+    // Trying again and again doesn't make it worse: raised to 7, 1 is left.
+    for v in ["g", "h", "i"] {
+        t.watch(Some(v), 1);
+    }
+    t.engine.set_dev_mode(true).unwrap();
+    t.engine
+        .apply_bundle(&VIDEOS.replace("5 videos", "7 videos"))
+        .unwrap();
+    assert_eq!(t.shorts(), (6, Allow));
+    t.watch(Some("j"), 1);
+    assert_eq!(t.shorts(), (7, Warn));
+    t.watch(Some("k"), 1);
+    assert_eq!(t.shorts(), (7, Block));
+    t.clock.advance(Duration::from_secs(18 * 3600));
+    t.engine.tick().unwrap();
+    assert_eq!(t.shorts(), (0, Allow));
+}
+
+/// "This one, but not the next."
+#[test]
+fn one_video_each_visit() {
+    use Level::{Allow, Block};
+    let one = VIDEOS.replace("5 videos", "1 video, window: visit");
+    let mut t = T::with(&one);
+    t.watch(Some("a"), 60);
+    assert_eq!(t.shorts(), (1, Allow));
+    // Left and opened again from a chat: another visit.
+    t.watch(None, 3);
+    assert_eq!(t.shorts(), (0, Allow));
+    t.watch(Some("b"), 10);
+    assert_eq!(t.shorts(), (1, Allow));
+    // Swiped on: blocked, and leaving because of that isn't a new visit yet.
+    t.watch(Some("c"), 0);
+    assert_eq!(t.shorts(), (1, Block));
+    t.watch(None, 200);
+    assert_eq!(t.shorts(), (1, Block));
+    t.watch(None, 101);
+    assert_eq!(t.shorts(), (0, Allow));
+    // Nothing of it is kept or sent.
+    t.watch(Some("d"), 1);
+    t.engine.flush().unwrap();
+    assert!(t.engine.store.usage(i32::MIN).unwrap().is_empty());
+}
+
+/// A phone's timer may be slower than someone who is back in four seconds.
+#[test]
+fn a_visit_ends_without_a_tick() {
+    let mut t = T::with(&VIDEOS.replace("5 videos", "1 video, window: visit"));
+    let app = "com.google.android.youtube";
+    let mut see = |target: String, video: Option<&str>, secs: u64| {
+        let mut shown = Shown::from(Target::app(target));
+        shown.video = video.map(str::to_owned);
+        t.engine
+            .report_activity(ActivityReport {
+                source: "android".into(),
+                kind: SourceKind::App,
+                state: ActivityState::Active,
+                targets: vec![shown],
+            })
+            .unwrap();
+        let level = t.shorts().1;
+        t.clock.advance(Duration::from_secs(secs));
+        level
+    };
+    let shorts = format!("{app}/shorts");
+    assert_eq!(see(shorts.clone(), Some("a"), 4), Level::Allow);
+    see("org.launcher".into(), None, 4);
+    assert_eq!(see(shorts.clone(), Some("b"), 4), Level::Allow);
+    // A second away is not leaving.
+    see("org.launcher".into(), None, 1);
+    assert_eq!(see(shorts, Some("c"), 1), Level::Block);
+}
+
+/// Half an hour used must not read as 1,800,000 videos, nor the other way
+/// round.
+#[test]
+fn a_budget_changed_to_videos_starts_at_zero() {
+    let mut t = T::with(&VIDEOS.replace("5 videos", "30m"));
+    t.engine.set_dev_mode(true).unwrap();
+    t.watch(Some("a"), 600);
+    let used = |t: &T| t.engine.status().budgets[0].used_secs;
+    assert_eq!(used(&t), 600);
+    t.engine.apply_bundle(VIDEOS).unwrap();
+    assert_eq!(t.shorts(), (0, Level::Allow));
+    t.watch(Some("b"), 1);
+    assert_eq!(t.shorts(), (1, Level::Allow));
+    t.engine
+        .apply_bundle(&VIDEOS.replace("5 videos", "30m"))
+        .unwrap();
+    assert_eq!(used(&t), 600);
 }

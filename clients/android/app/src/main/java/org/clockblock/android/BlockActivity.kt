@@ -116,8 +116,16 @@ fun explainText(e: kotlinx.serialization.json.JsonElement): String {
         val name = b["name"].str ?: "A rule"
         val d = b["detail"]
         when (d["kind"].str) {
-            "budget" -> "$name: ${d["used"].str ?: ""} of ${d["limit"].str ?: ""} used. " +
-                "Resets in ${humanDuration(d["resets_in_secs"].long ?: 0)}."
+            "budget" -> {
+                val limit = d["limit"].str ?: ""
+                // "4 videos of 5 videos" says it twice.
+                val used = (d["used"].str ?: "").substringBefore(' ')
+                if (d["window"].str == "visit") {
+                    "$name: $limit each time you open it. Open it again in a few minutes."
+                } else {
+                    "$name: $used of $limit used. Resets in ${humanDuration(d["resets_in_secs"].long ?: 0)}."
+                }
+            }
             "focus" -> "$name: only the apps you chose work now."
             "schedule" -> "$name: limited at this time."
             else -> "$name."

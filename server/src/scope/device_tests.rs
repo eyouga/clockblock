@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clockblock_core::engine::{
-    ActivityReport, Engine, EngineConfig, SourceKind, SyncOutcome, SyncReport,
+    ActivityReport, Engine, EngineConfig, Shown, SourceKind, SyncOutcome, SyncReport,
 };
 use clockblock_core::ports::ActivityState;
 use clockblock_core::store::Store;
@@ -515,4 +515,48 @@ rules:
         let b = c.lock().unwrap().status().budgets[0].clone();
         assert_eq!((b.limit_secs / 60, b.earning[0].done), (40, 20));
     }
+}
+
+/// Three videos on one device and two on the other are five (ADR 0047).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn videos_on_both_add_up() {
+    let s = server().await;
+    let bundle = r#"
+format: clockblock.bundle/v1
+rules:
+  - id: shorts
+    type: budget
+    spec: { targets: [ { domain: youtube.com } ], limit: 5 videos }
+"#;
+    let (mac, phone) = (s.core(bundle), s.core(bundle));
+    s.enroll(&mac, "biggie").await;
+    sync_now(&mac).await;
+    s.enroll(&phone, "tupac").await;
+    sync_now(&phone).await;
+    let watch = |c: &Core, n: u32| {
+        for v in 0..n {
+            let mut shown = Shown::from(Target::domain("youtube.com"));
+            shown.video = Some(v.to_string());
+            let r = ActivityReport {
+                source: "zen".into(),
+                kind: SourceKind::Browser,
+                state: ActivityState::Active,
+                targets: vec![shown],
+            };
+            c.lock().unwrap().report_activity(r).unwrap();
+        }
+    };
+    watch(&mac, 3);
+    watch(&phone, 2);
+    pass(&s, 2, &[idle(&mac), idle(&phone)]).await;
+    for (c, elsewhere) in [(&mac, 2), (&phone, 3)] {
+        let v = c.lock().unwrap().status().budgets[0].videos.unwrap();
+        assert_eq!((v.used, v.elsewhere, v.limit), (5, elsewhere, 5));
+    }
+    watch(&mac, 4);
+    let e = mac.lock().unwrap();
+    assert_eq!(
+        e.desired_state().level_for(&Target::domain("youtube.com")),
+        Level::Block
+    );
 }

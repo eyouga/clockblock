@@ -11,7 +11,9 @@ use crate::category::Category;
 use crate::duration_text;
 use crate::level::Level;
 use crate::localtime::covers;
-use crate::rules::{BudgetSpec, EarningSpec, Escalation, RuleDef, RuleKind, RuleSpec, TargetRef};
+use crate::rules::{
+    BudgetSpec, EarningSpec, Escalation, Measure, RuleDef, RuleKind, RuleSpec, TargetRef,
+};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -66,9 +68,9 @@ fn superset<T: Ord + Clone>(new: &[T], old: &[T]) -> bool {
 /// at zero and at each of `old`'s thresholds is exact.
 fn escalation_at_least(
     new: &Escalation,
-    new_limit: Duration,
+    new_limit: Measure,
     old: &Escalation,
-    old_limit: Duration,
+    old_limit: Measure,
 ) -> bool {
     std::iter::once(Duration::ZERO)
         .chain(
@@ -81,7 +83,7 @@ fn escalation_at_least(
 
 fn budget_at_least(n: &BudgetSpec, o: &BudgetSpec) -> bool {
     superset(&n.targets, &o.targets)
-        && n.limit <= o.limit
+        && n.limit.within(o.limit)
         && n.window == o.window
         && n.day_start == o.day_start
         && (n.combined || !o.combined)
@@ -289,7 +291,7 @@ mod tests {
                     .iter()
                     .map(|d| TargetRef::Domain((*d).into()))
                     .collect(),
-                limit: Duration::from_secs(limit_min * 60),
+                limit: Measure::Time(Duration::from_secs(limit_min * 60)),
                 window: Window::Day,
                 combined: true,
                 levels,

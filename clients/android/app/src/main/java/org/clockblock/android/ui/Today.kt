@@ -121,7 +121,8 @@ fun TodayScreen(m: ControlCenter) {
         if (m.tracking && !m.partsOn && parts.isNotEmpty()) {
             Callout(
                 Icons.Outlined.AccessibilityNew, Orange,
-                "Your rules name ${parts.joinToString { AppCatalog.name(it) }}, but Clockblock can't tell parts of apps apart yet. " +
+                "Your rules need to know what is open in ${parts.map { AppCatalog.name(Parts.app(it)) }.distinct().joinToString()}: " +
+                    "its parts, such as Shorts, or which video. Clockblock can't tell yet. " +
                     "Turn on “Clockblock: parts of apps” in Accessibility settings.",
                 "Turn on",
             ) { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -260,7 +261,21 @@ fun targetRef(t: JsonElement): JsonElement =
 
 /** The part of a combined budget other devices used, from a minute up. */
 fun usedElsewhere(b: JsonElement): String? =
-    b["elsewhere_secs"].long?.takeIf { it >= 60 }?.let { humanDuration(it) }
+    b["videos"]["elsewhere"].long?.takeIf { it > 0 }?.toString()
+        ?: b["elsewhere_secs"].long?.takeIf { it >= 60 }?.let { humanDuration(it) }
+
+/** What a budget used and allows: seconds, or videos (ADR 0047). */
+fun budgetUse(b: JsonElement): Pair<Long, Long> {
+    val v = b["videos"]
+    val (used, limit) = if (v.isNull) b["used_secs"] to b["limit_secs"] else v["used"] to v["limit"]
+    return (used.long ?: 0) to maxOf(1, limit.long ?: 1)
+}
+
+fun budgetText(b: JsonElement): String {
+    val (used, limit) = budgetUse(b)
+    if (b["videos"].isNull) return "${humanDuration(used)} of ${humanDuration(limit)}"
+    return "$used of $limit video${if (limit == 1L) "" else "s"}"
+}
 
 /** "+10 min · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…", for one of a budget's `earning`. */
 fun earningText(e: JsonElement): String {
@@ -278,8 +293,7 @@ fun earningText(e: JsonElement): String {
 
 @Composable
 fun BudgetRow(m: ControlCenter, b: JsonElement) {
-    val used = b["used_secs"].long ?: 0
-    val limit = maxOf(1, b["limit_secs"].long ?: 1)
+    val (used, limit) = budgetUse(b)
     val level = b["level"]
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { b["rule"].str?.let { m.open(Page.Rule(it)) } },
@@ -291,7 +305,7 @@ fun BudgetRow(m: ControlCenter, b: JsonElement) {
                 Spacer(Modifier.width(6.dp))
             }
             Text(b["name"].str ?: "", Modifier.weight(1f), fontWeight = FontWeight.Medium)
-            Text("${humanDuration(used)} of ${humanDuration(limit)}")
+            Text(budgetText(b))
             if (m.devOn && used > 0) {
                 androidx.compose.material3.IconButton({ m.resetUsage(b["rule"].str) }, Modifier.size(32.dp)) {
                     Icon(Icons.Outlined.Replay, "Dev mode: put this budget back to zero", Modifier.size(18.dp))
@@ -307,7 +321,10 @@ fun BudgetRow(m: ControlCenter, b: JsonElement) {
         usedElsewhere(b)?.let { Secondary("$it on other devices") }
         b["earning"].arr.forEach { Secondary("${it["name"].str}: ${earningText(it)}") }
         Row {
-            Secondary("Resets in ${humanDuration(b["resets_in_secs"].long ?: 0)}", Modifier.weight(1f))
+            Secondary(
+                if (b["window"].str == "visit") "Each time you open it" else "Resets in ${humanDuration(b["resets_in_secs"].long ?: 0)}",
+                Modifier.weight(1f),
+            )
             if (level != JsonPrimitive("allow")) {
                 Text(
                     org.clockblock.android.levelText(level),

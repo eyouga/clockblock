@@ -129,6 +129,7 @@ impl T {
                 target: target.clone(),
                 title: title.map(str::to_owned),
                 url: title.map(|_| format!("https://{what}/page")),
+                video: None,
             };
             self.engine
                 .report_activity(ActivityReport {

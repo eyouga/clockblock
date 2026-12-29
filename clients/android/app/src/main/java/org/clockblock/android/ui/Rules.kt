@@ -72,6 +72,7 @@ import org.clockblock.android.levelText
 import org.clockblock.android.long
 import org.clockblock.android.parseDuration
 import org.clockblock.android.str
+import org.clockblock.android.videosOf
 import org.clockblock.android.with
 
 data class RuleType(val type: String, val title: String, val icon: ImageVector, val help: String)
@@ -154,7 +155,8 @@ private fun RuleRow(m: ControlCenter, id: String) {
                 Text(m.ruleName(id), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Secondary(ruleSummary(m, r))
                 m.budget(id)?.let { bs ->
-                    ShareBar((bs["used_secs"].long ?: 0).toDouble() / maxOf(1, bs["limit_secs"].long ?: 1), modifier = Modifier.padding(top = 4.dp))
+                    val (used, limit) = budgetUse(bs)
+                    ShareBar(used.toDouble() / limit, modifier = Modifier.padding(top = 4.dp))
                 }
             }
             if ((spec["targets"].arr + spec["allow_only"].arr).isEmpty() && r["type"].str != "focus" && spec["results"].isNull) {
@@ -172,8 +174,14 @@ private fun ruleSummary(m: ControlCenter, r: JsonElement): String {
     val what = if (targets.isEmpty()) "nothing yet" else targets.joinToString(", ")
     return when (r["type"].str) {
         "budget" -> {
-            val limit = parseDuration(spec["limit"].str ?: "") ?: 0
-            "${humanDuration(limit)} a ${if (spec["window"].str == "week") "week" else "day"} · $what"
+            val limit = spec["limit"].str ?: ""
+            val amount = if (videosOf(limit) != null) limit else humanDuration(parseDuration(limit) ?: 0)
+            val per = when (spec["window"].str) {
+                "week" -> "a week"
+                "visit" -> "each time you open it"
+                else -> "a day"
+            }
+            "$amount $per · $what"
         }
         "schedule" -> "${levelText(if (spec["level"].isNull) JsonPrimitive("block") else spec["level"])} at set times · $what"
         "focus" -> "only $what"
@@ -289,22 +297,51 @@ fun WaitingCallout(m: ControlCenter, p: JsonElement) {
 
 @Composable
 private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
-    TargetsEditor(m, "Counts time on", spec.field("targets"), footer = "Time on any of these, on any device, adds up.")
+    val videos = videosOf(spec.text("limit"))
+    TargetsEditor(
+        m, if (videos == null) "Counts time on" else "Counts videos on", spec.field("targets"),
+        footer = if (videos == null) {
+            "Time on any of these, on any device, adds up."
+        } else {
+            "Counts YouTube Shorts in the app, with “parts of apps” on. In a browser with the extension: YouTube, Reels, TikTok and " +
+                "Facebook videos. Others aren't noticed. The last video allowed can be watched to its end."
+        },
+    )
     SectionCard("Limit") {
-        DurationField("Allowed", spec.seconds("limit", 3600), { spec.setSeconds("limit", it) })
-        Segmented(spec.text("window", "day"), listOf("day" to "Per day", "week" to "Per week")) { spec.setText("window", it) }
+        Segmented(if (videos == null) "time" else "videos", listOf("time" to "Time", "videos" to "Number of videos")) {
+            when {
+                it == "time" && videos != null -> spec.set(spec.value.with("limit", JsonPrimitive("1h")).with("window", JsonPrimitive("day")))
+                it == "videos" && videos == null -> spec.setText("limit", "10 videos")
+            }
+        }
+        if (videos == null) {
+            DurationField("Allowed", spec.seconds("limit", 3600), { spec.setSeconds("limit", it) })
+        } else {
+            fun set(n: Long) = spec.setText("limit", if (n <= 1) "1 video" else "$n videos")
+            LabeledRow("Allowed") {
+                IconButton({ set(videos - 1) }) { Icon(Icons.Outlined.Remove, "Less") }
+                Text(if (videos == 1L) "1 video" else "$videos videos")
+                IconButton({ set(videos + 1) }) { Icon(Icons.Outlined.Add, "More") }
+            }
+        }
+        val windows = listOf("day" to "Per day", "week" to "Per week") +
+            if (videos == null) emptyList() else listOf("visit" to "Per visit")
+        Segmented(spec.text("window", "day"), windows) { spec.setText("window", it) }
+        if (spec.text("window", "day") == "visit") {
+            Secondary("Starts over each time you open it. Going on to a video too many closes it for five minutes.")
+        }
         val levels = spec.value["levels"]
         if (levels.str != null || levels.isNull) {
             val p = levels.str ?: "default"
             Choice(
-                "When time runs out", p,
-                listOf(
+                if (videos == null) "When time runs out" else "After the last video", if (videos != null && p == "strict") "default" else p,
+                listOfNotNull(
                     "gentle" to "Gentle: warnings only",
-                    "default" to "Default: warn, pause, then block",
-                    "strict" to "Strict: block at the limit",
+                    if (videos == null) "default" to "Default: warn, pause, then block" else "default" to "Default: block the next one",
+                    if (videos == null) "strict" to "Strict: block at the limit" else null,
                 ),
             ) { spec.setText("levels", it) }
-            Secondary(
+            if (videos == null) Secondary(
                 when (p) {
                     "gentle" -> "A warning at 80 % and at 100 %, nothing is blocked."
                     "strict" -> "A warning at 80 %, blocked at 100 %."
@@ -315,7 +352,7 @@ private fun BudgetFields(m: ControlCenter, id: String, spec: JB) {
             LabeledRow("When time runs out") { Secondary("Custom steps (rules file)") }
         }
         m.budget(id)?.let { b ->
-            LabeledRow("Used now") { Text("${humanDuration(b["used_secs"].long ?: 0)} of ${humanDuration(b["limit_secs"].long ?: 0)}") }
+            LabeledRow("Used now") { Text(budgetText(b)) }
             usedElsewhere(b)?.let { LabeledRow("On other devices") { Text(it) } }
             b["earning"].arr.forEach { Secondary("${it["name"].str}: ${earningText(it)}") }
         }

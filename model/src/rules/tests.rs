@@ -52,7 +52,7 @@ fn social() -> Category {
 fn budget(limit_min: u64, levels: Escalation) -> RuleSpec {
     RuleSpec::Budget(BudgetSpec {
         targets: vec![TargetRef::Category(CategoryId::new("social"))],
-        limit: Duration::from_secs(limit_min * 60),
+        limit: Measure::Time(Duration::from_secs(limit_min * 60)),
         window: Window::Day,
         combined: true,
         levels,
@@ -122,7 +122,7 @@ fn delay(s: u64) -> Level {
 #[test]
 fn default_escalation_warns_then_frictions_then_blocks() {
     let e = Escalation::default();
-    let hour = Duration::from_secs(3600);
+    let hour = Measure::Time(Duration::from_secs(3600));
     let m = |n: u64| Duration::from_secs(n * 60);
     assert_eq!(e.level(m(47), hour), Level::Allow);
     assert_eq!(e.level(m(48), hour), Level::Warn);
@@ -163,7 +163,7 @@ fn budgets_apply_to_category_members_only() {
     else {
         panic!("expected a budget outcome")
     };
-    assert_eq!(*left, Some(Duration::ZERO));
+    assert_eq!(*left, Some(Measure::Time(Duration::ZERO)));
     assert_eq!(*resets_in_secs, 16 * 3600); // 12:00 → 04:00
 }
 
@@ -408,7 +408,11 @@ fn budget_now(w: &World) -> (u64, u64, u64) {
         panic!("not a budget")
     };
     let m = |d: Duration| d.as_secs() / 60;
-    (m(limit), m(earned), m(left.unwrap()))
+    (
+        m(limit.time().unwrap()),
+        m(earned),
+        m(left.unwrap().time().unwrap()),
+    )
 }
 
 #[test]
@@ -507,4 +511,97 @@ fn earning_rules_are_checked_and_kept_as_written() {
     ] {
         assert!(read(&bad).is_err(), "{bad}");
     }
+}
+
+fn videos(n: u32, window: Window, levels: Escalation) -> RuleSpec {
+    RuleSpec::Budget(BudgetSpec {
+        limit: Measure::Videos(n),
+        window,
+        levels,
+        ..match budget(60, Escalation::default()) {
+            RuleSpec::Budget(b) => b,
+            _ => unreachable!(),
+        }
+    })
+}
+
+#[test]
+fn a_limit_is_time_or_videos() {
+    let read = |t: &str| serde_json::from_str::<Measure>(t);
+    for (text, m) in [
+        (r#""30m""#, Measure::Time(Duration::from_secs(1800))),
+        (r#""1 video""#, Measure::Videos(1)),
+        (r#""12 videos""#, Measure::Videos(12)),
+    ] {
+        assert_eq!(read(text).unwrap(), m);
+        assert_eq!(serde_json::to_string(&m).unwrap(), text);
+    }
+    assert_eq!(read("1800").unwrap(), read(r#""30m""#).unwrap());
+    assert_eq!(read(r#""3videos""#).unwrap(), Measure::Videos(3));
+    for bad in [
+        r#""videos""#,
+        r#""-1 videos""#,
+        r#""a few videos""#,
+        "-5",
+        "[]",
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+    let check = |spec: RuleSpec| rule("r", spec).def.validate();
+    let day = Window::Day;
+    assert!(check(videos(10, day, Escalation::default())).is_ok());
+    assert!(check(videos(1, Window::Visit, Escalation::default())).is_ok());
+    assert!(check(videos(0, day, Escalation::default())).is_err());
+    let plus = Escalation::Steps(vec![step(100, 60, Level::Block)]);
+    assert!(check(videos(10, day, plus)).is_err());
+    let RuleSpec::Budget(b) = budget(60, Escalation::default()) else {
+        unreachable!()
+    };
+    let window = Window::Visit;
+    assert!(check(RuleSpec::Budget(BudgetSpec { window, ..b })).is_err());
+}
+
+/// The last one allowed is watched to its end; the next is what is blocked.
+#[test]
+fn the_video_after_the_last_is_blocked() {
+    use Level::{Allow, Block, Warn};
+    let at = |p: EscalationPreset, n: u32, used: u64| {
+        Escalation::Preset(p).level(Duration::from_millis(used), Measure::Videos(n))
+    };
+    let run = |p, n, to| (0..=to).map(|u| at(p, n, u)).collect::<Vec<_>>();
+    use EscalationPreset::{Default, Gentle, Strict};
+    assert_eq!(
+        run(Default, 5, 6),
+        [Allow, Allow, Allow, Allow, Allow, Warn, Block]
+    );
+    assert_eq!(run(Strict, 5, 6), run(Default, 5, 6));
+    assert_eq!(at(Gentle, 5, 100), Warn);
+    assert_eq!(run(Default, 1, 2), [Allow, Allow, Block]);
+}
+
+/// Minutes counted by a rule must not turn into as many videos or cards.
+#[test]
+fn each_unit_has_its_own_counter() {
+    let time = rule("r", budget(60, Escalation::default()));
+    assert_eq!(time.counter(), time.lineage);
+    let as_videos = videos(10, Window::Day, Escalation::default()).counter(time.lineage);
+    let results = |source: &str, unit: &str| {
+        let RuleSpec::Earning(e) = earning("social", "net.ankiweb.dtop", 10, 5, 30) else {
+            unreachable!()
+        };
+        RuleSpec::Earning(EarningSpec {
+            targets: Vec::new(),
+            results: Some(ResultsRef {
+                source: source.into(),
+                unit: unit.into(),
+            }),
+            every: Amount::Results(20),
+            ..e
+        })
+        .counter(time.lineage)
+    };
+    let cards = results("anki", "cards");
+    assert_eq!(cards, results("anki", " Cards"));
+    let all = BTreeSet::from([time.lineage, as_videos, cards, results("anki", "decks")]);
+    assert_eq!(all.len(), 4);
 }

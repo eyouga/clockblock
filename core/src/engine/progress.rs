@@ -208,7 +208,7 @@ impl Engine {
                     _ => None,
                 })
                 .filter(|(_, _, res)| res.source == source && same(&res.unit))
-                .filter_map(|(r, e, _)| Some(((r.lineage, rs.count_window(r, ctx)?), e.clone())))
+                .filter_map(|(r, e, _)| Some(((r.counter(), rs.count_window(r, ctx)?), e.clone())))
                 .collect()
         });
         let mut toward = Vec::with_capacity(counting.len());

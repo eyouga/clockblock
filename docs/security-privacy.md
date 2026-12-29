@@ -38,7 +38,13 @@ in Android's settings:
   may read the screen. It asks only whether views with certain names are there
   and how large they are, only in apps whose parts a rule or category names,
   and never what is written in them. The name of the part is all it passes on:
-  to the rules, and to the timeline as part of the app's id.
+  to the rules, and to the timeline as part of the app's id. Where a budget
+  counts videos ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)), it also
+  hears how far the list of videos was scrolled.
+
+**Which videos were watched**: a budget by number needs to tell them apart, not
+to know them. The browser extension and the Android service number them, and
+pass on only the number. It isn't stored or sent.
 
 **What apps that report results see and send** ([ADR 0046](adr/0046-earned-time-progress-api.md)):
 an app the user allowed sends ids of results, and learns how far along the

@@ -49,7 +49,7 @@ Designed for, not scheduled. Each needs an ADR before work starts.
 | Votes and vetoes | `approval` with k > 1 and `delayed_unless_vetoed`; schema already supports them ([rules.md](rules.md#6-change-requests)) |
 | Outgoing caps for managed users | Guardian limits what a child can do to others. No strong use case yet (siblings, schools) |
 | OIDC group → circle/grant mapping | For organisations (schools) managing membership in their IdP |
-| `limit_count` rules | Number of opens per window, or of videos ([ADR 0045](adr/0045-parts-of-android-apps.md)) |
+| `limit_count` rules | Number of opens per window. Videos are built ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)); opens could be another unit of the same rule |
 | Camera while waiting | See yourself, a live picture only, with one switch for the wait and one for block screens (owner, 2026-12-29), per device, off by default ([design](android-blockers.md#the-camera)). A photo when a bypass ends: proposed not for now |
 | Focus timelapse | On hold (owner, 2026-12-27) |
 | Earned time | Time or results on some targets add to a budget (owner, 2026-12-26): maths or Anki earn time on Instagram. Designed in [ADR 0046](adr/0046-earned-time-progress-api.md); earning by time and by Anki cards is built. To settle: the default numbers, and one ledger with debt for time kept after the day |

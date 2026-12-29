@@ -277,8 +277,23 @@ func targetRef(_ t: JSON) -> JSON {
 
 /// The part of a combined budget other devices used, from a minute up.
 func usedElsewhere(_ budget: JSON) -> String? {
+    if let n = budget["videos"]["elsewhere"].int { return n > 0 ? String(n) : nil }
     guard let secs = budget["elsewhere_secs"].int, secs >= 60 else { return nil }
     return humanDuration(secs)
+}
+
+/// What a budget used and allows: seconds, or videos (ADR 0047).
+func budgetUse(_ b: JSON) -> (used: Int, limit: Int) {
+    let v = b["videos"]
+    return v.isNull
+        ? (b["used_secs"].int ?? 0, max(1, b["limit_secs"].int ?? 1))
+        : (v["used"].int ?? 0, max(1, v["limit"].int ?? 1))
+}
+
+func budgetText(_ b: JSON) -> String {
+    let (used, limit) = budgetUse(b)
+    if b["videos"].isNull { return "\(humanDuration(used)) of \(humanDuration(limit))" }
+    return "\(used) of \(limit) video\(limit == 1 ? "" : "s")"
 }
 
 /// "+10 min · 4 min of 10 min toward 5 min more", or "14 of 20 cards toward…",
@@ -299,7 +314,7 @@ struct BudgetRow: View {
     let budget: JSON
 
     var body: some View {
-        let used = budget["used_secs"].int ?? 0, limit = max(1, budget["limit_secs"].int ?? 1)
+        let (used, limit) = budgetUse(budget)
         let level = budget["level"]
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -312,7 +327,7 @@ struct BudgetRow: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                Text("\(humanDuration(used)) of \(humanDuration(limit))").monospacedDigit()
+                Text(budgetText(budget)).monospacedDigit()
                 if m.devOn, used > 0 {
                     Button { m.resetUsage(rule: budget["rule"].string) } label: {
                         Image(systemName: "arrow.counterclockwise")
@@ -335,7 +350,9 @@ struct BudgetRow: View {
                 .font(.caption).foregroundStyle(e["counting"].bool == true ? Color.accentColor : .secondary)
             }
             HStack {
-                Text("Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
+                Text(budget["window"].string == "visit"
+                     ? "Each time you open it"
+                     : "Resets in \(humanDuration(budget["resets_in_secs"].int ?? 0))")
                 Spacer()
                 if let elsewhere = usedElsewhere(budget) { Text("\(elsewhere) on other devices") }
             }

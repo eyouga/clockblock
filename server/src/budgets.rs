@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
+use clockblock_model::ids::LineageId;
+use clockblock_model::rules::RuleDef;
 use clockblock_model::time::UnixMillis;
 use clockblock_model::usage::{Counter, MAX_SPANS, Spans, combined};
 use serde::{Deserialize, Serialize};
@@ -113,14 +115,25 @@ pub async fn exchange(
     if sent.is_empty() && (resets.is_empty() || !dev) {
         return Ok(Vec::new());
     }
+    // A rule that counts something other than time has a counter of its own.
     let known: HashSet<Uuid> = db
         .query(
-            "SELECT lineage FROM rule_lineages WHERE user_id = $1",
+            "SELECT l.lineage, i.def FROM rule_lineages l LEFT JOIN scope_items i \
+             ON i.user_id = l.user_id AND i.kind = 'rule' AND i.item_id = l.rule_id \
+             WHERE l.user_id = $1",
             &[&who.user.0],
         )
         .await?
         .iter()
-        .map(|r| r.get(0))
+        .flat_map(|r| {
+            let lineage: Uuid = r.get(0);
+            let counter = r
+                .get::<_, Option<serde_json::Value>>(1)
+                .and_then(|d| serde_json::from_value::<RuleDef>(d).ok())
+                .map(|d| d.spec.counter(LineageId(lineage)).0);
+            [Some(lineage), counter]
+        })
+        .flatten()
         .collect();
     if dev {
         for w in resets.iter().filter(|w| known.contains(&w.lineage)) {

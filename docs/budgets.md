@@ -30,7 +30,8 @@ has the whole limit.
 
 [ADR 0042](adr/0042-combined-budgets.md); logic in `model::usage`.
 
-- Per (user, device, rule lineage, window): the time counted, which only
+- Per (user, device, rule lineage or the id made from it for another unit,
+  window): the time counted, which only
   grows, and the spans (start, end) when it was counted.
 - Merge = per device the larger time and the union of the spans (a G-counter
   CRDT with intervals). Order of delivery and duplicates do not matter.
@@ -48,6 +49,14 @@ has the whole limit.
 time on its targets, or the results an app reports, like a combined budget does, in the window of the budget
 it names. Devices are added up first, then divided by `every`. The limit is
 worked out from that whenever it is needed; nothing about it is stored.
+
+### Videos
+[ADR 0047](adr/0047-budgets-by-number-of-videos.md). A budget with
+`limit: 10 videos` counts videos that a source tells apart, a millisecond for
+each in the same counters. It counts at most one more than its limit. A rule
+that counts something other than time has a counter id of its own, made from its
+lineage and the unit, so a changed unit starts at zero. Budgets per visit stay
+in the device's memory.
 
 ## 3. Leases
 

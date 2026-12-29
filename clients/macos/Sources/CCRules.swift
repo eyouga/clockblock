@@ -78,7 +78,7 @@ struct RuleRow: View {
                 Text(m.ruleName(id)).lineLimit(1)
                 Text(summary(r)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if let b = m.budget(id) {
-                    ShareBar(fraction: Double(b["used_secs"].int ?? 0) / Double(max(1, b["limit_secs"].int ?? 1)))
+                    ShareBar(fraction: Double(budgetUse(b).used) / Double(budgetUse(b).limit))
                         .frame(width: 120)
                 }
             }
@@ -102,8 +102,10 @@ struct RuleRow: View {
         let what = targets.isEmpty ? "nothing yet" : targets.joined(separator: ", ")
         switch r["type"].string ?? "" {
         case "budget":
-            let limit = parseDuration(spec["limit"].string ?? "") ?? 0
-            return "\(humanDuration(limit)) a \(spec["window"].string == "week" ? "week" : "day") · \(what)"
+            let limit = spec["limit"].string ?? ""
+            let amount = videosOf(limit) != nil ? limit : humanDuration(parseDuration(limit) ?? 0)
+            let per = ["week": "a week", "visit": "each time you open it"][spec["window"].string ?? "day"] ?? "a day"
+            return "\(amount) \(per) · \(what)"
         case "schedule": return "\(levelText(spec["level"].isNull ? "block" : spec["level"])) at set times · \(what)"
         case "focus": return "only \(what)"
         case "exception": return "lifts rules for \(what)"
@@ -185,20 +187,59 @@ struct BudgetFields: View {
     let id: String
     @Binding var spec: JSON
 
+    private var videos: Int? { videosOf(spec["limit"].string) }
+
+    /// The stepper of the kind left behind may still commit: only its own kind.
+    private var seconds: Binding<Int> {
+        let b = $spec.seconds("limit", default: 3600)
+        return Binding(get: { b.wrappedValue }, set: { if videos == nil { b.wrappedValue = $0 } })
+    }
+
+    private var count: Binding<Int> {
+        Binding(get: { videos ?? 10 },
+                set: { if videos != nil { spec["limit"] = .string($0 == 1 ? "1 video" : "\($0) videos") } })
+    }
+
+    private var countsVideos: Binding<Bool> {
+        Binding(get: { videos != nil }, set: { on in
+            guard on != (videos != nil) else { return }
+            spec["limit"] = .string(on ? "10 videos" : "1h")
+            if !on, spec["window"].string == "visit" { spec["window"] = .string("day") }
+        })
+    }
+
     var body: some View {
-        TargetsEditor(title: "Counts time on", footer: "Time on any of these, on any device, adds up.",
+        TargetsEditor(title: videos == nil ? "Counts time on" : "Counts videos on",
+                      footer: videos == nil ? "Time on any of these, on any device, adds up." : """
+                      In a browser with the extension: YouTube, Reels, TikTok and Facebook videos. On Android: Shorts in the \
+                      YouTube app, with “parts of apps” on. Others aren’t noticed. The last video allowed can be watched to its end.
+                      """,
                       targets: $spec.field("targets"))
         Section("Limit") {
-            DurationStepper(title: "Allowed", seconds: $spec.seconds("limit", default: 3600))
+            Picker("Counts", selection: countsVideos) {
+                Text("Time").tag(false)
+                Text("Number of videos").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if videos == nil {
+                DurationStepper(title: "Allowed", seconds: seconds)
+            } else {
+                CountStepper(title: "Allowed", unit: videos == 1 ? "video" : "videos", step: 1, count: count)
+            }
             Picker("Per", selection: $spec.text("window", default: "day")) {
                 Text("Day").tag("day")
                 Text("Week").tag("week")
+                if videos != nil { Text("Visit").tag("visit") }
             }
             .pickerStyle(.segmented)
+            if spec["window"].string == "visit" {
+                Text("Starts over each time you open it. Going on to a video too many closes it for five minutes.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             levels
             if let b = m.budget(id) {
                 LabeledContent("Used now") {
-                    Text("\(humanDuration(b["used_secs"].int ?? 0)) of \(humanDuration(b["limit_secs"].int ?? 0))")
+                    Text(budgetText(b))
                 }
                 if let elsewhere = usedElsewhere(b) {
                     LabeledContent("On other devices") { Text(elsewhere) }
@@ -212,12 +253,19 @@ struct BudgetFields: View {
 
     @ViewBuilder private var levels: some View {
         if spec["levels"].string != nil || spec["levels"].isNull {
-            Picker("When time runs out", selection: $spec.text("levels", default: "default")) {
+            Picker(videos == nil ? "When time runs out" : "After the last video", selection: $spec.text("levels", default: "default")) {
                 Text("Gentle: warnings only").tag("gentle")
-                Text("Default: warn, pause, then block").tag("default")
-                Text("Strict: block at the limit").tag("strict")
+                if videos == nil {
+                    Text("Default: warn, pause, then block").tag("default")
+                    Text("Strict: block at the limit").tag("strict")
+                } else {
+                    // A pause makes no sense between two videos: both block.
+                    Text("Block the next one").tag(spec["levels"].string == "strict" ? "strict" : "default")
+                }
             }
-            Text(levelHelp(spec["levels"].string ?? "default")).font(.caption).foregroundStyle(.secondary)
+            if videos == nil {
+                Text(levelHelp(spec["levels"].string ?? "default")).font(.caption).foregroundStyle(.secondary)
+            }
         } else {
             LabeledContent("When time runs out") { Text("Custom steps (edit in the rules file)") }
         }
@@ -290,6 +338,7 @@ struct FocusFields: View {
 struct CountStepper: View {
     let title: String
     let unit: String
+    var step = 5
     @Binding var count: Int
     @State private var text = ""
 
@@ -303,7 +352,8 @@ struct CountStepper: View {
                     .onSubmit { commit() }
                     .onAppear { text = String(count) }
                     .onChange(of: count) { _, v in text = String(v) }
-                Stepper("", onIncrement: { count = (count / 5 + 1) * 5 }, onDecrement: { count = max(1, (count - 1) / 5 * 5) })
+                Stepper("", onIncrement: { count = (count / step + 1) * step },
+                        onDecrement: { count = max(1, (count - 1) / step * step) })
                     .labelsHidden()
                 Text(unit).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
             }

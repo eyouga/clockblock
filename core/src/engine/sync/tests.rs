@@ -460,6 +460,7 @@ fn titles_and_addresses_are_not_sent() {
                     name: None,
                     title: Some("Secret title".into()),
                     url: Some("https://bsky.app/private-path".into()),
+                    video: None,
                 }],
             })
             .unwrap();

@@ -43,6 +43,10 @@ pub struct Shown {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Which video it is, as the source tells them apart: another one, another
+    /// text. Only to count them (ADR 0047), never kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
 }
 
 impl From<Target> for Shown {
@@ -52,6 +56,7 @@ impl From<Target> for Shown {
             name: None,
             title: None,
             url: None,
+            video: None,
         }
     }
 }
@@ -216,6 +221,7 @@ impl Recorder {
                 .filter(|_| title_allowed)
                 .and_then(|t| clean_title(&t)),
             url: s.url.filter(|_| self.titles).and_then(|u| self.address(&u)),
+            video: None,
             name: s
                 .name
                 .map(|n| n.trim().chars().take(NAME_CHARS).collect::<String>())

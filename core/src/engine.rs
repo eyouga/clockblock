@@ -18,9 +18,9 @@ use clockblock_model::duration_text;
 use clockblock_model::history::Keep;
 use clockblock_model::ids::LineageId;
 use clockblock_model::level::Level;
-use clockblock_model::localtime::{LocalDateTime, Window, iso_date};
+use clockblock_model::localtime::{LocalDateTime, VISIT, Window, iso_date};
 use clockblock_model::rules::{
-    EvalContext, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, RuleSpec, Ruleset,
+    EvalContext, Measure, OutcomeDetail, Rule, RuleDef, RuleKind, RuleOutcome, RuleSpec, Ruleset,
 };
 use clockblock_model::scope::{self, Desired, Plan, Scope};
 use clockblock_model::target::{normalize_app, normalize_site, split_site};
@@ -38,6 +38,7 @@ mod progress;
 mod screentime;
 mod sync;
 mod timeline;
+mod videos;
 pub use history::{Device, HISTORY_EVERY, HistoryOutgoing, HistoryReport, HistoryStatus};
 pub use progress::{ProgressApp, ProgressReport, Toward};
 pub use sync::{
@@ -139,7 +140,12 @@ pub enum Notice {
         rule: String,
         name: String,
         level: Level,
+        /// `None` also if it counts videos.
         left_secs: Option<u64>,
+        /// The limit of a budget that counts videos (ADR 0047).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        videos: Option<u32>,
+        window: Window,
         resets_in_secs: u64,
     },
     /// Useful time here raised a budget's limit (ADR 0046).
@@ -356,6 +362,11 @@ pub struct BudgetStatus {
     pub elsewhere_secs: u64,
     /// With what was earned.
     pub limit_secs: u64,
+    /// Instead of the four times here, for a budget that counts videos
+    /// (ADR 0047).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub videos: Option<VideoStatus>,
+    pub window: Window,
     /// The part of `limit_secs` that `earning` added.
     pub earned_secs: u64,
     /// What earns time on it (ADR 0046).
@@ -365,6 +376,14 @@ pub struct BudgetStatus {
     pub resets_in_secs: u64,
     /// Counting right now.
     pub counting: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct VideoStatus {
+    pub used: u32,
+    /// The part of `used` other devices added.
+    pub elsewhere: u32,
+    pub limit: u32,
 }
 
 /// An earning rule in its budget's current window: every `every` give
@@ -464,7 +483,11 @@ impl WindowUsage {
     }
 }
 
-/// A budget or earning rule (by lineage) and the local day the budget's window
+fn counts_videos(r: &Rule) -> bool {
+    matches!(&r.def.spec, RuleSpec::Budget(b) if b.limit.videos().is_some())
+}
+
+/// A budget or earning rule (by [`Rule::counter`]) and the local day the budget's window
 /// started on.
 type WindowKey = (LineageId, i32);
 
@@ -503,6 +526,8 @@ pub struct Engine {
     earned: HashMap<WindowKey, Duration>,
     /// Earning rules an app reported results for since the last tick.
     earning_here: BTreeSet<LineageId>,
+    /// The videos already counted, by counter (ADR 0047).
+    videos: HashMap<WindowKey, videos::Seen>,
     sync_clock: sync::SyncClock,
     history_clock: history::HistoryClock,
     recorder: timeline::Recorder,
@@ -572,6 +597,7 @@ impl Engine {
             budget_levels: HashMap::new(),
             earned: HashMap::new(),
             earning_here: BTreeSet::new(),
+            videos: HashMap::new(),
             sync_clock: sync::SyncClock::default(),
             history_clock: history::HistoryClock::default(),
             recorder,
@@ -669,7 +695,7 @@ impl Engine {
             .rules
             .iter()
             .filter(|r| matches!(&r.def.spec, RuleSpec::Budget(b) if !b.combined))
-            .map(|r| r.lineage)
+            .map(Rule::counter)
             .collect();
         for (_, u) in self.usage.iter_mut().filter(|(k, _)| alone.contains(&k.0)) {
             u.shared = None;
@@ -698,7 +724,7 @@ impl Engine {
     fn elsewhere(&self, rule: &Rule, ctx: &EvalContext) -> Duration {
         self.ruleset
             .count_window(rule, ctx)
-            .and_then(|w| self.usage.get(&(rule.lineage, w)))
+            .and_then(|w| self.usage.get(&(rule.counter(), w)))
             .map(WindowUsage::elsewhere)
             .unwrap_or_default()
     }
@@ -836,7 +862,8 @@ impl Engine {
         }
         let keys: Vec<WindowKey> = self.with_ctx(now, |rs, ctx| {
             rs.counting_rules(&active)
-                .filter_map(|r| rs.count_window(r, ctx).map(|w| (r.lineage, w)))
+                .filter(|r| !counts_videos(r))
+                .filter_map(|r| rs.count_window(r, ctx).map(|w| (r.counter(), w)))
                 .collect()
         });
         let at = self.sync_clock.server_ms(now);
@@ -871,6 +898,9 @@ impl Engine {
     pub fn report_activity(&mut self, r: ActivityReport) -> Result<bool> {
         let now = self.clock.now();
         self.account(now);
+        // What was in front until now decides whether this is a new visit.
+        self.end_visits(now);
+        let mut videos = Vec::new();
         let shown: Vec<Shown> = r
             .targets
             .into_iter()
@@ -879,9 +909,15 @@ impl Engine {
                     Target::Domain { host } => Target::domain(&self.section_of(host)),
                     Target::App { platform_id } => Target::app(self.app_section_of(platform_id)),
                 };
+                if let Some(v) = s.video.take() {
+                    videos.push((s.target.clone(), v));
+                }
                 self.recorder.cleaned(s, &self.settings.browsers)
             })
             .collect();
+        if r.state.counts() {
+            self.count_videos(now, videos);
+        }
         self.sources.insert(
             r.source,
             SourceState {
@@ -922,6 +958,7 @@ impl Engine {
             )?;
             notices.push(Notice::TestEnded);
         }
+        self.end_visits(now);
         notices.extend(self.earned_notices(now));
         notices.extend(self.budget_notices(now));
         if now.mono.saturating_since(self.last_flush) >= self.config.flush_every {
@@ -1002,7 +1039,8 @@ impl Engine {
                         return None;
                     };
                     let w = rs.count_window(r, ctx)?;
-                    Some(((r.lineage, w), e.earned((ctx.usage)(r.lineage, w))))
+                    let k = (r.counter(), w);
+                    Some((k, e.earned((ctx.usage)(k.0, k.1))))
                 })
                 .collect()
         })
@@ -1035,19 +1073,19 @@ impl Engine {
                     };
                     let w = rs.count_window(b, ctx).unwrap_or_default();
                     rs.earning_for(&b.def.id).map(move |(r, e)| {
-                        let full = e.earned((ctx.usage)(r.lineage, w)) >= e.at_most;
+                        let full = e.earned((ctx.usage)(r.counter(), w)) >= e.at_most;
                         (r, b, left, full)
                     })
                 })
-                .filter(|(r, ..)| counting.contains(&r.lineage) || here.contains(&r.lineage))
+                .filter(|(r, ..)| counting.contains(&r.lineage) || here.contains(&r.counter()))
                 .filter_map(|(r, b, left, full)| {
-                    let (_, d) = more.iter().find(|(l, _)| *l == r.lineage)?;
+                    let (_, d) = more.iter().find(|(c, _)| *c == r.counter())?;
                     Some(Notice::Earned {
                         rule: r.def.id.clone(),
                         name: r.def.label().to_owned(),
                         budget: b.def.label().to_owned(),
                         earned_secs: d.as_secs(),
-                        left_secs: left.map(|l| l.as_secs()),
+                        left_secs: left.and_then(Measure::time).map(|l| l.as_secs()),
                         full,
                     })
                 })
@@ -1064,6 +1102,8 @@ impl Engine {
                 .filter_map(|r| {
                     let (level, detail) = rs.budget_status(r, ctx)?;
                     let OutcomeDetail::Budget {
+                        limit,
+                        window,
                         left,
                         resets_in_secs,
                         ..
@@ -1075,7 +1115,9 @@ impl Engine {
                         rule: r.def.id.clone(),
                         name: r.def.label().to_owned(),
                         level: level.clone(),
-                        left_secs: left.map(|d| d.as_secs()),
+                        left_secs: left.and_then(Measure::time).map(|d| d.as_secs()),
+                        videos: limit.videos(),
+                        window,
                         resets_in_secs,
                     };
                     // Used on another device, not here: said once it is used
@@ -1131,6 +1173,7 @@ impl Engine {
             .as_ref()
             .filter(|t| t.until.mono > now.mono)
             .map(|t| (t.targets.clone(), t.level.clone()));
+        let video_apps: Vec<String> = self.ruleset.video_apps().into_iter().collect();
         let (default, entries, [sections, app_sections]) = self.with_ctx(now, |rs, ctx| {
             let default = rs.default_level(ctx);
             let mut candidates = rs.named_targets();
@@ -1192,6 +1235,7 @@ impl Engine {
             && self.state.entries == entries
             && self.state.sections == sections
             && self.state.app_sections == app_sections
+            && self.state.video_apps == video_apps
             && self
                 .state
                 .bypass
@@ -1208,6 +1252,7 @@ impl Engine {
             entries,
             sections,
             app_sections,
+            video_apps,
             bypass,
         };
         self.store
@@ -1256,6 +1301,7 @@ impl Engine {
                     let OutcomeDetail::Budget {
                         used,
                         limit,
+                        window: per,
                         earned,
                         left,
                         resets_in_secs,
@@ -1268,7 +1314,7 @@ impl Engine {
                     let earning = rs
                         .earning_for(&r.def.id)
                         .map(|(e, spec)| {
-                            let done = (ctx.usage)(e.lineage, window);
+                            let done = (ctx.usage)(e.counter(), window);
                             let unit = spec.results.as_ref().map(|r| r.unit.clone());
                             let shown = |ms: u64| if unit.is_some() { ms } else { ms / 1000 };
                             EarningStatus {
@@ -1284,16 +1330,28 @@ impl Engine {
                             }
                         })
                         .collect();
+                    let secs = |m: Measure| m.time().unwrap_or_default().as_secs();
+                    let elsewhere = self.elsewhere(r, ctx);
                     Some(BudgetStatus {
                         rule: r.def.id.clone(),
                         name: r.def.label().to_owned(),
                         level,
-                        used_secs: used.as_secs(),
-                        elsewhere_secs: self.elsewhere(r, ctx).as_secs(),
-                        limit_secs: limit.as_secs(),
+                        used_secs: secs(used),
+                        elsewhere_secs: if limit.videos().is_none() {
+                            elsewhere.as_secs()
+                        } else {
+                            0
+                        },
+                        limit_secs: secs(limit),
+                        videos: limit.videos().map(|n| VideoStatus {
+                            used: used.videos().unwrap_or(0),
+                            elsewhere: elsewhere.as_millis() as u32,
+                            limit: n,
+                        }),
+                        window: per,
                         earned_secs: earned.as_secs(),
                         earning,
-                        left_secs: left.map(|l| l.as_secs()),
+                        left_secs: left.and_then(Measure::time).map(|l| l.as_secs()),
                         resets_in_secs,
                         counting: counting.contains(&r.lineage),
                     })
@@ -1961,7 +2019,7 @@ impl Engine {
                 .filter(|r| rule.is_none_or(|id| r.def.id == id))
                 .filter_map(|r| {
                     rs.count_window(r, ctx)
-                        .map(|w| (r.def.id.clone(), r.lineage, w))
+                        .map(|w| (r.def.id.clone(), r.counter(), w))
                 })
                 .collect()
         });
@@ -1973,6 +2031,11 @@ impl Engine {
         let combined = self.combined_rules();
         let enrolled = self.enrolled()?;
         for (_, l, w) in &keys {
+            self.videos.remove(&(*l, *w));
+            if *w == VISIT {
+                self.usage.remove(&(*l, *w));
+                continue;
+            }
             let u = self.usage.entry((*l, *w)).or_default();
             *u = WindowUsage {
                 generation: u.generation,

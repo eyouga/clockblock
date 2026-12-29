@@ -17,7 +17,7 @@ them too. Only detecting and covering parts of a screen is Android code.
 |---|---|---|---|
 | Block only short videos (Reels, Shorts, TikTok, Facebook, Snapchat) | all three | sections of apps | [ADR 0045](adr/0045-parts-of-android-apps.md) |
 | Keep videos friends send | Curbox, Scrolless | an exclusion below Reels | ADR 0045 |
-| Limit by number of videos, "just this one" | Curbox, Nudge | a budget in items | ADR 0045, `limit_count` |
+| Limit by number of videos, "just this one" | Curbox, Nudge | a budget in videos: built | [ADR 0047](adr/0047-budgets-by-number-of-videos.md) |
 | Hide part of a screen: a feed, a tab, stories | Curbox, Nudge (Reels tab) | a "hide" action: cover it, the rest stays usable | ADR 0045 |
 | So much per hour, not per day | Scrolless | a budget with a shorter window; windows are named by their day today, so this changes the counters and sync | [budgets.md](budgets.md) |
 | Harder ways back in: hold, type a sentence, maths, QR code, NFC tag, ask a friend | Curbox, Nudge | more kinds of `friction`; the core has `type_phrase` and `confirm`, the apps only show the timer. "Ask a friend" fits circles | rules.md |
@@ -35,7 +35,8 @@ music app does; starting the user's own playlist with focus gives most of it.
 
 ## Order
 1. Reels and Shorts, then friends' videos.
-2. Budgets by number of videos, "just this one" included.
+2. Budgets by number of videos, "just this one" included: built for Shorts
+   ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)).
 3. Hiding feeds and tabs.
 4. Harder ways back in: a sentence and QR codes first. The camera with them.
 5. Counter, widgets and the rest.

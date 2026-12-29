@@ -110,6 +110,9 @@ aborted one is to be tested; Curbox needs the author's name for it. The shape
 of the rule is decided with that test, together with `limit_count`
 ([open-questions.md](../open-questions.md#deferred-ideas)).
 
+*Tested and built 2026-12-29, with [0047](0047-budgets-by-number-of-videos.md):
+scroll distances are enough, and no name is read.*
+
 ### License
 - **GPL-3.0 or later for the project** is proposed; the owner leans to GPL
   (2026-12-27), and Curbox asks "or later" of whatever uses its code. Q1 has

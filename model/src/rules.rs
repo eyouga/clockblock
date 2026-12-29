@@ -18,6 +18,7 @@ use crate::level::{FrictionKind, Level, strictest};
 use crate::localtime::{LocalDateTime, TimeOfDay, TimeRange, Window, any_contains};
 use crate::precedence::{BaseOutcome, Decision, ExceptionOutcome, resolve};
 use crate::target::{Target, normalize_app, normalize_site, split_site};
+use uuid::Uuid;
 
 /// What a rule points at. In bundles: `{category: social}`, `{app: com.x}`,
 /// `{domain: youtube.com}` (domains include their subdomains and may carry
@@ -77,6 +78,94 @@ pub enum Overuse {
     Report,
     #[default]
     Debt,
+}
+
+/// How much of something: `30m` of time, or `10 videos`
+/// ([ADR 0047](../../docs/adr/0047-budgets-by-number-of-videos.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "String", try_from = "RawMeasure")]
+pub enum Measure {
+    Time(Duration),
+    Videos(u32),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RawMeasure {
+    Secs(u64),
+    Text(String),
+}
+
+impl TryFrom<RawMeasure> for Measure {
+    type Error = String;
+
+    fn try_from(r: RawMeasure) -> Result<Self, String> {
+        let t = match r {
+            RawMeasure::Secs(n) => return Ok(Measure::Time(Duration::from_secs(n))),
+            RawMeasure::Text(t) => t,
+        };
+        let number = t
+            .trim()
+            .strip_suffix("videos")
+            .or_else(|| t.trim().strip_suffix("video"));
+        match number {
+            Some(n) => n
+                .trim()
+                .parse()
+                .map(Measure::Videos)
+                .map_err(|_| format!("not a number of videos: {t:?}")),
+            None => duration_text::parse(&t).map(Measure::Time),
+        }
+    }
+}
+
+impl From<Measure> for String {
+    fn from(m: Measure) -> String {
+        match m {
+            Measure::Time(d) => duration_text::format(d),
+            Measure::Videos(1) => "1 video".into(),
+            Measure::Videos(n) => format!("{n} videos"),
+        }
+    }
+}
+
+impl Measure {
+    /// In what counters keep: time, or a millisecond for each video.
+    pub fn counted(self) -> Duration {
+        match self {
+            Measure::Time(d) => d,
+            Measure::Videos(n) => Duration::from_millis(u64::from(n)),
+        }
+    }
+
+    /// The same kind of thing, from a counter.
+    fn like(self, counted: Duration) -> Measure {
+        match self {
+            Measure::Time(_) => Measure::Time(counted),
+            Measure::Videos(_) => {
+                Measure::Videos(u32::try_from(counted.as_millis()).unwrap_or(u32::MAX))
+            }
+        }
+    }
+
+    pub fn videos(self) -> Option<u32> {
+        match self {
+            Measure::Time(_) => None,
+            Measure::Videos(n) => Some(n),
+        }
+    }
+
+    pub fn time(self) -> Option<Duration> {
+        match self {
+            Measure::Time(d) => Some(d),
+            Measure::Videos(_) => None,
+        }
+    }
+
+    /// Whether this is at most `other`; never across kinds.
+    pub fn within(self, other: Measure) -> bool {
+        self.videos().is_some() == other.videos().is_some() && self.counted() <= other.counted()
+    }
 }
 
 /// One escalation step: from `percent` of the limit plus `plus`, `level`
@@ -152,14 +241,23 @@ impl Escalation {
         }
     }
 
-    /// Usage from which a step applies.
-    pub fn threshold(s: &EscalationStep, limit: Duration) -> Duration {
+    /// Usage from which a step applies. The last video allowed is watched to
+    /// its end: a step on videos applies from the next one on, and has no
+    /// `plus`.
+    pub fn threshold(s: &EscalationStep, limit: Measure) -> Duration {
+        let limit = match limit {
+            Measure::Time(d) => d,
+            Measure::Videos(n) => {
+                let done = (u64::from(n) * u64::from(s.percent)).div_ceil(100);
+                return Duration::from_millis(done + 1);
+            }
+        };
         let pct = limit.as_millis() * u128::from(s.percent) / 100;
         Duration::from_millis(pct.min(u128::from(u64::MAX)) as u64) + s.plus
     }
 
     /// Level for `used` out of `limit`: the strictest step reached.
-    pub fn level(&self, used: Duration, limit: Duration) -> Level {
+    pub fn level(&self, used: Duration, limit: Measure) -> Level {
         let steps = self.steps();
         let reached: Vec<&Level> = steps
             .iter()
@@ -171,7 +269,7 @@ impl Escalation {
 
     /// Usage at which the limit is reached for good (the first `Block`), for
     /// "time left" displays. `None` if the profile never blocks.
-    pub fn block_at(&self, limit: Duration) -> Option<Duration> {
+    pub fn block_at(&self, limit: Measure) -> Option<Duration> {
         self.steps()
             .iter()
             .filter(|s| s.level == Level::Block)
@@ -184,8 +282,7 @@ impl Escalation {
 #[serde(deny_unknown_fields)]
 pub struct BudgetSpec {
     pub targets: Vec<TargetRef>,
-    #[serde(with = "duration_text::as_text")]
-    pub limit: Duration,
+    pub limit: Measure,
     #[serde(default = "default_window")]
     pub window: Window,
     #[serde(default = "yes")]
@@ -507,6 +604,22 @@ impl RuleDef {
                 if b.levels.steps().is_empty() {
                     return Err(format!("rule {id}: escalation needs at least one step"));
                 }
+                match b.limit {
+                    Measure::Time(_) if b.window == Window::Visit => {
+                        return Err(format!(
+                            "rule {id}: `window: visit` counts videos, not time"
+                        ));
+                    }
+                    Measure::Videos(0) => {
+                        return Err(format!(
+                            "rule {id}: at least 1 video; a schedule blocks them all"
+                        ));
+                    }
+                    Measure::Videos(_) if has_plus(&b.levels) => {
+                        return Err(format!("rule {id}: `plus` is a time, this counts videos"));
+                    }
+                    _ => {}
+                }
             }
             RuleSpec::Schedule(ScheduleSpec { when, level, .. })
             | RuleSpec::Focus(FocusSpec { when, level, .. }) => {
@@ -560,6 +673,10 @@ impl RuleDef {
     }
 }
 
+fn has_plus(e: &Escalation) -> bool {
+    matches!(e, Escalation::Steps(s) if s.iter().any(|s| !s.plus.is_zero()))
+}
+
 /// A rule with its lineage (stable identity across edits).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
@@ -569,6 +686,36 @@ pub struct Rule {
     /// from grants. `None` (standalone personal scope): every rule in the
     /// ruleset its `overrides` filter names.
     pub may_override: Option<BTreeSet<LineageId>>,
+}
+
+impl RuleSpec {
+    /// What the rule counts, if not time.
+    fn unit(&self) -> Option<String> {
+        match self {
+            RuleSpec::Budget(b) => b.limit.videos().map(|_| "videos".to_owned()),
+            RuleSpec::Earning(e) => e
+                .results
+                .as_ref()
+                .map(|r| format!("{}/{}", r.source, r.unit.trim().to_lowercase())),
+            _ => None,
+        }
+    }
+
+    /// The id of the rule's counters. A rule that counts time uses its
+    /// lineage; one that counts something else an id of its own, made from
+    /// both, so that minutes are never read as videos when it changes.
+    pub fn counter(&self, lineage: LineageId) -> LineageId {
+        match self.unit() {
+            None => lineage,
+            Some(u) => LineageId(Uuid::new_v5(&lineage.0, u.as_bytes())),
+        }
+    }
+}
+
+impl Rule {
+    pub fn counter(&self) -> LineageId {
+        self.def.spec.counter(self.lineage)
+    }
 }
 
 // ---- Evaluation -------------------------------------------------------------
@@ -590,20 +737,18 @@ pub struct EvalContext<'a> {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum OutcomeDetail {
     Budget {
-        #[serde(with = "duration_text::as_text")]
-        used: Duration,
+        used: Measure,
         /// With what was earned.
-        #[serde(with = "duration_text::as_text")]
-        limit: Duration,
+        limit: Measure,
+        window: Window,
         /// The part of `limit` that earning rules added (ADR 0046).
         #[serde(
             with = "duration_text::as_text",
             skip_serializing_if = "Duration::is_zero"
         )]
         earned: Duration,
-        /// Time left before the block, if the profile blocks.
-        #[serde(with = "opt_duration_text")]
-        left: Option<Duration>,
+        /// What is left before the block, if the profile blocks.
+        left: Option<Measure>,
         /// Local time of the next reset.
         #[serde(skip)]
         resets_at: LocalDateTime,
@@ -615,17 +760,6 @@ pub enum OutcomeDetail {
     Exception {
         priority: i32,
     },
-}
-
-mod opt_duration_text {
-    use std::time::Duration;
-
-    pub fn serialize<S: serde::Serializer>(d: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
-        match d {
-            Some(d) => s.serialize_str(&crate::duration_text::format(*d)),
-            None => s.serialize_none(),
-        }
-    }
 }
 
 /// One rule's contribution to a decision.
@@ -680,25 +814,42 @@ impl Ruleset {
         };
         let day_start = b.day_start.unwrap_or(ctx.day_start);
         let window = b.window.start_day(&ctx.now, day_start);
-        let used = (ctx.usage)(rule.lineage, window);
+        let used = (ctx.usage)(rule.counter(), window);
         let earned = self
             .earning_for(&rule.def.id)
-            .map(|(r, e)| e.earned((ctx.usage)(r.lineage, window)))
+            .map(|(r, e)| e.earned((ctx.usage)(r.counter(), window)))
             .fold(Duration::ZERO, Duration::saturating_add);
-        let limit = b.limit.saturating_add(earned);
+        let limit = b.limit.like(b.limit.counted().saturating_add(earned));
         let resets_at = b.window.reset_at(&ctx.now, day_start);
-        let left = b.levels.block_at(limit).map(|at| at.saturating_sub(used));
+        let left = b.levels.block_at(limit).map(|at| match limit {
+            Measure::Time(_) => at.saturating_sub(used),
+            // Not counting the one that is blocked.
+            Measure::Videos(_) => at.saturating_sub(used + Duration::from_millis(1)),
+        });
         Some((
             b.levels.level(used, limit),
             OutcomeDetail::Budget {
-                used,
+                // One video more was opened, and blocked.
+                used: limit.like(match limit {
+                    Measure::Time(_) => used,
+                    Measure::Videos(_) => used.min(limit.counted()),
+                }),
                 limit,
+                window: b.window,
                 earned,
-                left,
+                left: left.map(|l| limit.like(l)),
                 resets_at,
                 resets_in_secs: ctx.now.secs_until(&resets_at),
             },
         ))
+    }
+
+    /// The enabled budget `id`, if it is one of time.
+    fn time_budget(&self, id: &str) -> Option<&BudgetSpec> {
+        self.enabled().find_map(|r| match &r.def.spec {
+            RuleSpec::Budget(b) if r.def.id == id && b.limit.videos().is_none() => Some(b),
+            _ => None,
+        })
     }
 
     /// The enabled rules that earn time on the budget `id`.
@@ -706,8 +857,9 @@ impl Ruleset {
         &'a self,
         id: &'a str,
     ) -> impl Iterator<Item = (&'a Rule, &'a EarningSpec)> + 'a {
+        let timed = self.time_budget(id).is_some();
         self.enabled().filter_map(move |r| match &r.def.spec {
-            RuleSpec::Earning(e) if e.budget == id => Some((r, e)),
+            RuleSpec::Earning(e) if timed && e.budget == id => Some((r, e)),
             _ => None,
         })
     }
@@ -717,10 +869,7 @@ impl Ruleset {
     pub fn count_window(&self, rule: &Rule, ctx: &EvalContext) -> Option<i32> {
         let b = match &rule.def.spec {
             RuleSpec::Budget(b) => b,
-            RuleSpec::Earning(e) => self.enabled().find_map(|r| match &r.def.spec {
-                RuleSpec::Budget(b) if r.def.id == e.budget => Some(b),
-                _ => None,
-            })?,
+            RuleSpec::Earning(e) => self.time_budget(&e.budget)?,
             _ => return None,
         };
         Some(
@@ -729,8 +878,8 @@ impl Ruleset {
         )
     }
 
-    /// Budgets and earning rules that count time while `active` targets are
-    /// in the foreground.
+    /// Budgets and earning rules that count while `active` targets are in
+    /// the foreground: time, or the videos in them.
     pub fn counting_rules<'a>(
         &'a self,
         active: &'a [Target],
@@ -742,6 +891,32 @@ impl Ruleset {
                 .any(|t| any_matches(targets, t, &self.categories)),
             _ => false,
         })
+    }
+
+    /// Budgets that count the videos of `target`.
+    pub fn counting_videos<'a>(&'a self, target: &'a Target) -> impl Iterator<Item = &'a Rule> {
+        self.enabled().filter(move |r| match &r.def.spec {
+            RuleSpec::Budget(b) => {
+                b.limit.videos().is_some() && any_matches(&b.targets, target, &self.categories)
+            }
+            _ => false,
+        })
+    }
+
+    /// The apps, without section, whose videos a budget counts.
+    pub fn video_apps(&self) -> BTreeSet<String> {
+        self.enabled()
+            .filter_map(|r| match &r.def.spec {
+                RuleSpec::Budget(b) if b.limit.videos().is_some() => Some(&b.targets),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|t| t.expand(&self.categories))
+            .filter_map(|t| match t {
+                Target::App { platform_id } => Some(split_site(&platform_id).0.to_owned()),
+                Target::Domain { .. } => None,
+            })
+            .collect()
     }
 
     fn may_override(&self, exception: &Rule, base: &Rule) -> bool {

@@ -47,7 +47,8 @@ Scope and order: [ADR 0020](adr/0020-platform-scope.md).
   `health` degrades, server flags device.
 - **Parts of apps** ([ADR 0045](adr/0045-parts-of-android-apps.md)): a second
   accessibility service, off by default, recognises them by the names and sizes
-  of views (`Parts.kt`). Names change with updates of the app.
+  of views (`Parts.kt`). Names change with updates of the app. It also counts
+  videos, by scroll distances ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)).
 - **Push:** native WebSocket on enforced devices; UnifiedPush for others.
 - Maintainer runs LineageOS (degoogled) — F-Droid build is primary.
 

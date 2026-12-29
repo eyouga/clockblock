@@ -20,7 +20,7 @@ async function render() {
   if (!status) return;
   for (const b of status.budgets || []) {
     const dot = b.counting ? "● " : "";
-    item("budgets", `${dot}${b.name}: ${Clockblock.dur(b.used_secs)} of ${Clockblock.dur(b.limit_secs)}`);
+    item("budgets", `${dot}${b.name}: ${b.videos ? `${b.videos.used} of ${b.videos.limit} videos` : `${Clockblock.dur(b.used_secs)} of ${Clockblock.dur(b.limit_secs)}`}`);
   }
   for (const a of status.active || []) item("active", `${a.name}: ${Clockblock.describe(a.level).kind}`);
   if (status.bypass) {

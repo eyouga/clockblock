@@ -44,4 +44,44 @@ class PartsTest {
         assertEquals("Shorts", Parts.label("com.google.android.youtube/shorts"))
         assertNull(Parts.label("com.google.android.youtube"))
     }
+
+    @Test
+    fun aVideoAppIsWatchedWithoutNamingItsParts() {
+        val app = "com.google.android.youtube"
+        assertEquals(mapOf(app to emptySet<String>()), Parts.wanted(emptyList(), listOf(app, "com.example.app")))
+        assertEquals("reel_recycler", Parts.pager(app, "shorts"))
+        assertNull(Parts.pager(app, "feed"))
+    }
+
+    /** Distances as YouTube sent them in the emulator, on a page of 2148. */
+    @Test
+    fun anotherPageIsTheOneScrolledTo() {
+        val p = Pages()
+        fun swipe(vararg by: Int) = by.map { p.scrolled(it, 2148) }.any { it }
+        assertTrue(swipe(300, 900, 800, 148))
+        assertEquals(1, p.at)
+        assertFalse(p.settled(2148))
+        // Let go too early: it goes back by itself.
+        assertFalse(swipe(400, 200, -350, -250))
+        assertFalse(p.settled(2148))
+        assertEquals(1, p.at)
+        // Two in one go, then one back.
+        assertTrue(swipe(2148, 2148))
+        assertEquals(3, p.at)
+        assertTrue(swipe(-1000, -1148))
+        assertEquals(2, p.at)
+        // Some of the distance was never told, or a page's height isn't known.
+        assertFalse(swipe(1500))
+        assertTrue(p.settled(2148))
+        assertEquals(3, p.at)
+        assertFalse(p.scrolled(5000, 0))
+    }
+
+    @Test
+    fun limitsOfVideos() {
+        assertEquals(10L, videosOf("10 videos"))
+        assertEquals(1L, videosOf("1 video"))
+        assertNull(videosOf("30m"))
+        assertNull(videosOf(""))
+    }
 }

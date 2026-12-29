@@ -722,17 +722,33 @@ fn print_status(v: &Value) {
     } else {
         println!("\nBudgets");
         for b in budgets {
-            let left = match b["left_secs"].as_u64() {
-                Some(l) => format!("{} left", dur(l)),
-                None => "no block".into(),
+            let videos = &b["videos"];
+            let n = |k: &str| videos[k].as_u64().unwrap_or(0);
+            let (used, limit, left) = if videos.is_null() {
+                let left = b["left_secs"].as_u64();
+                (
+                    dur(b["used_secs"].as_u64().unwrap_or(0)),
+                    dur(b["limit_secs"].as_u64().unwrap_or(0)),
+                    left.map_or("no block".into(), |l| format!("{} left", dur(l))),
+                )
+            } else {
+                (
+                    n("used").to_string(),
+                    n("limit").to_string(),
+                    "videos".into(),
+                )
+            };
+            let resets = if b["window"] == "visit" {
+                "each time you open it".into()
+            } else {
+                format!(
+                    "resets in {:<7}",
+                    dur(b["resets_in_secs"].as_u64().unwrap_or(0))
+                )
             };
             println!(
-                "  {:<28} {:>6} of {:<6} {:<12} resets in {:<7} {}{}",
+                "  {:<28} {used:>6} of {limit:<6} {left:<12} {resets} {}{}",
                 b["name"].as_str().unwrap_or(""),
-                dur(b["used_secs"].as_u64().unwrap_or(0)),
-                dur(b["limit_secs"].as_u64().unwrap_or(0)),
-                left,
-                dur(b["resets_in_secs"].as_u64().unwrap_or(0)),
                 level(&b["level"]),
                 if b["counting"] == true {
                     "  ● counting"
@@ -743,6 +759,13 @@ fn print_status(v: &Value) {
             let elsewhere = b["elsewhere_secs"].as_u64().unwrap_or(0);
             if elsewhere >= 60 {
                 println!("  {:<28} {:>6} of it on other devices", "", dur(elsewhere));
+            }
+            if n("elsewhere") > 0 {
+                println!(
+                    "  {:<28} {:>6} of them on other devices",
+                    "",
+                    n("elsewhere")
+                );
             }
             for e in b["earning"].as_array().into_iter().flatten() {
                 let n = |k: &str| e[k].as_u64().unwrap_or(0);

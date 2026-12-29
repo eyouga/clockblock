@@ -105,3 +105,22 @@ test("a tab's title and address go along when wanted, never from private windows
   assert.strictEqual(C.shownBy(s, { url: "about:config", title: "x" }, true), null);
   assert.strictEqual(C.shownBy(s, undefined, true), null);
 });
+
+test("which video a page is", () => {
+  const v = (url) => C.videoOf(url);
+  assert.strictEqual(v("https://www.youtube.com/watch?v=aqz-KE&t=5"), "www.youtube.com aqz-KE");
+  assert.strictEqual(v("https://www.youtube.com/watch?t=9&v=aqz-KE"), v("https://www.youtube.com/watch?v=aqz-KE"));
+  assert.strictEqual(v("https://m.youtube.com/shorts/Ab_1?feature=share"), "m.youtube.com Ab_1");
+  assert.strictEqual(v("https://www.instagram.com/reels/C1x/"), "www.instagram.com C1x");
+  assert.strictEqual(v("https://www.instagram.com/someone/reel/C1x/"), "www.instagram.com C1x");
+  assert.strictEqual(v("https://www.tiktok.com/@a.b/video/123?x"), "www.tiktok.com 123");
+  assert.strictEqual(v("https://www.facebook.com/reel/42"), "www.facebook.com 42");
+  for (const no of ["https://www.youtube.com/", "https://www.youtube.com/shorts", "https://www.instagram.com/direct/t/1",
+    "https://notyoutube.com/shorts/1", "https://www.tiktok.com/foryou", "about:blank"]) {
+    assert.strictEqual(v(no), null, no);
+  }
+  const n = C.numbering("s", 2);
+  assert.deepStrictEqual([n("a"), n("b"), n("a"), n("c"), n("a")], ["s-0", "s-1", "s-0", "s-2", "s-3"]);
+  assert.strictEqual(C.usedOf("4 videos", "5 videos"), "4 of 5 videos");
+  assert.strictEqual(C.usedOf("20m", "30m"), "20m of 30m");
+});

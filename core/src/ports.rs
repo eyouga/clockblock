@@ -147,6 +147,11 @@ pub struct DesiredState {
     /// ([ADR 0045](../../docs/adr/0045-parts-of-android-apps.md)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_sections: Vec<String>,
+    /// Apps in which a budget counts videos: an adapter that can tell one from
+    /// the next reports them
+    /// ([ADR 0047](../../docs/adr/0047-budgets-by-number-of-videos.md)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_apps: Vec<String>,
     pub bypass: Option<ActiveBypass>,
 }
 
@@ -168,6 +173,7 @@ impl DesiredState {
             entries: Vec::new(),
             sections: Vec::new(),
             app_sections: Vec::new(),
+            video_apps: Vec::new(),
             bypass: None,
         }
     }

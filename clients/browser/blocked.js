@@ -38,7 +38,8 @@ if (mode === "friction") {
 function reasonText(r) {
   const d = r.detail || {};
   if (d.kind === "budget") {
-    return `${r.name}: ${d.used} of ${d.limit} used. Resets in ${Clockblock.dur(d.resets_in_secs)}.`;
+    if (d.window === "visit") return `${r.name}: ${d.limit} each time you open it. Open again in a few minutes.`;
+    return `${r.name}: ${Clockblock.usedOf(d.used, d.limit)} used. Resets in ${Clockblock.dur(d.resets_in_secs)}.`;
   }
   if (d.kind === "focus") return `${r.name}: only the sites and apps you chose work now.`;
   if (d.kind === "schedule") return `${r.name}.`;

@@ -44,6 +44,9 @@ object Enforcement {
     /** The app and section in front, as [PartsService] last saw them (ADR 0045). */
     @Volatile var part: Pair<String, String>? = null
 
+    /** Which video that part shows, as a text of [PartsService]'s own (ADR 0047). */
+    @Volatile var video: String? = null
+
     /** Apps whose parts are no longer recognised after an update. */
     @Volatile var partsLost: Set<String> = emptySet()
 
@@ -141,13 +144,15 @@ class ActivityService : AccessibilityService() {
             if (pane && pkg != foreground) return@post
             if (pkg != foreground) {
                 foreground = pkg
+                // Back in the app, PartsService says it again.
+                Enforcement.video = null
                 report()
             }
             enforce()
         }
     }
 
-    /** [PartsService] sees another part of an app, or none. */
+    /** [PartsService] sees another part of an app, or none, or another video in it. */
     fun partChanged() {
         worker.post {
             report()
@@ -185,7 +190,8 @@ class ActivityService : AccessibilityService() {
     private fun report() {
         lastReport = SystemClock.elapsedRealtime()
         val targets = inFront()?.let {
-            listOf(jobj("kind" to "app", "platform_id" to it, "name" to AppCatalog.name(it)))
+            val video = if (Parts.section(it) != null) Enforcement.video else null
+            listOf(jobj("kind" to "app", "platform_id" to it, "name" to AppCatalog.name(it), "video" to video))
         } ?: emptyList()
         val params = jobj(
             "source" to "android",

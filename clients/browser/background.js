@@ -154,18 +154,27 @@ let wantsTitles = false;
 /** Sites whose address it keeps whole. */
 let fullAddresses = [];
 
+const numberOf = Clockblock.numbering(Date.now().toString(36));
+
+function shownBy(tab) {
+  const shown = Clockblock.shownBy(state, tab, wantsTitles, fullAddresses);
+  const video = shown && Clockblock.videoOf(tab.url);
+  if (video) shown.video = numberOf(video);
+  return shown;
+}
+
 async function activeTargets() {
   const targets = [];
   let st = "active";
   if (focusedWindow !== null && idleState === "active") {
     const [tab] = await browser.tabs.query({ active: true, windowId: focusedWindow });
-    const shown = Clockblock.shownBy(state, tab, wantsTitles, fullAddresses);
+    const shown = shownBy(tab);
     if (shown) targets.push(shown);
   } else {
     // Unfocused or idle: only what is playing sound still counts.
     const audible = await browser.tabs.query({ audible: true });
     for (const t of audible) {
-      const shown = Clockblock.shownBy(state, t, wantsTitles, fullAddresses);
+      const shown = shownBy(t);
       if (shown) targets.push(shown);
     }
     st = targets.length ? "background_media" : idleState === "active" ? "active" : "afk";
@@ -232,7 +241,10 @@ function showNotice(n) {
   if (n.kind === "budget") {
     title = n.name;
     const lvl = Clockblock.describe(n.level).kind;
-    if (lvl === "warn") message = n.left_secs != null ? `${Clockblock.dur(n.left_secs)} left` : "Getting close.";
+    const again = n.window === "visit" ? "Closed for a few minutes." : `Resets in ${Clockblock.dur(n.resets_in_secs)}.`;
+    if (n.videos && lvl === "warn") message = "Close to the last video.";
+    else if (n.videos && lvl === "block") message = `That was the last video. ${again}`;
+    else if (lvl === "warn") message = n.left_secs != null ? `${Clockblock.dur(n.left_secs)} left` : "Getting close.";
     else if (lvl === "friction") message = "Limit reached: a short pause, then one more minute.";
     else if (lvl === "block") message = `Time is up. Resets in ${Clockblock.dur(n.resets_in_secs)}.`;
   } else if (n.kind === "change_applied") {

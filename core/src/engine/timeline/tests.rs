@@ -27,6 +27,7 @@ fn shown(target: Target, title: &str, url: &str) -> Shown {
         name: None,
         title: some(title),
         url: some(url),
+        video: None,
     }
 }
 

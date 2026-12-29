@@ -60,7 +60,7 @@ use any valid id.
 
 | Type | Spec (indicative) |
 |---|---|
-| `budget` | `targets: [category|app|domain]`, `limit: duration`, `window: day|week|month|custom(cron/rrule, length)`, `combined: bool` (default true), `levels: escalation profile`, `overuse: report|debt`, `rollover: none|capped(d)` |
+| `budget` | `targets: [category|app|domain]`, `limit: duration, or "10 videos"` ([ADR 0047](adr/0047-budgets-by-number-of-videos.md)), `window: day|week|visit|month|custom(cron/rrule, length)`, `combined: bool` (default true), `levels: escalation profile`, `overuse: report|debt`, `rollover: none|capped(d)` |
 | `schedule` | `targets`, `when: rrule/time ranges`, `level: block|friction|warn` |
 | `focus` | `allow_only: targets`, `when`, `level` (allowlist mode) |
 | `exception` | `targets`, `when?`, `priority: int`, `overrides: [rule types or rule ids]`, `level: allow|warn` |
@@ -72,6 +72,10 @@ v0 spec details (`model/src/rules.rs`):
   end: "HH:MM"}`: `days` are the days a range starts on (empty = every day),
   `end ≤ start` runs past midnight, `start == end` is the whole day. RRULEs
   later.
+- Budget `limit`: a time, or a number of videos (`10 videos`, `1 video`). The
+  last one may be watched to its end: the block starts with the next.
+- Budget `window` `visit`, for videos only: starts over each time the targets
+  are opened; after going over, only once they were left for 5 minutes.
 - Budget `window`: `day` or `week` (Monday), both starting at `day_start`;
   `month`, `custom` and `rollover` later. `limit` reads `30m`, `1h30m`, `45s`.
 - Exception `overrides`: rule types (`budget`) or rules (`{rule: id}`);

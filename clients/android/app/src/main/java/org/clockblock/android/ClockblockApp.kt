@@ -65,10 +65,21 @@ class ClockblockApp : Application() {
                 "budget" -> {
                     val name = n["name"].str ?: "Budget"
                     val left = n["left_secs"].long
-                    when (levelOf(n["level"])) {
+                    val resets = if (n["window"].str == "visit") {
+                        "Closed for a few minutes."
+                    } else {
+                        "Resets in ${humanDuration(n["resets_in_secs"].long ?: 0)}."
+                    }
+                    if (!n["videos"].isNull) {
+                        when (levelOf(n["level"])) {
+                            is Level.Warn -> name to "Close to the last video"
+                            is Level.Allow -> return
+                            else -> name to "That was the last video. $resets"
+                        }
+                    } else when (levelOf(n["level"])) {
                         is Level.Warn -> name to (left?.let { "${humanDuration(it)} left" } ?: "Getting close to the limit")
                         is Level.Friction -> name to "Limit reached. A short pause, then one more minute."
-                        is Level.Block -> name to "Time is up. Resets in ${humanDuration(n["resets_in_secs"].long ?: 0)}."
+                        is Level.Block -> name to "Time is up. $resets"
                         else -> return
                     }
                 }

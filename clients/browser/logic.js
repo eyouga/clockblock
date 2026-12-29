@@ -107,6 +107,40 @@ const Clockblock = (() => {
     return shown;
   }
 
+  /**
+   * Which video a page is, for budgets that count them (ADR 0047), or null.
+   * Only where the address says it.
+   */
+  function videoOf(url) {
+    const host = hostOf(url);
+    if (!host) return null;
+    const u = new URL(url);
+    const on = (site) => domainMatches(site, host);
+    const inPath = (re) => (u.pathname.match(re) || [])[1] || null;
+    let id = null;
+    if (on("youtube.com")) id = u.pathname === "/watch" ? u.searchParams.get("v") : inPath(/^\/(?:shorts|live)\/([^/]+)/);
+    else if (on("instagram.com")) id = inPath(/\/reels?\/([^/]+)/);
+    else if (on("tiktok.com")) id = inPath(/^\/@[^/]+\/video\/(\d+)/);
+    else if (on("facebook.com")) id = u.pathname.startsWith("/watch") ? u.searchParams.get("v") : inPath(/^\/reel\/(\d+)/);
+    return id ? `${host} ${id}` : null;
+  }
+
+  /**
+   * Numbers for videos: the daemon only has to tell one from another, so it
+   * isn't told which. `start` keeps two runs apart.
+   */
+  function numbering(start, most = 2000) {
+    const known = new Map();
+    let next = 0;
+    return (video) => {
+      if (!known.has(video)) {
+        if (known.size >= most) known.delete(known.keys().next().value);
+        known.set(video, next++);
+      }
+      return `${start}-${known.get(video)}`;
+    };
+  }
+
   function bypassed(state, site) {
     const b = state && state.bypass;
     if (!b) return false;
@@ -130,6 +164,11 @@ const Clockblock = (() => {
     return describe(levelFor(state, site));
   }
 
+  /** "4 of 5 videos", "20m of 30m", from a reason's or status' text. */
+  function usedOf(used, limit) {
+    return `${String(used).replace(/ videos?$/, "")} of ${limit}`;
+  }
+
   function newer(a, b) {
     if (!b) return true;
     return a.epoch !== b.epoch || a.version > b.version;
@@ -143,7 +182,7 @@ const Clockblock = (() => {
     return m ? `${h}h${String(m).padStart(2, "0")}m` : `${h}h`;
   }
 
-  return { hostOf, siteOf, sectionOf, shownBy, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
+  return { hostOf, siteOf, sectionOf, shownBy, videoOf, numbering, usedOf, domainMatches, levelFor, bypassed, describe, decide, newer, dur };
 })();
 
 if (typeof module !== "undefined") module.exports = Clockblock;

@@ -176,14 +176,23 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "budget":
             let name = n["name"] as? String ?? "Budget"
             let left = n["left_secs"] as? Int
+            let resets = n["window"] as? String == "visit"
+                ? "Closed for a few minutes." : "Resets in \(dur(n["resets_in_secs"] as? Int ?? 0))."
+            if n["videos"] is Int {
+                switch Level(json: n["level"]) {
+                case .warn: Toast.show(name, "Close to the last video")
+                case .allow: break
+                default: Toast.show(name, "That was the last video. \(resets)")
+                }
+                break
+            }
             switch Level(json: n["level"]) {
             case .warn:
                 Toast.show(name, left.map { "\(dur($0)) left" } ?? "Getting close to the limit")
             case .friction:
                 Toast.show(name, "Limit reached. A short pause, then one more minute.")
             case .block:
-                let resets = n["resets_in_secs"] as? Int ?? 0
-                Toast.show(name, "Time is up. Resets in \(dur(resets)).")
+                Toast.show(name, "Time is up. \(resets)")
             case .allow:
                 break
             }
@@ -385,7 +394,13 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 switch d["kind"] as? String {
                 case "budget":
                     let resets = d["resets_in_secs"] as? Int ?? 0
-                    return "\(name): \(d["used"] as? String ?? "") of \(d["limit"] as? String ?? "") used. Resets in \(dur(resets))."
+                    let limit = d["limit"] as? String ?? ""
+                    if d["window"] as? String == "visit" {
+                        return "\(name): \(limit) each time you open it. Open it again in a few minutes."
+                    }
+                    // "4 videos of 5 videos" says it twice.
+                    let used = (d["used"] as? String ?? "").split(separator: " ").first ?? ""
+                    return "\(name): \(used) of \(limit) used. Resets in \(dur(resets))."
                 case "focus":
                     return "\(name): only the apps and sites you chose work now."
                 default:
@@ -521,7 +536,11 @@ final class Helper: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let used = b["used_secs"] as? Int ?? 0, limit = b["limit_secs"] as? Int ?? 0
             let name = b["name"] as? String ?? ""
             let dot = b["counting"] as? Bool == true ? "● " : ""
-            info("\(dot)\(name): \(dur(used)) of \(dur(limit))")
+            if let v = b["videos"] as? [String: Any] {
+                info("\(dot)\(name): \(v["used"] as? Int ?? 0) of \(v["limit"] as? Int ?? 0) videos")
+            } else {
+                info("\(dot)\(name): \(dur(used)) of \(dur(limit))")
+            }
         }
         for a in status["active"] as? [[String: Any]] ?? [] {
             info("\(a["name"] as? String ?? ""): \(Level(json: a["level"]).label)")

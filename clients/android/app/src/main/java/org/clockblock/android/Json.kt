@@ -76,6 +76,10 @@ class JB(private val getter: () -> JsonElement, private val setter: (JsonElement
     fun setSeconds(key: String, v: Long) = set(getter().with(key, JsonPrimitive(durationText(v))))
 }
 
+/** 10 for "10 videos", a limit that counts them (ADR 0047); null for a time. */
+fun videosOf(limit: String): Long? =
+    limit.trim().takeIf { it.endsWith("video") || it.endsWith("videos") }?.substringBefore("video")?.trim()?.toLongOrNull()
+
 // MARK: durations, as the rules file writes them
 
 fun parseDuration(text: String): Long? {

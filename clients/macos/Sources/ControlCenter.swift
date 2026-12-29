@@ -474,7 +474,10 @@ final class ControlCenter: ObservableObject {
         return n.isEmpty ? id : n
     }
 
-    var budgetIds: [String] { ruleIds.filter { rule($0)["type"].string == "budget" } }
+    /// The budgets of time: what can be earned on (ADR 0046).
+    var budgetIds: [String] {
+        ruleIds.filter { rule($0)["type"].string == "budget" && videosOf(rule($0)["spec"]["limit"].string) == nil }
+    }
 
     func budgetName(_ id: String?) -> String {
         id.flatMap { budgetIds.contains($0) ? ruleName($0) : nil } ?? "no budget"
